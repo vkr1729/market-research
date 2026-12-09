@@ -1,0 +1,566 @@
+"""Render a week's snapshot + story files into the dashboard.
+
+Per week (reports/<YYYY-Www>/):
+  dashboard.html     standalone page for local reading / `mr serve`
+  artifact.html      fragment (no <html>/<head>/<body>) for the published claude.ai page
+  artifact_week.html standalone page used as an archive entry inside the published page
+Across weeks (reports/):
+  index.html, archive_artifact.html   week archive (local / published)
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import math
+import re
+import shutil
+from pathlib import Path
+
+import markdown
+import pandas as pd
+from jinja2 import Environment, FileSystemLoader, Undefined, select_autoescape
+
+from . import analytics, charts, forecast, storymap
+
+SCORECARD = ["spx", "nifty", "ndx", "gold", "gdx", "ust10", "ust2", "dxy", "vix", "hy_oas"]
+MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"  # pinned; artifacts render natively
+WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
+
+# narrative.md "## Heading" -> section id. First keyword match wins, so order matters.
+NARRATIVE_SECTIONS = [
+    ("thesis", ("thesis",)),
+    ("deepdive", ("deep dive",)),
+    ("brief", ("week in brief", "chapters")),
+    ("timeline", ("timeline",)),
+    ("transmission", ("transmission", "chain")),
+    ("watchlist", ("watchlist",)),
+    ("diversification", ("diversif",)),
+    ("regime", ("regime",)),
+    ("tech", ("tech stock", "top tech")),
+    ("setups", ("inflection", "setup", "sector")),
+    ("metals", ("gold", "miner", "metal")),
+    ("macro", ("macro", "fed", "rates")),
+    ("equities", ("equit",)),
+    ("calendar", ("next week",)),
+    ("sources", ("source",)),
+]
+REQUIRED_SECTIONS = ["thesis", "brief", "timeline", "transmission", "watchlist", "macro", "regime", "equities",
+                     "tech", "setups", "metals", "deepdive", "calendar", "sources"]
+
+CHART_TITLES = {
+    "week_context": "This week in context: last ~6 weeks, daily, with the story's events marked",
+    "equities": "Major indices, last 52 weeks (rebased to 100)",
+    "breadth": "Breadth: equal-weight vs cap-weight S&P 500, 2 years",
+    "tech_1w": "Top tech stocks — 1-week change",
+    "tech_1y": "AI mega-caps, last 52 weeks (rebased to 100)",
+    "rotation": "Rotation map: 13-week vs 4-week strength vs the S&P 500 (colour = setup)",
+    "miners": "GDX, GDXJ and gold, last 52 weeks (rebased to 100)",
+    "gdx_gold": "GDX / gold ratio, 2 years (rising = miners beating the metal)",
+    "gold_real": "Gold vs 10-year real yield (inverted), 2 years",
+    "gold_silver": "Gold / silver ratio, 2 years",
+    "copper_gold": "Copper/gold ratio vs 10-year yield, 2 years",
+    "curve": "US Treasury curve: now vs 1W / 1M / 1Y ago",
+    "decomp": "What moved the 10-year this week",
+    "credit": "Corporate credit spreads (OAS), 2 years",
+    "corr": "Correlation of weekly moves, last 26 weeks",
+    "fed_path": "Fed path priced by futures: average policy rate by month",
+    "regime_history": "Regime score by week vs the S&P 500",
+    "cot_gold_mm": "Gold: managed-money net position (% of open interest), 3 years",
+    "cot_ust10_lev": "10y T-note: leveraged-fund net position (% of OI), 3 years",
+    "cot_es_lev": "S&P e-mini: leveraged-fund net position (% of OI), 3 years",
+    "cot_es_am": "S&P e-mini: asset-manager net position (% of OI), 3 years",
+}
+
+LIST_ITEM = re.compile(r"^\s*([-*+]|\d+\.)\s")
+SHORTCODE = re.compile(r"^\s*\{\{chart:([^}|]+)(?:\|([^}]*))?\}\}\s*$")
+ISO_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+
+
+# ---------------- markdown helpers ----------------
+def normalize_lists(md: str) -> str:
+    """Adapt CommonMark-style lists to Python-Markdown: 2-space nesting -> 4-space,
+    and a blank line before a list that directly follows a paragraph."""
+    out: list[str] = []
+    prev = ""
+    for line in md.splitlines():
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+        if indent and stripped:
+            line = " " * (indent * 2) + stripped
+        if indent == 0 and LIST_ITEM.match(line) and prev.strip() and not LIST_ITEM.match(prev) \
+                and not prev.startswith("#"):
+            out.append("")
+        out.append(line)
+        prev = line
+    return "\n".join(out)
+
+
+def md_html(text: str) -> str:
+    return markdown.markdown(normalize_lists(text.strip()), extensions=["extra", "sane_lists"])
+
+
+def md_inline(text: str) -> str:
+    h = markdown.markdown(text.strip(), extensions=["extra"])
+    return re.sub(r"^<p>(.*)</p>$", r"\1", h, flags=re.S)
+
+
+def split_sections(text: str) -> dict[str, dict]:
+    """{section id: {"heading", "raw"}} from H2 headings."""
+    out: dict[str, dict] = {}
+    parts = re.split(r"^##\s+(.+?)\s*$", text, flags=re.M)
+    for heading, body in zip(parts[1::2], parts[2::2]):
+        h = heading.lower()
+        sid = next((s for s, kws in NARRATIVE_SECTIONS if any(k in h for k in kws)), None)
+        if sid and body.strip():
+            if sid in out:
+                out[sid]["raw"] += "\n\n" + body.strip()
+            else:
+                out[sid] = {"heading": heading.strip(), "raw": body.strip()}
+    return out
+
+
+def split_narrative(text: str) -> dict[str, str]:
+    """{section id: html} — kept for tests and simple callers (no shortcode expansion)."""
+    return {sid: md_html(sec["raw"]) for sid, sec in split_sections(text).items()}
+
+
+def parse_timeline(raw: str) -> list[dict]:
+    """Top-level bullets that start with an ISO date; indented sub-bullets are folded into their event."""
+    events: list[dict] = []
+    cur: dict | None = None
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        indented = line[:1].isspace()
+        if not indented and LIST_ITEM.match(line):
+            m = ISO_DATE.search(line)
+            if not m:
+                cur = None
+                continue
+            body = LIST_ITEM.sub("", line, count=1)
+            body = re.sub(r"\*{0,2}" + m.group(1) + r"\*{0,2}\s*[—–:\-·]*\s*", "", body, count=1).strip()
+            short = body.split(":", 1)[0] if ":" in body[:60] else body[:40]
+            cur = {"date": m.group(1), "text": body, "short": re.sub(r"[*_`]", "", short).strip()[:40]}
+            events.append(cur)
+        elif indented and cur is not None:
+            sub = LIST_ITEM.sub("", line.strip(), count=1).strip()
+            sep = " " if cur["text"].rstrip().endswith(":") else "; "
+            cur["text"] = cur["text"].rstrip() + sep + sub
+    for e in events:
+        e["html"] = md_inline(e.pop("text"))
+    return events
+
+
+def parse_chains(raw: str) -> list[list[str]]:
+    chains = []
+    for line in raw.splitlines():
+        if "→" not in line:
+            continue
+        line = LIST_ITEM.sub("", line, count=1).strip()
+        chains.append([md_inline(step) for step in line.split("→") if step.strip()])
+    return chains
+
+
+def word_count(text: str) -> int:
+    return len(re.sub(r"\(https?://[^)]+\)", "", text).split())
+
+
+# ---------------- formatting filters ----------------
+def _v(x):
+    """Template values may be missing (jinja Undefined) or NaN; treat both as None."""
+    if isinstance(x, Undefined):
+        return None
+    if isinstance(x, float) and math.isnan(x):
+        return None
+    return x
+
+
+def fmt_level(row: dict) -> str:
+    v = row.get("last")
+    if v is None:
+        return "–"
+    if row["unit"] == "yield":
+        return f"{v:.2f}%"
+    if row["unit"] == "spread":
+        return f"{v * 100:.0f} bp"
+    return f"{v:,.2f}"
+
+
+def fmt_chg(v: float | None, unit: str) -> str:
+    v = _v(v)
+    if v is None:
+        return "–"
+    if unit == "price":
+        return f"{v:+.2f}%"
+    return f"{v:+.0f} bp"
+
+
+def chg_class(v: float | None, unit: str) -> str:
+    v = _v(v)
+    if v is None or abs(v) < (0.005 if unit == "price" else 0.5):
+        return "flat"
+    if unit == "price":
+        return "up" if v > 0 else "dn"
+    return "rise" if v > 0 else "fall"
+
+
+def fmt_z(v: float | None) -> str:
+    v = _v(v)
+    return "–" if v is None else f"{v:+.1f}σ"
+
+
+def fmt_pct(v: float | None, digits: int = 1) -> str:
+    v = _v(v)
+    return "–" if v is None else f"{v:+.{digits}f}%"
+
+
+def fmt_num(v: float | None, digits: int = 0) -> str:
+    v = _v(v)
+    return "–" if v is None else f"{v:,.{digits}f}"
+
+
+def fmt_watch_level(v: float | None, unit: str) -> str:
+    v = _v(v)
+    if v is None:
+        return "–"
+    return {"yield": f"{v:.2f}%", "spread": f"{v:.0f} bp"}.get(unit, f"{v:,.2f}")
+
+
+def fmt_distance(v: float | None, unit: str) -> str:
+    v = _v(v)
+    if v is None:
+        return "–"
+    return f"{v:+.1f}%" if unit == "price" else f"{v:+.0f} bp"
+
+
+def trend_tag(row: dict) -> str:
+    v50, v200 = row.get("vs_50d"), row.get("vs_200d")
+    if v50 is None or v200 is None:
+        return "–"
+    if v200 > 0:
+        return "Uptrend" if v50 > 0 else "Pullback in uptrend"
+    return "Recovering" if v50 > 0 else "Downtrend"
+
+
+def sparkline(values: list[float | None], width: int = 140, height: int = 34) -> str:
+    pts = [v for v in values if v is not None and not (isinstance(v, float) and math.isnan(v))]
+    if len(pts) < 2:
+        return ""
+    lo, hi = min(pts), max(pts)
+    span = (hi - lo) or 1.0
+    step = width / (len(pts) - 1)
+    coords = " ".join(f"{i * step:.1f},{height - 2 - (v - lo) / span * (height - 4):.1f}" for i, v in enumerate(pts))
+    trend = "up" if pts[-1] >= pts[0] else "dn"
+    return (f'<svg class="spark {trend}" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+            f'aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="1.6" '
+            f'points="{coords}"/></svg>')
+
+
+# ---------------- week discovery ----------------
+def list_weeks(reports: Path) -> list[str]:
+    if not reports.exists():
+        return []
+    return sorted(p.name for p in reports.iterdir()
+                  if p.is_dir() and WEEK_RE.match(p.name) and (p / "snapshot.json").exists())
+
+
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def week_summary(week_dir: Path) -> dict:
+    snap = read_json(week_dir / "snapshot.json", {}) or {}
+    nar = week_dir / "narrative.md"
+    secs = split_sections(nar.read_text()) if nar.exists() else {}
+    by_key = {r["key"]: r for r in snap.get("instruments", [])}
+    reg = snap.get("regime") or {}
+    return {
+        "week": week_dir.name, "asof": snap.get("asof"),
+        "thesis": md_inline(secs["thesis"]["raw"]) if "thesis" in secs else "",
+        "regime_label": reg.get("label"), "regime_score": reg.get("score"),
+        "spx_1w": by_key.get("spx", {}).get("chg_1w"), "gold_1w": by_key.get("gold", {}).get("chg_1w"),
+        "ust10_1w": by_key.get("ust10", {}).get("chg_1w"),
+        "deepdive": secs.get("deepdive", {}).get("heading", "").split(":", 1)[-1].strip(),
+    }
+
+
+# ---------------- main render ----------------
+class Story:
+    """Narrative sections rendered to HTML, with chart shortcodes expanded into figures."""
+
+    def __init__(self, text: str, snapshot: dict, weekly: pd.DataFrame, figs: dict):
+        self.sections = split_sections(text) if text else {}
+        self.snapshot, self.weekly, self.figs = snapshot, weekly, figs
+        self.used: set[str] = set()
+        self.html: dict[str, str] = {}
+        self.chart_counts: dict[str, int] = {}
+        self.unknown_shortcodes: list[str] = []
+        for sid, sec in self.sections.items():
+            if sid in ("timeline", "transmission", "thesis"):
+                continue
+            self.html[sid] = self._render(sid, sec["raw"])
+
+    def _render(self, sid: str, raw: str) -> str:
+        blocks: dict[str, str] = {}
+        lines = []
+        for line in raw.splitlines():
+            m = SHORTCODE.match(line)
+            if not m:
+                lines.append(line)
+                continue
+            spec, caption = m.group(1).strip(), (m.group(2) or "").strip()
+            fid = spec if spec in self.figs else None
+            if fid is None:
+                fig = charts.dynamic(spec, self.snapshot, self.weekly)
+                if fig is not None:
+                    fid = "sc_" + re.sub(r"[^a-z0-9]+", "_", spec.lower())
+                    self.figs[fid] = fig
+            if fid is None:
+                self.unknown_shortcodes.append(spec)
+                continue
+            self.used.add(fid)
+            token = f"SCBLOCK{len(blocks)}X{sid}"
+            blocks[token] = figure_html(fid, caption or CHART_TITLES.get(fid, ""))
+            self.chart_counts[sid] = self.chart_counts.get(sid, 0) + 1
+            lines += ["", f"<div>{token}</div>", ""]
+        out = md_html("\n".join(lines))
+        for token, fig_html in blocks.items():
+            out = out.replace(f"<div>{token}</div>", fig_html)
+        return out
+
+    def words(self, sid: str) -> int:
+        return word_count(self.sections.get(sid, {}).get("raw", ""))
+
+
+def figure_html(fid: str, title: str, wide: bool = False) -> str:
+    inner = f'<div class="chart{" chart-wide" if wide else ""}" data-fig="{html.escape(fid)}"></div>'
+    if wide:
+        inner = f'<div class="scroll">{inner}</div>'
+    return f'<figure class="chart-card"><figcaption>{html.escape(title)}</figcaption>{inner}</figure>'
+
+
+def minutes(words: int, charts_n: int = 0, tables_n: int = 0) -> int:
+    """Reading budget: analytical prose ~180 wpm, ~1.2 min to study a chart, ~1.5 min per table."""
+    return max(1, round(words / 180 + charts_n * 1.2 + tables_n * 1.5))
+
+
+def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | None = None):
+    """Build Jinja template, serialized charts, and context dict for a week directory."""
+    snapshot = json.loads((week_dir / "snapshot.json").read_text())
+    weekly = pd.read_csv(week_dir / "weekly_closes.csv", index_col=0, parse_dates=True)
+    narrative_path = week_dir / "narrative.md"
+    text = narrative_path.read_text() if narrative_path.exists() else ""
+
+    rows = snapshot["instruments"]
+    by_key = {r["key"]: r for r in rows}
+    units = {r["key"]: r["unit"] for r in rows}
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        groups.setdefault(r["group"], []).append(r)
+    if "megacap_tech" in groups:
+        groups["megacap_tech"].sort(key=lambda r: -(r["chg_1w"] if r["chg_1w"] is not None else -1e9))
+
+    sections = split_sections(text) if text else {}
+    events = parse_timeline(sections.get("timeline", {}).get("raw", ""))
+    figs = charts.build_all(snapshot, weekly, events)
+    story = Story(text, snapshot, weekly, figs)
+
+    reports = week_dir.parent
+    weeks = list_weeks(reports)
+    idx = weeks.index(week_dir.name) if week_dir.name in weeks else -1
+    prev_week = weeks[idx - 1] if idx > 0 else None
+    next_week = weeks[idx + 1] if 0 <= idx < len(weeks) - 1 else None
+
+    threads = read_json(week_dir / "threads.json")
+    threads_carried = False
+    if threads is None and prev_week:
+        threads, threads_carried = read_json(reports / prev_week / "threads.json"), True
+    watch = read_json(week_dir / "watch.json", {}) or {}
+    wl = snapshot.get("watchlist") or {}
+
+    smap = storymap.load(week_dir / "map.json") or {}
+    mind_src = storymap.mindmap_source(smap["mindmap"]) if isinstance(smap.get("mindmap"), dict) else ""
+    causal_src, causal_events = "", []
+    if isinstance(smap.get("causal"), dict):
+        causal_src = storymap.causal_source(smap["causal"], by_key, "chg_1w")
+        causal_events = storymap.event_sources(smap["causal"])
+    elif (fb := storymap.from_chains(sections.get("transmission", {}).get("raw", ""))):
+        causal_src = storymap.chains_source(fb)  # older weeks: the Transmission chains as a graph
+
+    fc = forecast.load_week(snapshot["asof"])
+    fc_scores = forecast.load_scores()
+    fc_grid = []
+    if fc:
+        grid: dict[str, dict] = {}
+        for c in fc["calls"]:
+            grid.setdefault(c["key"], {"label": c["label"], "calls": {}})["calls"][c["horizon"]] = c
+        fc_grid = list(grid.items())
+    prev_asof = (pd.Timestamp(snapshot["asof"]) - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
+    fc_last = [r for r in (fc_scores or {}).get("resolved", []) if r.get("issued") == prev_asof and r["horizon"] == "1W"]
+
+    deep_heading = sections.get("deepdive", {}).get("heading", "Deep dive")
+    deep_title = deep_heading.split(":", 1)[1].strip() if ":" in deep_heading else ""
+    section_minutes = {
+        "onepage": minutes(story.words("thesis") + story.words("brief") + story.words("timeline")
+                           + story.words("transmission"), 1 + bool(mind_src) + bool(causal_src), 2),
+        "watchlist": minutes(story.words("watchlist") + story.words("diversification"), 0, 2),
+        "macro": minutes(story.words("macro"), 4 + story.chart_counts.get("macro", 0), 2),
+        "regime": minutes(story.words("regime"), 1, 1),
+        "equities": minutes(story.words("equities") + story.words("tech") + story.words("setups"),
+                            5 + sum(story.chart_counts.get(s, 0) for s in ("equities", "tech", "setups")), 3),
+        "metals": minutes(story.words("metals"), 4 + story.chart_counts.get("metals", 0), 1),
+        "deepdive": minutes(story.words("deepdive"), story.chart_counts.get("deepdive", 0)),
+        "threads": minutes(sum(len((t.get("updates") or [{}])[-1].get("text", "").split())
+                               for t in (threads or {}).get("threads", [])), 0, 0),
+        "calendar": minutes(story.words("calendar"), 0, 1),
+    }
+
+    env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "j2"]))
+    env.filters.update(level=fmt_level, chg=fmt_chg, cls=chg_class, z=fmt_z, pct=fmt_pct, num=fmt_num,
+                       wlevel=fmt_watch_level, dist=fmt_distance, trend=trend_tag)
+    env.globals.update(figure=figure_html, titles=CHART_TITLES, spark_svg=sparkline)
+    tpl = env.get_template("dashboard.html.j2")
+
+    spark = {}
+    for k in set(wl.get("featured", [])) | set(SCORECARD):
+        if k in weekly:
+            spark[k] = sparkline(list(weekly[k].dropna().tail(26)))
+    playbook_html = md_html(playbook.read_text()) if playbook and playbook.exists() else ""
+
+    ctx = dict(
+        s=snapshot, groups=groups, group_labels=snapshot["groups"]["labels"], group_order=snapshot["groups"]["order"],
+        by_key=by_key, units=units,
+        scorecard=[by_key[k] for k in SCORECARD if k in by_key],
+        surprises=[by_key[k] for k in snapshot.get("surprises", []) if k in by_key],
+        screen=analytics.sector_view(rows),
+        regime=snapshot.get("regime"), flips={f["name"]: f for f in snapshot.get("regime_flips", [])},
+        prev_regime=(snapshot.get("regime_history") or [{}, {}])[-2] if len(snapshot.get("regime_history") or []) > 1 else {},
+        miners_beta=snapshot.get("miners_beta", {}),
+        exceptions=[r for r in rows if r["last_date"] != snapshot["asof"]],
+        story=story.html, thesis=md_inline(sections["thesis"]["raw"]) if "thesis" in sections else "",
+        events=events, chains=parse_chains(sections.get("transmission", {}).get("raw", "")),
+        deep_title=deep_title, used=story.used,
+        watchlist_featured=[by_key[k] for k in wl.get("featured", []) if k in by_key],
+        watchlist_rows=[by_key[k] for k in wl.get("rows", []) if k in by_key],
+        spark=spark, threads=(threads or {}).get("threads", []), threads_carried=threads_carried,
+        watch_next=analytics.watch_distance(watch.get("items", []), by_key, units),
+        scorecard_prev=snapshot.get("watch_scorecard", {}),
+        positioning={p["key"]: p for p in snapshot.get("positioning", [])},
+        macro=snapshot.get("macro", []), fed=snapshot.get("fed_path"),
+        divers=snapshot.get("diversification", {}),
+        minutes=section_minutes, total_minutes=sum(section_minutes.values()),
+        prev_week=prev_week, next_week=next_week, playbook=playbook_html,
+        plotly_url=charts.PLOTLYJS_URL, unknown_shortcodes=story.unknown_shortcodes,
+        mind_src=mind_src, causal_src=causal_src, causal_events=causal_events, causal_mapped=bool(smap.get("causal")),
+        mermaid_url=MERMAID_URL,
+        fc=fc, fc_grid=fc_grid, fc_scores=fc_scores, fc_last=fc_last, fc_horizons=list(forecast.HORIZONS),
+        fc_conf=forecast.confidence,
+    )
+    fig_json = {k: charts.to_json(f) for k, f in figs.items()}
+    return tpl, fig_json, ctx
+
+
+def render_week(week_dir: Path, template_dir: Path, playbook: Path | None = None) -> list[Path]:
+    """Render local and artifact HTML outputs for a single week directory."""
+    tpl, fig_json, ctx = _build_week_context(week_dir, template_dir, playbook)
+
+    modes = {
+        "dashboard.html": dict(standalone=True, mode="local", archive_href="../index.html",
+                               week_href="../{w}/dashboard.html"),
+        "artifact.html": dict(standalone=False, mode="artifact", archive_href="archive.html",
+                              week_href="weeks/{w}.html"),
+        "artifact_week.html": dict(standalone=True, mode="artifact_week", archive_href="../archive.html",
+                                   week_href="{w}.html"),
+    }
+    written = []
+    for name, mode in modes.items():
+        path = week_dir / name
+        path.write_text(tpl.render(figs=fig_json, **mode, **ctx))
+        written.append(path)
+    return written
+
+
+def _index_template_and_weeks(reports: Path, template_dir: Path):
+    weeks = [week_summary(reports / w) for w in reversed(list_weeks(reports))]
+    env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "j2"]))
+    env.filters.update(pct=fmt_pct, chg=fmt_chg)
+    return env.get_template("index.html.j2"), weeks
+
+
+def render_index(reports: Path, template_dir: Path) -> list[Path]:
+    """Render local and artifact archive pages across all weekly reports."""
+    tpl, weeks = _index_template_and_weeks(reports, template_dir)
+    out = []
+    for name, href in (("index.html", "{w}/dashboard.html"), ("archive_artifact.html", "weeks/{w}.html")):
+        path = reports / name
+        path.write_text(tpl.render(weeks=weeks, href=href, mode=name))
+        out.append(path)
+    return out
+
+
+def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
+                       playbook: Path | None = None) -> tuple[list[Path], str]:
+    """Build a standalone static site in `out_dir` with local refresh controls stripped.
+
+    Includes each week's public `dashboard.html`, `index.html`, `forecasts.html` (if present),
+    `robots.txt`, and `vercel.json` redirecting `/` to the latest week. Returns `(files, latest_week)`.
+    """
+    weeks = list_weeks(reports)
+    if not weeks:
+        raise FileNotFoundError(f"No weekly reports found in {reports}")
+    latest = weeks[-1]
+
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    written: list[Path] = []
+    for w in weeks:
+        tpl, fig_json, ctx = _build_week_context(reports / w, template_dir, playbook)
+        dest = out_dir / w / "dashboard.html"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(tpl.render(
+            figs=fig_json,
+            standalone=True,
+            mode="public",
+            archive_href="../index.html",
+            week_href="../{w}/dashboard.html",
+            **ctx,
+        ))
+        written.append(dest)
+
+    idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir)
+    idx_dest = out_dir / "index.html"
+    idx_dest.write_text(idx_tpl.render(weeks=idx_weeks, href="{w}/dashboard.html", mode="index.html"))
+    written.append(idx_dest)
+
+    fc_page = reports / "forecasts.html"
+    if fc_page.exists():
+        fc_dest = out_dir / "forecasts.html"
+        shutil.copy2(fc_page, fc_dest)
+        written.append(fc_dest)
+
+    robots = out_dir / "robots.txt"
+    robots.write_text("User-agent: *\nDisallow: /\n")
+    written.append(robots)
+
+    vercel_cfg = out_dir / "vercel.json"
+    vercel_cfg.write_text(json.dumps({
+        "cleanUrls": False,
+        "trailingSlash": False,
+        "redirects": [
+            {"source": "/", "destination": f"/{latest}/dashboard.html", "permanent": False},
+        ],
+        "headers": [
+            {
+                "source": "/(.*)",
+                "headers": [{"key": "X-Content-Type-Options", "value": "nosniff"}],
+            },
+        ],
+    }, indent=2) + "\n")
+    written.append(vercel_cfg)
+    return written, latest

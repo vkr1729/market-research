@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mid-week Pulse</title>
+<style>
+:root {
+  --bg: #f5f5f2; --card: #ffffff; --fg: #1d2127; --muted: #6b7280; --border: #e2e3e7;
+  --grid: rgba(15, 23, 42, 0.09); --accent: #2563eb; --up: #047857; --dn: #b91c1c;
+  --hl: #fffbeb; --tile: #fafaf9; --ok-bg: #ecfdf5; --bad-bg: #fef2f2; --mid-bg: #fff7ed; --mid-fg: #9a3412;
+  --chip: #eef2ff; --chip-fg: #1e3a8a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1115; --card: #171a21; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
+    --grid: rgba(255, 255, 255, 0.09); --accent: #60a5fa; --up: #34d399; --dn: #f87171;
+    --hl: #231d0c; --tile: #1c2029; --ok-bg: #0f2a20; --bad-bg: #2d1416; --mid-bg: #2a1a0e; --mid-fg: #fdba74;
+    --chip: #1e2540; --chip-fg: #c7d2fe; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1115; --card: #171a21; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
+  --grid: rgba(255, 255, 255, 0.09); --accent: #60a5fa; --up: #34d399; --dn: #f87171;
+  --hl: #231d0c; --tile: #1c2029; --ok-bg: #0f2a20; --bad-bg: #2d1416; --mid-bg: #2a1a0e; --mid-fg: #fdba74;
+  --chip: #1e2540; --chip-fg: #c7d2fe; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent); }
+.wrap { max-width: 1060px; margin: 0 auto; padding-block: 24px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header .kicker { font-size: 0.8rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+header h1 { margin: 2px 0 4px; font-size: 1.7rem; line-height: 1.25; }
+header .meta { color: var(--muted); font-size: 0.9rem; }
+header .nav { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.9rem; }
+.verdict { display: inline-block; font-weight: 700; font-size: 0.85rem; padding: 3px 10px; border-radius: 999px; margin-right: 8px; vertical-align: 2px; }
+.v-holding { background: var(--ok-bg); color: var(--up); }
+.v-bending { background: var(--mid-bg); color: var(--mid-fg); }
+.v-breaking { background: var(--bad-bg); color: var(--dn); }
+section { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 22px; margin-top: 18px; }
+section > h2 { margin: 0 0 10px; font-size: 1.2rem; }
+.bottom { font-size: 1.04rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 16px; }
+.tile { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.tile .n { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .v { font-size: 1.15rem; font-weight: 700; }
+.tile .s { font-size: 0.8rem; color: var(--muted); }
+.tile.hl { background: var(--hl); }
+.up { color: var(--up); } .dn { color: var(--dn); } .flat, .muted { color: var(--muted); }
+.rise { color: var(--dn); } .fall { color: var(--up); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 0.8rem; }
+th.l, td.l { text-align: left; }
+td.why { text-align: left; min-width: 260px; }
+.chip { display: inline-block; background: var(--chip); color: var(--chip-fg); border-radius: 6px; padding: 1px 7px; font-size: 0.8rem; white-space: nowrap; }
+.chip.bull { background: var(--bad-bg); color: var(--dn); }
+.chip.bear { background: var(--ok-bg); color: var(--up); }
+.chip.warn { background: var(--mid-bg); color: var(--mid-fg); }
+.hit { color: var(--dn); font-weight: 700; } .miss { color: var(--muted); }
+blockquote { margin: 0 0 12px; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--tile); border-radius: 0 8px 8px 0; }
+blockquote .src { display: block; font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+.story p { margin: 0.5em 0; } .story ul { padding-left: 1.2em; } .story li { margin: 0.3em 0; }
+.data { margin-top: 12px; }
+.data > summary { cursor: pointer; color: var(--muted); font-size: 0.88rem; }
+.chart { width: 100%; min-height: 320px; }
+.days { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.day { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 0.84rem; min-width: 0; }
+.day b { display: block; }
+.day.closed, .day.pending { color: var(--muted); border-style: dashed; }
+.kv { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 0.9rem; margin: 6px 0 10px; }
+.mm pre.mermaid { margin: 8px 0 0; background: transparent; font: inherit; text-align: center; white-space: pre; }
+pre.mermaid g.section-root circle { fill: #1e3a8a !important; stroke: #1e3a8a !important; }
+pre.mermaid g.section-root, pre.mermaid g.section-root * { color: #ffffff !important; fill: #ffffff; }
+pre.mermaid g.section-root circle { fill: #1e3a8a !important; }
+.mm-js pre.mermaid:not([data-processed="true"]) { visibility: hidden; min-height: 160px; }
+.mm-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.8rem; color: var(--muted); margin: 6px 0 0; }
+.mm-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid; }
+footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px; }
+@media (max-width: 640px) {
+  .days { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  section { padding: 14px 14px; }
+  header h1 { font-size: 1.4rem; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="kicker">Mid-week pulse · {{ p.week }}</div>
+  <h1>{% if verdict %}<span class="verdict v-{{ verdict }}">{{ verdict|capitalize }}</span>{% endif %}Through {{ p.dow }} {{ p.date }}</h1>
+  <div class="meta">{{ p.sessions }} session{{ '' if p.sessions == 1 else 's' }} since Friday {{ p.since }} ({{ days }}) · checks the {{ baseline.week or 'latest' }} weekly story · closing prices · ≈ 10 min read</div>
+  <div class="nav">
+    <a href="{{ weekly_href }}">← {{ baseline.week or 'Weekly' }} weekly story</a>
+    {% for d in others %}<a href="../{{ d }}/pulse.html">Pulse {{ d }}</a>{% endfor %}
+  </div>
+</header>
+
+<div class="tiles">
+{% for r in strip %}
+  <div class="tile{% if r.notable %} hl{% endif %}" title="{{ r.label }}">
+    <div class="n">{{ r.label }}</div>
+    <div class="v {% if r.unit == 'price' %}{{ 'up' if (r.chg_wtd or 0) > 0 else ('dn' if (r.chg_wtd or 0) < 0 else 'flat') }}{% else %}{{ 'rise' if (r.chg_wtd or 0) > 0 else ('fall' if (r.chg_wtd or 0) < 0 else 'flat') }}{% endif %}">{{ r.chg_wtd|chg(r.unit) }}</div>
+    <div class="s">{{ r|level }} · {{ r.z_wtd|z }}</div>
+  </div>
+{% endfor %}
+</div>
+
+<section id="bottom">
+  <h2>Bottom line</h2>
+  {% if story.bottom %}<div class="story bottom">{{ story.bottom|safe }}</div>{% else %}<p class="muted">Story not written yet — run the mid-week pulse.</p>{% endif %}
+  <div class="days">
+  {% for d in p.week_days %}
+    {% if d.open %}<div class="day"><b>{{ d.dow }} {{ d.date[5:] }}</b>S&amp;P <span class="{{ 'up' if (d.spx or 0) > 0 else 'dn' }}">{{ '%+.2f'|format(d.spx or 0) }}%</span> · gold <span class="{{ 'up' if (d.gold or 0) > 0 else 'dn' }}">{{ '%+.2f'|format(d.gold or 0) }}%</span><br>10y {{ '%+.0f'|format(d.ust10 or 0) }} bp · VIX {{ '%.1f'|format(d.vix or 0) }}</div>
+    {% else %}<div class="day closed"><b>{{ d.dow }} {{ d.date[5:] }}</b>closed</div>{% endif %}
+  {% endfor %}
+  {% for i in range(5 - (p.week_days|length)) %}<div class="day pending"><b>{{ ['Mon','Tue','Wed','Thu','Fri'][(p.week_days|length) + i] }}</b>still to come</div>{% endfor %}
+  </div>
+  {% if figs.context %}<div class="chart" data-fig="context"></div>{% endif %}
+</section>
+
+<section id="thesis">
+  <h2>{{ secs.thesis.heading if secs.thesis else 'Thesis check' }}</h2>
+  {% if thesis %}<blockquote>{{ thesis|safe }}<span class="src">{{ baseline.week }} thesis (week ending {{ baseline.asof }})</span></blockquote>{% endif %}
+  {% if story.thesis %}<div class="story">{{ story.thesis|safe }}</div>{% endif %}
+</section>
+
+<section id="changed">
+  <h2>What changed since Friday</h2>
+  {% if story.changed %}<div class="story">{{ story.changed|safe }}</div>{% endif %}
+  {% if causal_src %}<div class="mm"><b style="font-size:0.9rem">What drove what since Friday</b>
+    <pre class="mermaid">{{ causal_src }}</pre>
+    <p class="mm-legend"><span><i style="background:#e0e7ff;border-color:#4f46e5"></i>Event</span><span><i style="background:#fef3c7;border-color:#d97706"></i>Channel</span><span><i style="background:#d1fae5;border-color:#059669"></i>Price up, or yield / spread / VIX down</span><span><i style="background:#fee2e2;border-color:#dc2626"></i>Price down, or yield / spread / VIX up</span></p>
+    {% if causal_events %}<p class="kv muted" style="font-size:0.82rem">{% for e in causal_events %}<span>{{ e.date[5:] }} · <a href="{{ e.source }}">{{ e.label }}</a></span>{% endfor %}</p>{% endif %}
+  </div>{% endif %}
+  <p class="kv"><span>Regime now: <b>{{ p.regime.label }} ({{ '%+d'|format(p.regime.score) }})</b></span>
+    {% if p.regime_friday %}<span>Friday: {{ p.regime_friday.label }} ({{ '%+d'|format(p.regime_friday.score) }})</span>{% endif %}
+    {% for f in p.regime_flips %}<span class="chip warn">{{ f.name }}: {{ f.from }} → {{ f.to }}</span>{% endfor %}</p>
+  {% if watch %}
+  <details class="data" open><summary>Last week's watch levels, checked since Friday</summary>
+  <div class="scroll"><table>
+    <thead><tr><th class="l">Level</th><th>Status</th><th>Latest</th><th>Distance</th><th class="l">Why it mattered</th></tr></thead>
+    <tbody>{% for w in watch %}<tr><td class="l">{{ w.label }}</td><td class="{{ w.result }}">{{ w.result }}</td>
+      <td>{{ '%s'|format(w.close|round(2)) if w.close is not none else '–' }}</td>
+      <td>{% if w.distance is not none %}{{ ('%+.1f%%' if w.unit == 'price' else '%+.0f bp')|format(w.distance) }}{% else %}–{% endif %}</td>
+      <td class="why">{{ w.why }}</td></tr>{% endfor %}</tbody>
+  </table></div></details>
+  {% endif %}
+</section>
+
+<section id="setups">
+  <h2>Consolidation and breakouts</h2>
+  {% if story.setups %}<div class="story">{{ story.setups|safe }}</div>{% endif %}
+  {% if held %}<p class="kv">{% for h in held %}<span class="chip">{{ h.label }}: {{ h.rule|replace('_', ' ') }}</span>{% endfor %}</p>{% endif %}
+  {% if setups %}
+  <details class="data"><summary>Setups screen ({{ setups|length }} names; 50-day closing range)</summary>
+  <div class="scroll"><table>
+    <thead><tr><th class="l">Name</th><th class="l">Setup now</th><th class="l">Friday</th><th>Range low</th><th>Range high</th><th>Tightness pctile</th><th>RS 4w</th><th>RS 13w</th></tr></thead>
+    <tbody>{% for s in setups %}<tr><td class="l">{{ s.label }}</td><td class="l">{% if s.changed %}<b>{{ s.setup }}</b>{% else %}{{ s.setup }}{% endif %}</td><td class="l muted">{{ s.setup_prev }}</td>
+      <td>{{ '{:,.2f}'.format(s.range_lo) if s.range_lo is not none else '–' }}</td><td>{{ '{:,.2f}'.format(s.range_hi) if s.range_hi is not none else '–' }}</td>
+      <td>{{ s.range_pctile|round|int if s.range_pctile is not none else '–' }}</td>
+      <td class="{{ 'up' if (s.rs_4w or 0) > 0 else 'dn' }}">{{ '%+.1f'|format(s.rs_4w or 0) }}</td><td class="{{ 'up' if (s.rs_13w or 0) > 0 else 'dn' }}">{{ '%+.1f'|format(s.rs_13w or 0) }}</td></tr>{% endfor %}</tbody>
+  </table></div></details>
+  {% endif %}
+</section>
+
+<section id="traps">
+  <h2>Traps forming</h2>
+  {% if story.traps %}<div class="story">{{ story.traps|safe }}</div>{% endif %}
+  {% if traps %}
+  <details class="data" open><summary>What the screen flagged ({{ traps|length }})</summary>
+  <div class="scroll"><table>
+    <thead><tr><th class="l">Name</th><th class="l">Type</th><th class="l">Evidence</th><th class="l">Line in the sand</th></tr></thead>
+    <tbody>{% for t in traps %}<tr><td class="l">{{ t.label }}</td>
+      <td class="l"><span class="chip {{ 'bull' if t.type in ('Bull trap', 'Stretched', 'Crowded long', 'Relief rally', 'Shorts nearly covered') else ('bear' if t.type in ('Bear trap', 'Washed out', 'Crowded short', 'Longs nearly gone') else 'warn') }}">{{ t.type }}</span></td>
+      <td class="why">{{ t.evidence }}</td><td class="why">{{ t.invalidation }}</td></tr>{% endfor %}</tbody>
+  </table></div></details>
+  {% else %}<p class="muted">The screen flagged no failed breaks, divergences or crowding.</p>{% endif %}
+</section>
+
+<section id="watchlist">
+  <h2>Your watchlist</h2>
+  {% if story.watchlist %}<div class="story">{{ story.watchlist|safe }}</div>{% endif %}
+  <details class="data"><summary>Watchlist table</summary>
+  <div class="scroll"><table>
+    <thead><tr><th class="l">Name</th><th>Last</th><th>Since Friday</th><th>z</th><th>vs 50d</th><th>vs 200d</th><th>RSI</th></tr></thead>
+    <tbody>{% for r in watchlist %}<tr{% if r.notable %} style="background:var(--hl)"{% endif %}><td class="l">{{ r.label }}</td><td>{{ r|level }}</td>
+      <td class="{{ 'up' if (r.chg_wtd or 0) > 0 else 'dn' }}"><b>{{ r.chg_wtd|chg(r.unit) }}</b></td><td>{{ r.z_wtd|z }}</td>
+      <td>{{ '%+.1f%%'|format(r.vs_50d) if r.vs_50d is not none else '–' }}</td><td>{{ '%+.1f%%'|format(r.vs_200d) if r.vs_200d is not none else '–' }}</td>
+      <td>{{ r.rsi14|round|int if r.rsi14 is not none else '–' }}</td></tr>{% endfor %}</tbody>
+  </table></div></details>
+</section>
+
+<section id="ahead">
+  <h2>{{ secs.ahead.heading if secs.ahead else 'Rest of the week' }}</h2>
+  {% if story.ahead %}<div class="story">{{ story.ahead|safe }}</div>{% endif %}
+  {% if p.fed_path %}<p class="kv"><span>Fed path since Friday:</span>{% for m, c in zip(p.fed_path.labels, p.fed_path.chg_wtd_bp) %}{% if loop.index <= 4 and c is not none %}<span>{{ m }} {{ '%+.1f'|format(c) }} bp</span>{% endif %}{% endfor %}</p>{% endif %}
+</section>
+
+<section id="sources">
+  <details><summary><b>Sources &amp; method</b></summary>
+  {% if story.sources %}<div class="story">{{ story.sources|safe }}</div>{% endif %}
+  <ul class="muted">
+    <li>Week-to-date = change since the last close on or before Friday {{ p.since }}; prices in %, yields and spreads in bp. z compares the move with the previous 52 weekly moves, scaled to {{ p.sessions }} session(s).</li>
+    <li>Traps use closing prices only (no intraday highs or volume). Failed breakout/breakdown: a close beyond the prior 50-session closing range inside the last {{ [p.sessions, 3]|max }} sessions, then a close back inside it. Failed reclaim/loss: the same test on the 200-day average (and the 50-day for indices). Stretched/washed out: RSI(14) ≥ 75 or ≤ 25. Non-confirmation: fixed cross-asset rules (credit, breadth, VIX, small caps, miners, real yields). Crowded: CFTC net positioning beyond the 90th/10th percentile of 3 years.</li>
+    <li>Setups: the weekly dashboard's 50-day range rules, applied to indices, sectors, industries, mega-caps, metals, FX and bonds, now vs Friday.</li>
+    {% for w in p.warnings %}<li>{{ w }}</li>{% endfor %}
+  </ul></details>
+  <p class="disclaimer">Educational analysis, not investment advice. A mid-week read is provisional: Friday's session and data are still to come.</p>
+</section>
+<footer>Generated {{ p.generated_at }} · <a href="{{ weekly_href }}">Weekly story</a></footer>
+</div>
+
+{% if causal_src %}
+<script src="{{ mermaid_url }}"></script>
+<script>
+(function () {
+  var els = Array.prototype.slice.call(document.querySelectorAll("pre.mermaid"));
+  if (!window.mermaid) { els.forEach(function (el) { el.textContent = "Diagrams need an internet connection to load mermaid.js."; el.style.whiteSpace = "normal"; }); return; }
+  document.documentElement.classList.add("mm-js");
+  els.forEach(function (el) { el.dataset.src = el.textContent; });
+  function dark() {
+    var t = document.documentElement.getAttribute("data-theme");
+    return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+  function draw() {
+    els.forEach(function (el) { el.removeAttribute("data-processed"); el.textContent = el.dataset.src; });
+    mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark() ? "dark" : "default",
+      fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", themeVariables: { fontSize: "14px" },
+      flowchart: { curve: "basis", useMaxWidth: true, nodeSpacing: 28, rankSpacing: 42 },
+      mindmap: { useMaxWidth: true, padding: 10 } });
+    mermaid.run({ nodes: els }).catch(function (e) { console.warn("mermaid", e); });
+  }
+  draw();
+  if (window.matchMedia) { var mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", draw); }
+  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+})();
+</script>
+{% endif %}
+{% for id, f in figs.items() %}<script type="application/json" id="fig-{{ id }}">{{ f|safe }}</script>{% endfor %}
+<script src="{{ plotly_url }}"></script>
+<script>
+(function () {
+  var nodes = document.querySelectorAll("[data-fig]");
+  if (!window.Plotly) { nodes.forEach(function (el) { el.textContent = "Charts need an internet connection to load plotly.js."; }); return; }
+  function tok(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+  function themed(l) {
+    l.font = Object.assign({}, l.font, { color: tok("--fg") });
+    ["xaxis", "yaxis"].forEach(function (k) {
+      l[k] = Object.assign({}, l[k], { gridcolor: tok("--grid"), zerolinecolor: tok("--muted"), linecolor: tok("--grid"), automargin: true });
+    });
+    (l.annotations || []).forEach(function (a) { a.font = Object.assign({}, a.font, { color: tok("--muted") }); });
+    return l;
+  }
+  var drawn = [];
+  nodes.forEach(function (el) {
+    var fig = JSON.parse(document.getElementById("fig-" + el.dataset.fig).textContent);
+    el.style.height = ((fig.layout && fig.layout.height) || 320) + "px";
+    Plotly.newPlot(el, fig.data, themed(fig.layout || {}), { responsive: true, displayModeBar: false });
+    drawn.push(el);
+  });
+  function retheme() { drawn.forEach(function (el) { Plotly.react(el, el.data, themed(el.layout)); }); }
+  if (window.matchMedia) { var mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", retheme); }
+})();
+</script>
+</body>
+</html>

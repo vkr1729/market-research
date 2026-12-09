@@ -1,0 +1,13 @@
+.env
+.env*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.cache/
+reports/
+forecasts/
+benchmarks/
+content/reader_profile.md

@@ -1,0 +1,763 @@
+{#- ============================== macros ============================== -#}
+{%- set COLS = {
+  'last': 'Last', '1w': '1W', 'z': 'z', '1m': '1M', '3m': '3M', 'ytd': 'YTD', '1y': '1Y',
+  'hi': 'vs 52w hi', 'v50': 'vs 50d', 'v200': 'vs 200d', 'rsi': 'RSI', 'trend': 'Trend'} -%}
+{%- macro itable(rows, cols=['last','1w','1m','ytd','v200'], name='Instrument') -%}
+<div class="scroll">
+<table>
+  <thead><tr><th class="name">{{ name }}</th>{% for c in cols %}<th>{{ COLS[c] }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {%- for r in rows %}
+    <tr{% if r.notable %} class="hl"{% endif %}>
+      <td class="name">{{ r.label }}{% if r.prelim %}<sup class="pre" title="Latest value from Treasury.gov; FRED not yet updated">P</sup>{% endif %}{% if r.stale %}<sup class="pre" title="Last print {{ r.last_date }}">S</sup>{% endif %}</td>
+      {%- for c in cols %}
+      {%- if c == 'last' %}<td>{{ r|level }}</td>
+      {%- elif c == '1w' %}<td class="{{ r.chg_1w|cls(r.unit) }} strong">{{ r.chg_1w|chg(r.unit) }}</td>
+      {%- elif c == 'z' %}<td>{% if r.notable %}<span class="badge">{{ r.z_1w|z }}</span>{% else %}{{ r.z_1w|z }}{% endif %}</td>
+      {%- elif c == '1m' %}<td class="{{ r.chg_1m|cls(r.unit) }}">{{ r.chg_1m|chg(r.unit) }}</td>
+      {%- elif c == '3m' %}<td class="{{ r.chg_3m|cls(r.unit) }}">{{ r.chg_3m|chg(r.unit) }}</td>
+      {%- elif c == 'ytd' %}<td class="{{ r.chg_ytd|cls(r.unit) }}">{{ r.chg_ytd|chg(r.unit) }}</td>
+      {%- elif c == '1y' %}<td class="{{ r.chg_1y|cls(r.unit) }}">{{ r.chg_1y|chg(r.unit) }}</td>
+      {%- elif c == 'hi' %}<td class="muted">{{ r.from_hi|chg(r.unit) }}</td>
+      {%- elif c == 'v50' %}<td class="{{ r.vs_50d|cls('price') }}">{{ r.vs_50d|pct }}</td>
+      {%- elif c == 'v200' %}<td class="{{ r.vs_200d|cls('price') }}">{{ r.vs_200d|pct }}</td>
+      {%- elif c == 'rsi' %}<td class="{% if r.rsi14 is defined and r.rsi14 is not none and r.rsi14 >= 70 %}dn{% elif r.rsi14 is defined and r.rsi14 is not none and r.rsi14 <= 30 %}up{% endif %}">{{ r.rsi14|num }}</td>
+      {%- elif c == 'trend' %}<td class="muted">{{ r|trend }}</td>
+      {%- endif %}
+      {%- endfor %}
+    </tr>
+  {%- endfor %}
+  </tbody>
+</table>
+</div>
+{%- endmacro -%}
+{%- macro fig(id) -%}{% if id in figs and id not in used %}{{ figure(id, titles.get(id, ''), id == 'corr' or id == 'rotation')|safe }}{% endif %}{%- endmacro -%}
+{%- macro story_html(id, placeholder='') -%}
+{% if story[id] %}<div class="story">{{ story[id]|safe }}</div>{% elif placeholder %}<p class="placeholder">{{ placeholder }}</p>{% endif %}
+{%- endmacro -%}
+{%- macro mins(key) -%}<span class="mins">≈ {{ minutes[key] }} min</span>{%- endmacro -%}
+{%- macro pos_line(key) -%}
+{% set p = positioning.get(key) %}{% if p %}
+<p class="kv"><span>{{ p.label }}: <b>{{ '%+.1f'|format(p.net_pct_oi) }}% of OI</b></span>
+  <span>{{ '%+.1f'|format(p.chg_1w_pct_oi) }} pts w/w</span>
+  <span>3-yr percentile <b>{{ p.pctile_3y|round|int }}</b>{% if p.pctile_3y >= 85 %} (crowded long side){% elif p.pctile_3y <= 15 %} (crowded short side){% endif %}</span>
+  <span class="muted">CFTC, as of {{ p.date }}</span></p>
+{% endif %}
+{%- endmacro -%}
+{#- ============================== document ============================== -#}
+{% if standalone %}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+{% endif -%}
+<title>Weekly Market Dashboard</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+:root {
+  --bg: #f5f5f2; --card: #ffffff; --fg: #1d2127; --muted: #6b7280; --border: #e2e3e7;
+  --grid: rgba(15, 23, 42, 0.09); --accent: #2563eb; --up: #047857; --dn: #b91c1c;
+  --hl: #fffbeb; --badge-bg: #fde68a; --badge-fg: #78350f; --warn-bg: #fff7ed; --warn-fg: #9a3412;
+  --tile: #fafaf9; --ok-bg: #ecfdf5; --bad-bg: #fef2f2; --chip: #eef2ff; --chip-fg: #1e3a8a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1115; --card: #171a21; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
+    --grid: rgba(255, 255, 255, 0.09); --accent: #60a5fa; --up: #34d399; --dn: #f87171;
+    --hl: #231d0c; --badge-bg: #713f12; --badge-fg: #fde68a; --warn-bg: #2a1a0e; --warn-fg: #fdba74;
+    --tile: #1c2029; --ok-bg: #0f2a20; --bad-bg: #2d1416; --chip: #1e2540; --chip-fg: #c7d2fe; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1115; --card: #171a21; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
+  --grid: rgba(255, 255, 255, 0.09); --accent: #60a5fa; --up: #34d399; --dn: #f87171;
+  --hl: #231d0c; --badge-bg: #713f12; --badge-fg: #fde68a; --warn-bg: #2a1a0e; --warn-fg: #fdba74;
+  --tile: #1c2029; --ok-bg: #0f2a20; --bad-bg: #2d1416; --chip: #1e2540; --chip-fg: #c7d2fe; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent); }
+.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 28px; max-width: 1480px; margin: 0 auto;
+  padding-block: 20px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.toc { position: sticky; top: calc(16px + env(safe-area-inset-top, 0px)); align-self: start; max-height: calc(100vh - 32px); overflow: auto; font-size: 0.88rem; }
+.toc .brand { font-weight: 750; font-size: 1.02rem; line-height: 1.3; }
+.toc .meta { color: var(--muted); margin: 4px 0 12px; }
+.toc ol { list-style: none; padding: 0; margin: 0; }
+.toc li a { display: flex; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 6px; text-decoration: none; color: var(--fg); }
+.toc li a:hover { background: var(--tile); }
+.toc .mins, .mins { color: var(--muted); font-weight: 400; font-size: 0.85em; white-space: nowrap; }
+.toc .nav2 { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.main { min-width: 0; }
+section { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 22px 26px; margin-bottom: 20px; min-width: 0; }
+section > h2 { margin: 0 0 4px; font-size: 1.35rem; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.sub { color: var(--muted); margin: 0 0 14px; }
+h3 { font-size: 0.85rem; margin: 22px 0 8px; color: var(--muted); font-weight: 650; text-transform: uppercase; letter-spacing: 0.05em; }
+.story { max-width: 86ch; }
+.story p { margin: 0 0 12px; }
+.story ul, .story ol { margin: 0 0 12px; padding-left: 1.25em; }
+.story li { margin-bottom: 4px; }
+.story h3 { margin-top: 18px; }
+.story table { display: block; overflow-x: auto; max-width: 100%; margin: 6px 0 14px; }
+.story th, .story td { white-space: normal; text-align: left; vertical-align: top; min-width: 160px; }
+.story .chart-card { max-width: none; margin: 14px 0 18px; }
+.placeholder { color: var(--muted); font-style: italic; }
+.thesis { font-size: 1.35rem; line-height: 1.45; font-weight: 600; margin: 6px 0 16px; max-width: 70ch; }
+.warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 10px; padding: 10px 14px; margin: 0 0 16px; }
+.warn summary { cursor: pointer; font-weight: 600; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+.tile { background: var(--tile); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; min-width: 0; }
+.tile .lbl { color: var(--muted); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .val { font-size: 1.2rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.tile .chg { font-weight: 600; font-variant-numeric: tabular-nums; font-size: 0.92rem; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 16px; }
+.grid2 > * { min-width: 0; }
+.grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; }
+.chart-card { margin: 0; min-width: 0; }
+.chart-card figcaption { font-weight: 600; margin: 8px 0 2px; font-size: 0.95rem; }
+.chart { width: 100%; min-height: 240px; }
+.chart-wide { min-width: 600px; }
+.scroll { overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
+th, td { padding: 6px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 600; font-size: 0.8rem; }
+th.name, td.name, th.l, td.l { text-align: left; }
+td.name { white-space: normal; min-width: 170px; }
+td.wrap { white-space: normal; min-width: 220px; text-align: left; }
+tr.hl td { background: var(--hl); }
+.up { color: var(--up); } .dn { color: var(--dn); }
+.rise::before { content: "▲ "; font-size: 0.7em; } .fall::before { content: "▼ "; font-size: 0.7em; }
+.flat, .muted { color: var(--muted); }
+.strong { font-weight: 650; }
+.badge { background: var(--badge-bg); color: var(--badge-fg); border-radius: 6px; padding: 1px 6px; font-weight: 650; }
+sup.pre { color: var(--muted); font-size: 0.65em; margin-left: 3px; cursor: help; }
+.kv { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 8px 0; font-size: 0.92rem; }
+.kv b { font-variant-numeric: tabular-nums; }
+.st { border-radius: 6px; padding: 1px 8px; font-weight: 650; font-size: 0.82em; white-space: nowrap; }
+.st-supportive, .st-hit { background: var(--ok-bg); color: var(--up); }
+.st-neutral, .st-na, .st-stable { background: var(--tile); color: var(--muted); border: 1px solid var(--border); }
+.st-caution, .st-miss { background: var(--bad-bg); color: var(--dn); }
+.st-escalating { background: var(--bad-bg); color: var(--dn); }
+.st-building { background: var(--warn-bg); color: var(--warn-fg); }
+.st-fading, .st-resolved { background: var(--ok-bg); color: var(--up); }
+.regime-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; border-radius: 10px; background: var(--tile); border: 1px solid var(--border); margin: 10px 0; }
+.regime-strip .label { font-weight: 750; font-size: 1.05rem; }
+.days { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+.day { background: var(--tile); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-width: 0; font-size: 0.86rem; }
+.day .dh { font-weight: 700; display: flex; justify-content: space-between; }
+.day .mv { display: grid; grid-template-columns: auto auto; gap: 1px 8px; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.day .mv span:nth-child(odd) { color: var(--muted); }
+.day .ev { border-top: 1px dashed var(--border); padding-top: 6px; margin-top: 6px; }
+.day.closed { opacity: 0.6; }
+.mm-card pre.mermaid { margin: 0; background: transparent; font: inherit; text-align: center; white-space: pre; }
+pre.mermaid g.section-root circle { fill: #1e3a8a !important; stroke: #1e3a8a !important; }
+pre.mermaid g.section-root, pre.mermaid g.section-root * { color: #ffffff !important; fill: #ffffff; }
+pre.mermaid g.section-root circle { fill: #1e3a8a !important; }
+.mm-js pre.mermaid:not([data-processed="true"]) { visibility: hidden; min-height: 200px; }
+.mm-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.8rem; color: var(--muted); margin: 6px 0 0; }
+.mm-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid; }
+.fc td.call { white-space: nowrap; }
+.fc .arrow-up { color: var(--up); font-weight: 700; } .fc .arrow-down { color: var(--dn); font-weight: 700; }
+.fc .conf { font-size: 0.78rem; color: var(--muted); }
+.fc .why { font-size: 0.85rem; }
+.chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.chain .step { background: var(--chip); color: var(--chip-fg); border-radius: 8px; padding: 5px 10px; font-size: 0.88rem; }
+.chain .arr { color: var(--muted); font-weight: 700; }
+.wcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 12px; margin: 8px 0 14px; }
+.wcard { background: var(--tile); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; min-width: 0; }
+.wcard .t { font-weight: 650; }
+.wcard .v { font-size: 1.3rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.wcard .m { display: grid; grid-template-columns: auto auto; gap: 0 10px; font-size: 0.84rem; font-variant-numeric: tabular-nums; }
+.wcard .m span:nth-child(odd) { color: var(--muted); }
+.spark { display: block; margin: 4px 0; max-width: 100%; }
+.spark.up { color: var(--up); } .spark.dn { color: var(--dn); }
+.thread { background: var(--tile); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+.thread .th { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.thread .tt { font-weight: 700; }
+.thread .since { color: var(--muted); font-size: 0.82rem; }
+.thread details { margin-top: 6px; font-size: 0.88rem; }
+.thread details li { margin-bottom: 4px; }
+.textcells td { white-space: normal; vertical-align: top; text-align: left; }
+.textcells td.why { min-width: 220px; color: var(--muted); font-size: 0.86rem; }
+.textcells th { text-align: left; }
+.setup { white-space: nowrap; font-weight: 600; }
+.setup-breaking-out, .setup-uptrend { color: var(--up); }
+.setup-coiled-near-highs, .setup-basing-rs-turning-up { color: var(--accent); }
+.setup-coiled-near-lows { color: var(--warn-fg); }
+.setup-breaking-down { color: var(--dn); }
+.setup-no-setup { color: var(--muted); font-weight: 400; }
+.disclaimer { border-left: 3px solid var(--border); padding: 6px 12px; color: var(--muted); font-size: 0.86rem; margin-top: 14px; }
+details.appx { border-top: 1px solid var(--border); padding: 10px 0; }
+details.appx > summary { cursor: pointer; font-weight: 650; }
+details.playbook > summary { cursor: pointer; font-weight: 650; color: var(--accent); margin-top: 12px; }
+.methods { color: var(--muted); font-size: 0.88rem; }
+.methods li { margin-bottom: 4px; }
+{% if mode == 'local' %}
+#refresh { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 4px; }
+#refresh button { font: inherit; font-size: 0.86rem; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--fg); cursor: pointer; }
+#refresh button:hover:not([disabled]) { border-color: var(--accent); }
+#refresh button[disabled] { opacity: 0.55; cursor: default; }
+#refresh .status { font-size: 0.82rem; color: var(--muted); width: 100%; }
+#refresh .sep { width: 100%; font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+#refresh button.armed { border-color: var(--dn); color: var(--dn); }
+#pulse-banner { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; background: var(--chip); color: var(--chip-fg); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
+#pulse-banner b { font-weight: 700; }
+{% endif %}
+footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
+@media (max-width: 1100px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .toc { position: static; max-height: none; }
+  .toc ol { display: flex; flex-wrap: wrap; gap: 2px 6px; }
+  .days { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+}
+@media (max-width: 640px) {
+  section { padding: 16px; }
+  .textcells thead { display: none; }
+  .textcells, .textcells tbody, .textcells tr, .textcells td { display: block; width: 100%; }
+  .textcells tr { border-bottom: 1px solid var(--border); padding: 10px 0; }
+  .textcells td, .textcells td.why { border: 0; padding: 2px 0; min-width: 0; }
+}
+</style>
+{% if standalone %}</head>
+<body>
+{% endif -%}
+<div class="layout">
+<aside class="toc">
+  <div class="brand">Weekly Market Dashboard</div>
+  <div class="meta">{{ s.week }} · week ending {{ s.asof }}<br>≈ {{ total_minutes }} min read</div>
+  <ol>
+    <li><a href="#onepage">The week in one page {{ mins('onepage') }}</a></li>
+    <li><a href="#watchlist">Your watchlist {{ mins('watchlist') }}</a></li>
+    <li><a href="#macro">Macro &amp; the Fed {{ mins('macro') }}</a></li>
+    <li><a href="#regime">Market regime {{ mins('regime') }}</a></li>
+    <li><a href="#equities">Equities {{ mins('equities') }}</a></li>
+    <li><a href="#metals">Gold, miners &amp; metals {{ mins('metals') }}</a></li>
+    <li><a href="#deepdive">Deep dive {{ mins('deepdive') }}</a></li>
+    <li><a href="#threads">Running threads {{ mins('threads') }}</a></li>
+    <li><a href="#next">Next week {{ mins('calendar') }}</a></li>
+    {% if fc %}<li><a href="#forecasts">Forecasts (experimental)</a></li>{% endif %}
+    <li><a href="#appendix">Data appendix</a></li>
+  </ol>
+  <div class="nav2">
+    {% if prev_week %}<a href="{{ week_href.format(w=prev_week) }}">← {{ prev_week }}</a>{% endif %}
+    <a href="{{ archive_href }}">Archive</a>
+    {% if mode in ('local', 'public') and fc_scores %}<a href="../forecasts.html">Forecast scorecard</a>{% endif %}
+    {% if next_week %}<a href="{{ week_href.format(w=next_week) }}">{{ next_week }} →</a>{% endif %}
+  </div>
+  {% if mode == 'local' %}<div id="refresh" hidden></div>{% endif %}
+</aside>
+
+<main class="main">
+{% if mode == 'local' %}<div id="pulse-banner" data-asof="{{ s.asof }}" hidden></div>{% endif %}
+{% if s.warnings or unknown_shortcodes %}
+<details class="warn"><summary>{{ (s.warnings|length) + (unknown_shortcodes|length) }} data / story warning(s)</summary>
+  <ul>{% for w in s.warnings %}<li>{{ w }}</li>{% endfor %}{% for u in unknown_shortcodes %}<li>Unknown chart shortcode: {{ u }}</li>{% endfor %}</ul></details>
+{% endif %}
+
+{# ------------------------------ 1. One page ------------------------------ #}
+<section id="onepage">
+  <h2>The week in one page {{ mins('onepage') }}</h2>
+  {% if thesis %}<p class="thesis">{{ thesis|safe }}</p>{% else %}<p class="placeholder">Story not written yet — run the weekly refresh.</p>{% endif %}
+  {% if mind_src %}<figure class="chart-card mm-card"><figcaption>The week at a glance</figcaption><pre class="mermaid">{{ mind_src }}</pre></figure>{% endif %}
+  {{ story_html('brief') }}
+  <div class="tiles">
+  {% for r in scorecard %}
+    <div class="tile"><div class="lbl" title="{{ r.label }}">{{ r.label.split(' (')[0] }}</div>
+      <div class="val">{{ r|level }}</div>
+      <div class="chg {{ r.chg_1w|cls(r.unit) }}">{{ r.chg_1w|chg(r.unit) }} <span class="muted">1W</span></div></div>
+  {% endfor %}
+  </div>
+  {% if regime %}
+  <div class="regime-strip">
+    <span>Regime</span><span class="label">{{ regime.label }}</span>
+    <span class="muted">score {{ '%+d'|format(regime.score) }}{% if prev_regime %} (last week {{ '%+d'|format(prev_regime.score) }}){% endif %} on −{{ regime.max }}…+{{ regime.max }}</span>
+    {% if flips %}<span>Flipped: {% for n, f in flips.items() %}<b>{{ n }}</b> {{ f['from'] }} → <span class="st st-{{ f['to'] }}">{{ f['to'] }}</span>{{ ', ' if not loop.last }}{% endfor %}</span>{% endif %}
+    <a href="#regime">details</a>
+  </div>
+  {% endif %}
+
+  <h3>Day by day</h3>
+  <div class="days">
+  {% for d in s.week_days %}
+    <div class="day{% if not d.open %} closed{% endif %}">
+      <div class="dh"><span>{{ d.dow }}</span><span class="muted">{{ d.date[5:] }}</span></div>
+      {% if d.open %}
+      <div class="mv">
+        <span>S&amp;P</span><span class="{{ d.spx|cls('price') }}">{{ d.spx|pct(2) }}</span>
+        <span>Nasdaq 100</span><span class="{{ d.ndx|cls('price') }}">{{ d.ndx|pct(2) }}</span>
+        <span>10y</span><span class="{{ d.ust10|cls('yield') }}">{{ d.ust10|chg('yield') }}</span>
+        <span>Gold</span><span class="{{ d.gold|cls('price') }}">{{ d.gold|pct(2) }}</span>
+        <span>VIX</span><span>{{ d.vix|num(1) }}</span>
+      </div>
+      {% else %}<div class="muted">US markets closed</div>{% endif %}
+      {% for e in events if e.date == d.date %}<div class="ev">{{ e.html|safe }}</div>{% endfor %}
+    </div>
+  {% endfor %}
+  </div>
+  {% set outside = events|rejectattr('date', 'in', s.week_days|map(attribute='date')|list)|list %}
+  {% if outside %}<p class="muted">Earlier context: {% for e in outside %}<b>{{ e.date }}</b> {{ e.html|safe }}{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
+  {{ fig('week_context') }}
+
+  {% if causal_src %}
+  <h3>How the week's events connected</h3>
+  <figure class="chart-card mm-card"><figcaption>{% if causal_mapped %}Cause and effect: dated events → channels → markets (moves are this week's){% else %}The Transmission chains as a graph{% endif %}</figcaption>
+    <pre class="mermaid">{{ causal_src }}</pre>
+    <p class="mm-legend"><span><i style="background:#e0e7ff;border-color:#4f46e5"></i>Event</span><span><i style="background:#fef3c7;border-color:#d97706"></i>Channel</span>{% if causal_mapped %}<span><i style="background:#d1fae5;border-color:#059669"></i>Price up, or yield / spread / VIX down</span><span><i style="background:#fee2e2;border-color:#dc2626"></i>Price down, or yield / spread / VIX up</span>{% endif %}</p>
+    {% if causal_events %}<p class="kv muted" style="font-size:0.82rem">{% for e in causal_events %}<span>{{ e.date[5:] }} · <a href="{{ e.source }}">{{ e.label }}</a></span>{% endfor %}</p>{% endif %}
+  </figure>
+  {% if chains and causal_mapped %}<details class="data"><summary>The chains in words</summary>
+  {% for c in chains %}<div class="chain">{% for step in c %}<span class="step">{{ step|safe }}</span>{% if not loop.last %}<span class="arr">→</span>{% endif %}{% endfor %}</div>{% endfor %}</details>{% endif %}
+  {% elif chains %}
+  <h3>How it transmitted</h3>
+  {% for c in chains %}<div class="chain">{% for step in c %}<span class="step">{{ step|safe }}</span>{% if not loop.last %}<span class="arr">→</span>{% endif %}{% endfor %}</div>{% endfor %}
+  {% endif %}
+
+  {% if surprises %}
+  <h3>Biggest surprises vs normal behaviour</h3>
+  <p class="kv">{% for r in surprises %}<span>{{ r.label }} <b class="{{ r.chg_1w|cls(r.unit) }}">{{ r.chg_1w|chg(r.unit) }}</b> <span class="badge">{{ r.z_1w|z }}</span></span>{% endfor %}</p>
+  {% endif %}
+
+  {% if scorecard_prev and scorecard_prev['items'] %}
+  <h3>Last week's watch-list — what happened</h3>
+  <div class="scroll"><table class="textcells">
+    <thead><tr><th>We watched ({{ scorecard_prev.week }})</th><th>Level</th><th>Result</th><th>Week close</th><th>Week extreme</th></tr></thead>
+    <tbody>{% for w in scorecard_prev['items'] %}
+      <tr><td>{{ w.label }}</td><td>{{ w.level|wlevel(w.unit or units.get(w.key, 'price')) }}</td>
+        <td><span class="st st-{{ w.result|replace('/', '') }}">{{ w.result }}</span></td>
+        <td>{{ w.close|wlevel(w.unit or 'price') }}</td><td>{{ w.extreme|wlevel(w.unit or 'price') }}</td></tr>
+    {% endfor %}</tbody></table></div>
+  {% endif %}
+</section>
+
+{# ------------------------------ 2. Watchlist ------------------------------ #}
+<section id="watchlist">
+  <h2>Your watchlist {{ mins('watchlist') }}</h2>
+  <p class="sub">Gold, the miners, the S&amp;P 500 and Nifty 50, with AI mega-caps and pharma for context.</p>
+  <div class="wcards">
+  {% for r in watchlist_featured %}
+    <div class="wcard">
+      <div class="t">{{ r.label.split(' (')[0] }}</div>
+      <div class="v">{{ r|level }}</div>
+      {{ spark.get(r.key, '')|safe }}
+      <div class="m">
+        <span>1W</span><span class="{{ r.chg_1w|cls(r.unit) }}">{{ r.chg_1w|chg(r.unit) }}</span>
+        <span>YTD</span><span class="{{ r.chg_ytd|cls(r.unit) }}">{{ r.chg_ytd|chg(r.unit) }}</span>
+        <span>vs 200d</span><span class="{{ r.vs_200d|cls('price') }}">{{ r.vs_200d|pct }}</span>
+        <span>RSI</span><span>{{ r.rsi14|num }}</span>
+        <span>Trend</span><span>{{ r|trend }}</span>
+      </div>
+    </div>
+  {% endfor %}
+  </div>
+  {{ story_html('watchlist') }}
+  <h3>All watchlist names</h3>
+  {{ itable(watchlist_rows, ['last','1w','1m','ytd','hi','v200','rsi','trend']) }}
+
+  {% if divers and divers.rows %}
+  <h3>Diversification lens</h3>
+  <p class="sub">How other markets have behaved relative to what you already hold. A correlation below about 0.3 is what adds diversification; volatility and drawdown show what you would have had to sit through. Weekly returns over {{ divers.weeks }} weeks, in local currency; drawdowns over 2 years. Educational context, not a recommendation.</p>
+  <div class="scroll"><table>
+    <thead><tr><th class="name">Market</th>{% for b in divers.base_labels %}<th>corr vs {{ b.split(' (')[0] }}</th>{% endfor %}<th>Volatility (ann.)</th><th>Max drawdown 2y</th><th>From 2y peak</th><th>1Y</th></tr></thead>
+    <tbody>{% for r in divers.rows %}
+      <tr><td class="name">{{ r.label }}</td>
+        {% for b in divers.base %}{% set c = r.corr[b] %}<td{% if c is not none and c < 0.3 and r.key not in divers.base %} class="up strong"{% endif %}>{{ c|num(2) if c is not none else '–' }}</td>{% endfor %}
+        <td>{{ r.vol_ann|num(1) }}%</td><td class="dn">{{ r.max_dd_2y|num(1) }}%</td><td>{{ r.from_peak_2y|pct }}</td>
+        <td class="{{ r.ret_1y|cls('price') }}">{{ r.ret_1y|pct }}</td></tr>
+    {% endfor %}</tbody></table></div>
+  {{ story_html('diversification') }}
+  {% endif %}
+</section>
+
+{# ------------------------------ 3. Macro & the Fed ------------------------------ #}
+<section id="macro">
+  <h2>Macro &amp; the Fed {{ mins('macro') }}</h2>
+  {{ story_html('macro') }}
+  <div class="grid2">
+    {{ fig('fed_path') }}
+    <div>
+      {% if fed %}
+      <h3>What futures price</h3>
+      <div class="scroll"><table>
+        <thead><tr><th class="name">Month</th><th>Implied avg. rate</th><th>Hikes vs EFFR</th><th>Δ 1 week</th></tr></thead>
+        <tbody>{% for i in range(fed.labels|length) %}
+          <tr><td class="name">{{ fed.labels[i] }}</td><td>{{ fed.series.now[i]|num(3) }}%</td>
+            <td>{{ '%+.1f'|format(fed.hikes_priced[i]) if fed.hikes_priced[i] is not none else '–' }}</td>
+            <td class="{{ fed.chg_1w_bp[i]|cls('yield') }}">{{ fed.chg_1w_bp[i]|chg('yield') }}</td></tr>
+        {% endfor %}</tbody></table></div>
+      <p class="muted">Monthly averages from CBOT 30-day fed funds futures; a month with a meeting blends pre- and post-meeting rates.</p>
+      {% endif %}
+    </div>
+  </div>
+  {% if macro %}
+  <h3>Macro pulse</h3>
+  <div class="scroll"><table>
+    <thead><tr><th class="name">Indicator</th><th>Latest</th><th>Period</th><th>Prior</th><th>Change</th><th>12-print avg</th><th>Last 3 years</th></tr></thead>
+    <tbody>{% for m in macro %}
+      <tr><td class="name">{{ m.label }}</td><td class="strong">{{ m.last|num(m.digits) }}</td><td class="muted">{{ m.period }}</td>
+        <td>{{ m.prev|num(m.digits) }}</td><td>{{ ('%+.' ~ m.digits ~ 'f')|format(m.chg) }}</td><td class="muted">{{ m.avg_12|num(m.digits) }}</td>
+        <td>{{ spark_svg(m.series['values'], 120, 26)|safe }}</td></tr>
+    {% endfor %}</tbody></table></div>
+  {% endif %}
+  <h3>Rates &amp; credit</h3>
+  {{ itable([by_key.get('ust3m'), by_key.get('ust2'), by_key.get('ust10'), by_key.get('ust30'), by_key.get('real10'), by_key.get('be10'), by_key.get('us2s10s'), by_key.get('ig_oas'), by_key.get('hy_oas')]|select|list, ['last','1w','1m','ytd']) }}
+  <p class="kv"><span>10-year move this week: nominal <b>{{ s.decomp_10y.nominal_bp|chg('yield') }}</b></span>
+    <span>= real <b>{{ s.decomp_10y.real_bp|chg('yield') }}</b></span><span>+ breakeven <b>{{ s.decomp_10y.breakeven_bp|chg('yield') }}</b></span></p>
+  <div class="grid2">{{ fig('curve') }}{{ fig('credit') }}</div>
+  {{ pos_line('ust10_lev') }}
+</section>
+
+{# ------------------------------ 4. Regime ------------------------------ #}
+<section id="regime">
+  <h2>Market regime {{ mins('regime') }}</h2>
+  {% if regime %}
+  <p class="sub"><b>{{ regime.label }}</b> · score {{ '%+d'|format(regime.score) }}{% if prev_regime %} (last week {{ '%+d'|format(prev_regime.score) }}){% endif %} ·
+    {{ regime.signals|selectattr('status', 'equalto', 'supportive')|list|length }} supportive,
+    {{ regime.signals|selectattr('status', 'equalto', 'neutral')|list|length }} neutral,
+    {{ regime.signals|selectattr('status', 'equalto', 'caution')|list|length }} caution</p>
+  {{ story_html('regime') }}
+  <div class="scroll">
+  <table class="textcells">
+    <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>vs last week</th><th>What would change it</th><th>Why it matters</th></tr></thead>
+    <tbody>
+    {% for g in regime.signals %}
+      <tr><td><b>{{ g.name }}</b></td><td>{{ g.reading }}</td>
+        <td><span class="st st-{{ g.status }}">{{ g.status|capitalize }}</span></td>
+        <td>{% if g.name in flips %}<span class="muted">was</span> {{ flips[g.name]['from'] }}{% else %}<span class="muted">unchanged</span>{% endif %}</td>
+        <td>{{ g.flip }}</td><td class="why">{{ g.why }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  {{ fig('regime_history') }}
+  {% if playbook %}
+  <details class="playbook"><summary>Capital-deployment playbook (reference, unchanged week to week)</summary>
+    <div class="story">{{ playbook|safe }}</div></details>
+  {% endif %}
+  <p class="disclaimer">Educational market analysis, not personalised investment advice. The author is not a licensed adviser and does not know your goals, horizon, taxes or other holdings.</p>
+</section>
+
+{# ------------------------------ 5. Equities ------------------------------ #}
+<section id="equities">
+  <h2>Equities {{ mins('equities') }}</h2>
+  {{ story_html('equities') }}
+  <div class="grid2">{{ fig('equities') }}{{ fig('breadth') }}</div>
+  {{ itable([by_key.get('spx'), by_key.get('ndx'), by_key.get('dji'), by_key.get('rut'), by_key.get('vix'), by_key.get('nifty'), by_key.get('sx5e'), by_key.get('n225'), by_key.get('kospi'), by_key.get('hsi'), by_key.get('eem')]|select|list, ['last','1w','z','1m','ytd','v200']) }}
+  {{ pos_line('es_lev') }}{{ pos_line('es_am') }}
+
+  <h3>Top tech stocks</h3>
+  {{ story_html('tech') }}
+  <div class="grid2">{{ fig('tech_1w') }}{{ fig('tech_1y') }}</div>
+  {{ itable(groups.megacap_tech, ['last','1w','z','1m','ytd','hi','v200','rsi'], 'Stock') }}
+
+  <h3>Sectors at an inflection</h3>
+  {{ story_html('setups') }}
+  {{ fig('rotation') }}
+  <div class="scroll">
+  <table>
+    <thead><tr><th class="name">Sector / industry ETF</th><th class="l">Setup</th><th>1W</th><th>1M</th>
+      <th title="High-to-low width of the last 50 trading days">50d range</th>
+      <th title="Where today's 50-day range width sits in its 2-year history: low = unusually tight">Tightness pctile</th>
+      <th title="0% = at the 50-day low, 100% = at the 50-day high">Pos. in range</th>
+      <th>vs 200d</th><th title="13-week return minus S&P 500's, % points">RS 13w</th><th title="4-week return minus S&P 500's, % points">RS 4w</th><th class="l">Quadrant</th></tr></thead>
+    <tbody>
+    {%- for r in screen %}
+      <tr><td class="name">{{ r.label }}</td>
+        <td class="l"><span class="setup setup-{{ r.setup|lower|replace(' ', '-')|replace(',', '') }}">{{ r.setup }}</span></td>
+        <td class="{{ r.chg_1w|cls('price') }}">{{ r.chg_1w|chg('price') }}</td><td class="{{ r.chg_1m|cls('price') }}">{{ r.chg_1m|chg('price') }}</td>
+        <td>{{ r.range_pct|num(1) }}%</td><td>{{ r.range_pctile|num }}</td>
+        <td>{% if r.range_pos is not none %}{{ (r.range_pos * 100)|round|int }}%{% else %}–{% endif %}</td>
+        <td class="{{ r.vs_200d|cls('price') }}">{{ r.vs_200d|pct }}</td><td class="{{ r.rs_13w|cls('price') }}">{{ r.rs_13w|pct }}</td>
+        <td class="{{ r.rs_4w|cls('price') }}">{{ r.rs_4w|pct }}</td><td class="l">{{ r.quadrant }}</td></tr>
+    {%- endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="muted">Setup rules (first match wins): <b>Breaking out</b> = at a 50-day high, range no wider than its 2-year median, above the 200-day.
+  <b>Coiled near highs</b> = 50-day range in the tightest 35% of 2 years, upper 40% of range, above the 200-day.
+  <b>Basing, RS turning up</b> = within −8%/+3% of the 200-day, lagging over 13 weeks but beating the S&amp;P over 4.
+  <b>Coiled near lows</b> = tight range, lower 40%. <b>Breaking down</b> = at a 50-day low, below the 200-day.</p>
+</section>
+
+{# ------------------------------ 6. Metals ------------------------------ #}
+<section id="metals">
+  <h2>Gold, miners &amp; metals {{ mins('metals') }}</h2>
+  {{ story_html('metals') }}
+  <div class="grid2">{{ fig('gold_real') }}{{ fig('miners') }}</div>
+  <div class="grid2">{{ fig('gdx_gold') }}{{ fig('cot_gold_mm') }}</div>
+  {% set gdx = by_key.get('gdx') %}
+  {% if gdx %}
+  <p class="kv"><span>GDX beta to gold (52w) <b>{{ miners_beta.gdx|num(2) if miners_beta.gdx is not none else '–' }}x</b></span>
+    <span>GDXJ beta <b>{{ miners_beta.gdxj|num(2) if miners_beta.gdxj is not none else '–' }}x</b></span>
+    <span>GDX vs 50-day <b>{{ gdx.vs_50d|pct }}</b> ({{ gdx.sma50|num(2) }})</span>
+    <span>vs 200-day <b>{{ gdx.vs_200d|pct }}</b> ({{ gdx.sma200|num(2) }})</span><span>RSI <b>{{ gdx.rsi14|num }}</b></span></p>
+  {% endif %}
+  {{ pos_line('gold_mm') }}
+  {{ itable([by_key.get('gold'), by_key.get('silver'), by_key.get('gold_silver'), by_key.get('gdx'), by_key.get('gdxj'), by_key.get('gdx_gold'), by_key.get('copper'), by_key.get('copper_gold')]|select|list, ['last','1w','z','1m','ytd','hi','v200']) }}
+</section>
+
+{# ------------------------------ 7. Deep dive ------------------------------ #}
+<section id="deepdive">
+  <h2>Deep dive{% if deep_title %}: {{ deep_title }}{% endif %} {{ mins('deepdive') }}</h2>
+  {{ story_html('deepdive', 'No deep dive this week.') }}
+</section>
+
+{# ------------------------------ 8. Threads ------------------------------ #}
+<section id="threads">
+  <h2>Running threads {{ mins('threads') }}</h2>
+  <p class="sub">Storylines followed week to week.{% if threads_carried %} Carried over from last week: not updated yet.{% endif %}</p>
+  {% if threads %}
+  <div class="grid3">
+  {% for t in threads %}{% set ups = t.updates or [] %}{% set last = ups[-1] if ups else {} %}
+    <div class="thread">
+      <div class="th"><span class="tt">{{ t.title }}</span><span class="st st-{{ t.status }}">{{ t.status }}</span></div>
+      <div class="since">Since {{ t.since }}{% if ups|length > 1 %} · {{ ups|length }} updates{% endif %}</div>
+      <p>{{ last.text|default('') }}</p>
+      {% if ups|length > 1 %}<details><summary>Earlier</summary><ul>{% for u in ups[:-1]|reverse %}<li><b>{{ u.week }}</b> ({{ u.status }}): {{ u.text }}</li>{% endfor %}</ul></details>{% endif %}
+    </div>
+  {% endfor %}
+  </div>
+  {% else %}<p class="placeholder">No threads yet.</p>{% endif %}
+</section>
+
+{# ------------------------------ 9. Next week ------------------------------ #}
+<section id="next">
+  <h2>Next week {{ mins('calendar') }}</h2>
+  {{ story_html('calendar', 'Calendar not written yet.') }}
+  {% if watch_next %}
+  <h3>Levels on watch (checked automatically next week)</h3>
+  <div class="scroll"><table class="textcells">
+    <thead><tr><th>Watch</th><th>Trigger</th><th>Now</th><th>Distance</th><th>Why it matters</th></tr></thead>
+    <tbody>{% for w in watch_next %}
+      <tr><td><b>{{ w.label }}</b></td><td>{{ w.op|replace('_', ' ') }} {{ w.level|wlevel(w.unit) }}</td>
+        <td>{{ w.current|wlevel(w.unit) }}</td><td>{{ w.distance|dist(w.unit) }}</td><td class="why">{{ w.why }}</td></tr>
+    {% endfor %}</tbody></table></div>
+  {% endif %}
+</section>
+
+{# ------------------------------ Appendix ------------------------------ #}
+{% if fc %}
+<section id="forecasts" class="fc">
+  <h2>Forecasts (experimental)</h2>
+  <p class="muted">The forecaster's calls, frozen at the {{ fc.asof }} close and scored when each horizon ends. Each cell shows the direction, the chance it gives that direction is right, and the likely size of the move (scaled to the asset's volatility). The experiment tests the reasoning against the base rate and a momentum rule. These are not recommendations.</p>
+  <div class="scroll"><table>
+    <thead><tr><th class="name">Asset</th>{% for h in fc_horizons %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for key, row in fc_grid %}<tr><td class="name">{{ row.label }}</td>
+      {% for h in fc_horizons %}{% set c = row.calls.get(h) %}<td class="call">{% if c %}<span class="arrow-{{ c.direction }}" title="{{ c.why }}">{{ '▲' if c.direction == 'up' else '▼' }} {{ (c.p * 100)|round|int }}%</span> <span class="conf">{{ c.magnitude }} · {{ fc_conf(c.p) }}</span>{% else %}–{% endif %}</td>{% endfor %}
+    </tr>{% endfor %}</tbody></table></div>
+  <details class="data"><summary>Why each call (and what would prove it wrong)</summary>
+    <div class="scroll"><table class="textcells">
+      <thead><tr><th>Asset · horizon</th><th>Call</th><th>Driver</th><th>Base rate / momentum</th><th>Why</th><th>Wrong if</th></tr></thead>
+      <tbody>{% for c in fc.calls %}<tr><td>{{ c.label }} · {{ c.horizon }}</td><td class="arrow-{{ c.direction }}">{{ c.direction }} {{ (c.p * 100)|round|int }}% · {{ c.magnitude }}</td>
+        <td>{{ c.driver|replace('_', ' ') }}</td><td class="muted">{{ (c.base_up * 100)|round|int }}% / {{ (c.mom_up * 100)|round|int }}%</td>
+        <td class="why">{{ c.why }}</td><td class="why">{{ c.invalidation }}</td></tr>{% endfor %}</tbody></table></div>
+  </details>
+  {% if fc_last %}<h3>How last week's 1-week calls did</h3>
+  <div class="scroll"><table class="textcells"><thead><tr><th>Asset</th><th>Call</th><th>Outcome</th><th>Move</th><th>Result</th></tr></thead>
+    <tbody>{% for r in fc_last %}<tr><td>{{ r.label }}</td><td>{{ r.direction }} {{ (r.p * 100)|round|int }}% · {{ r.magnitude }}</td>
+      <td>{{ r.outcome }} · {{ r.outcome_mag }}</td><td>{{ r.change|chg(r.unit) }}</td>
+      <td><span class="st st-{{ 'hit' if r.hit else 'miss' }}">{{ 'right' if r.hit else 'wrong' }}</span></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+  {% if fc_scores and fc_scores.summary and fc_scores.summary.n %}{% set sm = fc_scores.summary %}
+  <p class="kv"><span>Track record: <b>{{ sm.n }}</b> resolved calls</span><span>hit rate <b>{{ (sm.hit * 100)|round|int }}%</b></span>
+    <span>skill vs base rate <b>{{ '%+.0f'|format(sm.skill_base * 100) }}%</b></span><span>vs momentum <b>{{ '%+.0f'|format(sm.skill_mom * 100) }}%</b></span>
+    <span class="muted">{{ fc_scores.pending }} pending</span>{% if mode in ('local', 'public') %}<a href="../forecasts.html">Full scorecard →</a>{% endif %}</p>
+  {% elif fc_scores %}<p class="muted">No calls have matured yet. The first 1-week results arrive with next week's refresh.</p>{% endif %}
+</section>
+{% endif %}
+
+<section id="appendix">
+  <h2>Data appendix</h2>
+  <p class="sub">Everything else, collapsed. Open what you need.</p>
+  {% for g in group_order if g in groups and g not in ('regime_inputs',) %}
+  <details class="appx"><summary>{{ group_labels.get(g, g) }} ({{ groups[g]|length }})</summary>
+    {{ itable(groups[g], ['last','1w','z','1m','3m','ytd','1y','hi','v50','v200','rsi']) }}
+  </details>
+  {% endfor %}
+  <details class="appx"><summary>Correlation matrix (26 weeks)</summary>{{ fig('corr') }}</details>
+  <details class="appx"><summary>Gold/silver and copper/gold</summary><div class="grid2">{{ fig('gold_silver') }}{{ fig('copper_gold') }}</div></details>
+  <details class="appx"><summary>Method &amp; sources</summary>
+  <div class="methods"><ul>
+    <li>Prices: Yahoo Finance daily closes via yfinance (ETFs dividend-adjusted; metals and oil are continuous front-month futures, so roll days can add noise). Rates and credit: FRED (H.15, TIPS, breakevens, ICE BofA OAS), with Treasury.gov filling same-day yields (<sup class="pre">P</sup> preliminary). Fed path: CBOT 30-day fed funds futures. Positioning: CFTC Commitments of Traders (Tuesday positions, released Friday). Macro pulse: FRED (latest revised data).</li>
+    <li>Week = Monday–Friday; a series' week value is its last print. 1W compares with the last print on or before the prior Friday; YTD with the last print of the prior year. % for prices, bp for yields and spreads. z = this week's move vs the previous 52 weekly moves; highlighted rows have |z| ≥ 2.</li>
+    <li>Technicals: 50/200-day simple averages, 200-day slope over ~20 trading days, 14-day Wilder RSI. Trend tag: above/below 200-day combined with 50-day.</li>
+    <li>Regime: eight rules-based signals with fixed, conventional thresholds (not optimised), each +1/0/−1; ≥ +3 Risk-on, ≤ −3 Risk-off. History is recomputed from data for each past Friday. Breadth uses the 11 sector ETFs.</li>
+    <li>Watch-list scorecard: each level written in last week's watch.json is checked against this week's closes (close_* = Friday close; trade_* = any close in the week).</li>
+    <li>Diversification: correlations of weekly local-currency returns over 52 weeks; volatility annualised from weekly returns; drawdowns over 2 years of daily closes.</li>
+    {% if exceptions %}<li>Series whose last print is not {{ s.asof }}: {% for r in exceptions %}{{ r.label }} ({{ r.last_date }}){{ ', ' if not loop.last }}{% endfor %}.</li>{% endif %}
+  </ul>{{ story_html('sources') }}</div>
+  </details>
+  <p class="disclaimer">Not investment advice.</p>
+</section>
+<footer>Generated {{ s.generated_at }} · <a href="{{ archive_href }}">Archive</a></footer>
+</main>
+</div>
+
+{% for id, f in figs.items() %}<script type="application/json" id="fig-{{ id }}">{{ f|safe }}</script>
+{% endfor %}
+<script src="{{ plotly_url }}"></script>
+<script>
+(function () {
+  var nodes = document.querySelectorAll("[data-fig]");
+  if (!window.Plotly) {
+    nodes.forEach(function (el) { el.textContent = "Charts need an internet connection to load plotly.js."; el.className += " placeholder"; });
+    return;
+  }
+  function tok(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  function themed(layout, width) {
+    var fg = tok("--fg"), grid = tok("--grid"), muted = tok("--muted");
+    layout.font = Object.assign({}, layout.font, { color: fg });
+    layout.xaxis = layout.xaxis || {}; layout.yaxis = layout.yaxis || {};
+    Object.keys(layout).forEach(function (k) {
+      if (/^[xy]axis\d*$/.test(k)) {
+        Object.assign(layout[k], { gridcolor: grid, zerolinecolor: muted, linecolor: grid, automargin: true });
+        layout[k].title = Object.assign({}, layout[k].title, { font: { color: muted, size: 11 } });
+      }
+    });
+    (layout.annotations || []).forEach(function (a) { a.font = Object.assign({}, a.font, { color: fg }); });
+    if (width < 520 && layout.margin) { layout.margin.l = Math.min(layout.margin.l, 40); layout.margin.r = Math.min(layout.margin.r, 40); }
+    return layout;
+  }
+  function shortLabels(fig, width) {
+    if (width >= 520) return;
+    fig.data.forEach(function (t) {
+      if (t.type === "bar" && t.orientation === "h" && t.y) {
+        t.y = t.y.map(function (s) { var m = /\(([^)]+)\)$/.exec(s); return m ? m[1] : s; });
+      }
+    });
+  }
+  var drawn = [];
+  function draw(el) {
+    if (el.dataset.drawn) return;
+    var fig = JSON.parse(document.getElementById("fig-" + el.dataset.fig).textContent);
+    var width = el.clientWidth;
+    if (!width) return;  // inside a closed <details>; drawn when opened
+    el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
+    shortLabels(fig, width);
+    Plotly.newPlot(el, fig.data, themed(fig.layout || {}, width), { responsive: true, displayModeBar: false });
+    el.dataset.drawn = "1";
+    drawn.push(el);
+  }
+  nodes.forEach(draw);
+  document.querySelectorAll("details").forEach(function (d) {
+    d.addEventListener("toggle", function () { if (d.open) d.querySelectorAll("[data-fig]").forEach(draw); });
+  });
+  function retheme() { drawn.forEach(function (el) { Plotly.react(el, el.data, themed(el.layout, el.clientWidth)); }); }
+  if (window.matchMedia) {
+    var mq = window.matchMedia("(prefers-color-scheme: dark)");
+    if (mq.addEventListener) mq.addEventListener("change", retheme);
+  }
+  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+})();
+</script>
+{% if (mind_src or causal_src) and mode != 'artifact' %}
+<script src="{{ mermaid_url }}"></script>
+<script>
+/* Story maps. The published page renders pre.mermaid blocks natively; local and archive pages use mermaid.js. */
+(function () {
+  var els = Array.prototype.slice.call(document.querySelectorAll("pre.mermaid"));
+  if (!els.length) return;
+  if (!window.mermaid) { els.forEach(function (el) { el.textContent = "Diagrams need an internet connection to load mermaid.js."; el.style.whiteSpace = "normal"; }); return; }
+  document.documentElement.classList.add("mm-js");
+  els.forEach(function (el) { el.dataset.src = el.textContent; });
+  function dark() {
+    var t = document.documentElement.getAttribute("data-theme");
+    return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+  function draw() {
+    els.forEach(function (el) { el.removeAttribute("data-processed"); el.textContent = el.dataset.src; });
+    mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark() ? "dark" : "default",
+      fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", themeVariables: { fontSize: "14px" },
+      flowchart: { curve: "basis", useMaxWidth: true, nodeSpacing: 28, rankSpacing: 42 },
+      mindmap: { useMaxWidth: true, padding: 10 } });
+    mermaid.run({ nodes: els }).catch(function (e) { console.warn("mermaid", e); });
+  }
+  draw();
+  if (window.matchMedia) { var mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", draw); }
+  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+})();
+</script>
+{% endif %}
+{% if mode == 'local' %}
+<script>
+/* Refresh controls: only active when served by `mr serve`, which injects window.MR_LOCAL. */
+(function () {
+  var cfg = window.MR_LOCAL, box = document.getElementById("refresh");
+  if (!cfg || !box) return;
+  var pl = cfg.pulse || {}, banner = document.getElementById("pulse-banner");
+  if (banner && pl.latest && pl.latest.date > banner.dataset.asof) {
+    banner.hidden = false;
+    banner.innerHTML = "<b>Mid-week pulse</b><span>through " + pl.latest.dow + " " + pl.latest.date +
+      (pl.latest.verdict ? " · thesis " + pl.latest.verdict : "") + "</span><a href=\"" + pl.latest.url + "\">Open the pulse →</a>";
+  }
+  box.hidden = false;
+  box.innerHTML = '<button data-agent="claude" data-kind="weekly">Refresh with Claude</button>' +
+    '<button data-agent="agy" data-kind="weekly">Refresh with Agy</button>' +
+    '<div class="sep">Mid-week (separate from the weekly story)</div>' +
+    '<button data-agent="agy" data-kind="pulse">Mid-week pulse (Agy)</button>' +
+    (pl.latest ? '<a href="' + pl.latest.url + '" style="font-size:0.86rem;align-self:center">Latest pulse (' + pl.latest.date + ')</a>' : '') +
+    '<div class="status"></div>';
+  var status = box.querySelector(".status");
+  function api(path, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({ "X-MR-Token": cfg.token, "Content-Type": "application/json" }, opts.headers || {});
+    return fetch(path, opts).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; }); });
+  }
+  var enabled = cfg.enabled || {};
+  function allowed(x) {
+    if (enabled[x.dataset.agent] === false) return false;
+    return x.dataset.kind !== "pulse" || pl.ok;
+  }
+  box.querySelectorAll("button[data-agent]").forEach(function (x) {
+    if (enabled[x.dataset.agent] === false) { x.title = "Parked — enable in config/refresh.toml"; x.textContent += " (parked)"; }
+    else if (x.dataset.kind === "pulse") { x.title = pl.ok ? "Pulse " + pl.target : "Unavailable: " + pl.reason; }
+  });
+  function idle() {
+    return "Weekly: " + cfg.target + (cfg.rebuild ? " (already built)" : "") +
+      " · Pulse: " + (pl.ok ? pl.target : "unavailable — " + pl.reason);
+  }
+  function setBusy(b) {
+    box.querySelectorAll("button").forEach(function (x) { x.disabled = b || !allowed(x); });
+  }
+  function poll() {
+    api("/api/jobs/current").then(function (j) {
+      if (!j.job) { setBusy(false); status.textContent = idle(); return; }
+      var job = j.job;
+      status.textContent = job.agent + " · " + job.week + " · " + job.state + (job.account ? " (" + job.account + ")" : "") +
+        (job.phase ? " · " + job.phase : "") + (job.elapsed ? " · " + Math.round(job.elapsed / 60) + " min" : "");
+      if (job.state === "running" || job.state === "queued") { setBusy(true); setTimeout(poll, 5000); }
+      else {
+        setBusy(false);
+        if (job.state === "done" && job.url && !sessionStorage.getItem("mr-seen-" + job.id)) {
+          try { sessionStorage.setItem("mr-seen-" + job.id, "1"); } catch (e) {}
+          status.innerHTML = 'Finished ' + job.week + ' — <a href="' + job.url + '">open it</a>';
+        } else if (job.state !== "done") { status.textContent += " · " + idle(); }
+      }
+    }).catch(function (e) { status.textContent = "Refresh server: " + e.message; });
+  }
+  var armed = null, armTimer = null;
+  function disarm() { if (armed) { armed.classList.remove("armed"); armed.textContent = armed.dataset.label; } armed = null; }
+  box.addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-agent]");
+    if (!b) return;
+    var weekly = b.dataset.kind === "weekly";
+    if (weekly && cfg.rebuild && armed !== b) {  // a finished week is only rebuilt on a second, deliberate click
+      disarm();
+      armed = b; b.dataset.label = b.textContent; b.classList.add("armed");
+      b.textContent = "Rebuild " + cfg.week + "? Click again";
+      clearTimeout(armTimer); armTimer = setTimeout(disarm, 6000);
+      return;
+    }
+    var confirm = weekly && armed === b;
+    disarm();
+    setBusy(true);
+    status.textContent = "Starting " + b.dataset.agent + (weekly ? "" : " pulse") + "…";
+    api("/api/refresh", { method: "POST", body: JSON.stringify({ agent: b.dataset.agent, kind: b.dataset.kind, confirm: confirm }) })
+      .then(function () { setTimeout(poll, 1500); })
+      .catch(function (e) { setBusy(false); status.textContent = "Could not start: " + e.message; });
+  });
+  poll();
+})();
+</script>
+{% endif %}
+{% if standalone %}</body>
+</html>
+{% endif %}

@@ -1,0 +1,294 @@
+"""Mid-week pulse: dates, trap/break screens, scaled z, check rules, runner, lock and server wiring."""
+
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from market_research import jobs, pulse, server
+
+ROOT = Path(__file__).resolve().parents[1]
+NY = ZoneInfo("America/New_York")
+SG = ZoneInfo("Asia/Singapore")
+
+
+# ---------------- dates ----------------
+@pytest.mark.parametrize("sgt, expect, ok", [
+    ("2026-12-01 08:00", "2026-11-30", True),    # Tue morning SGT = Mon evening NY -> Mon close
+    ("2026-12-04 08:00", "2026-12-03", True),    # Fri morning SGT = Thu evening NY -> Thu close
+    ("2026-12-04 21:00", "2026-12-03", True),    # Fri evening SGT = Fri morning NY -> still Thu
+    ("2026-12-05 09:00", "2026-12-04", False),   # Sat morning SGT -> week complete -> weekly refresh
+    ("2026-11-30 09:00", "2026-11-27", False),   # Mon morning SGT = Sun NY -> last Friday
+])
+def test_pulse_asof_from_singapore(sgt, expect, ok):
+    now = datetime.fromisoformat(sgt).replace(tzinfo=SG).astimezone(NY)
+    asof = pulse.pulse_asof(now)
+    assert asof == pd.Timestamp(expect)
+    assert (pulse.unavailable(asof) is None) == ok
+
+
+def test_prev_friday():
+    assert pulse.prev_friday(pd.Timestamp("2026-12-02")) == pd.Timestamp("2026-11-27")
+    assert pulse.prev_friday(pd.Timestamp("2026-11-30")) == pd.Timestamp("2026-11-27")
+
+
+# ---------------- screens ----------------
+def _series(values, end="2026-11-25"):
+    idx = pd.bdate_range(end=end, periods=len(values))
+    return pd.Series(values, index=idx, dtype=float)
+
+
+def test_failed_breakout_and_held_breakdown():
+    base = list(100 + np.sin(np.arange(80)) * 2)               # range ~98–102
+    failed = _series(base + [103.5, 101.0, 100.5])              # pokes above, closes back inside
+    ev = pulse.range_events(failed, 3)
+    assert [e["kind"] for e in ev] == ["failed_breakout"] and ev[0]["level"] == pytest.approx(max(base[-50:]))
+    held = _series(base + [99.0, 96.5, 95.0])
+    assert [e["kind"] for e in pulse.range_events(held, 3)] == ["breakdown_held"]
+
+
+def test_failed_200day_reclaim():
+    s = _series(list(np.linspace(120, 90, 230)) + [110.0, 90.0])   # spikes above the falling 200-day, then back below
+    ev = pulse.ma_events(s, 3, 200)
+    assert ev and ev[0]["kind"] == "failed_reclaim"
+
+
+def test_wtd_z_scales_with_sessions():
+    weekly = pd.Series(np.r_[np.random.default_rng(0).normal(0, 2, 60).cumsum() + 100],
+                       index=pd.date_range(end="2026-11-27", periods=60, freq="W-FRI"))
+    z1 = pulse.wtd_z(weekly, "price", 2.0, pd.Timestamp("2026-11-27"), 1)
+    z5 = pulse.wtd_z(weekly, "price", 2.0, pd.Timestamp("2026-11-27"), 5)
+    assert z1 > z5 * 1.8   # the same move in 1 session is ~sqrt(5) times as unusual
+
+
+def test_divergences_and_crowding():
+    rows = {"spx": {"chg_wtd": 2.0}, "hy_oas": {"chg_wtd": 12.0}, "rsp_spy": {"chg_wtd": -0.8},
+            "gold": {"chg_wtd": 2.5}, "gdx_gold": {"chg_wtd": -2.0}}
+    kinds = {d["label"] for d in pulse.divergences(rows)}
+    assert {"Credit vs S&P 500", "Breadth vs S&P 500", "Miners vs gold"} <= kinds
+    pos = [{"key": "es_lev", "label": "ES lev", "net_pct_oi": -11.2, "pctile_3y": 94, "date": "2026-11-17"},
+           {"key": "gold_mm", "label": "Gold MM", "net_pct_oi": 30.0, "pctile_3y": 50, "date": "2026-11-17"}]
+    c = pulse.crowding(pos)
+    assert len(c) == 1 and c[0]["type"] == "Shorts nearly covered"
+
+
+def test_minor_relief_rallies_are_merged():
+    tr = [{"key": k, "label": k.upper(), "rule": "relief_rally", "evidence": f"+5.00% since Friday {k}"} for k in ("xli", "pave", "spx")]
+    out = pulse.merge_relief(tr, {"spx"})
+    assert {t["key"] for t in out} == {"spx", "relief_group"}
+
+
+# ---------------- story check ----------------
+SNAP = {
+    "kind": "pulse", "date": "2026-11-25", "dow": "Wed", "week": "2026-W48", "since": "2026-11-20", "sessions": 3,
+    "session_days": ["Mon", "Tue", "Wed"], "generated_at": "x", "groups": {"order": [], "labels": {}},
+    "instruments": [
+        {"key": "spx", "label": "S&P 500", "group": "equities_us", "unit": "price", "last": 1, "last_date": "2026-11-25", "chg_wtd": 3.94, "z_wtd": 2.4},
+        {"key": "gold", "label": "Gold ($/oz, front fut.)", "group": "precious", "unit": "price", "last": 1, "last_date": "2026-11-25", "chg_wtd": 0.52, "z_wtd": 0.3},
+    ],
+    "notable": [], "regime": {"label": "Risk-off", "score": -6, "max": 8, "signals": []}, "regime_friday": None,
+    "regime_flips": [{"name": "Breadth", "from": "caution", "to": "neutral"}], "week_days": [], "watch": [],
+    "setups": [], "held": [], "traps": [{"key": "dxy", "label": "US Dollar Index (DXY)", "type": "Bull trap", "rule": "failed_breakout",
+                                        "evidence": "x", "invalidation": "y", "must": True}],
+    "fed_path": None, "positioning": [], "baseline": {"week": "2026-W47"}, "watchlist": {"featured": ["spx", "gold"]},
+    "chart": {"dates": []}, "prelim": {}, "warnings": [],
+}
+
+GOOD = """## Bottom line
+The relief rally is real but narrow. **Verdict** below.
+
+## Thesis check
+**Verdict: Bending** — breadth improved while credit held its ground.
+
+## What changed since Friday
+Breadth flipped to neutral as the S&P 500 rose **+3.94%** ([Reuters](https://www.reuters.com/a)).
+
+## Consolidation and breakouts
+Treasuries broke out ([CNBC](https://www.cnbc.com/b)).
+
+## Traps forming
+- The dollar index (DXY) failed its breakout ([FT](https://www.ft.com/c)).
+
+## Your watchlist
+- S&P 500 up; gold flat ([WSJ](https://www.wsj.com/d)).
+
+## Rest of the week
+- **If** PCE is hot **→** yields rise; **watch** 4.70%.
+- **If** claims jump **→** curve steepens; **watch** 2s10s.
+
+## Sources
+- [AP](https://apnews.com/e)
+"""
+
+
+PULSE_MAP = {"causal": {
+    "nodes": [{"id": "pce", "type": "event", "label": "Core PCE 3.3%", "date": "2026-11-25", "source": "https://www.bea.gov/x"},
+              {"id": "nv", "type": "event", "label": "Huang reinstated", "date": "2026-11-23", "source": "https://www.pbs.org/y"},
+              {"id": "hikes", "type": "channel", "label": "Hike odds rise"},
+              {"id": "spx", "type": "asset", "key": "spx", "label": "S&P 500"},
+              {"id": "gold", "type": "asset", "key": "gold", "label": "Gold"}],
+    "edges": [{"from": "pce", "to": "hikes"}, {"from": "hikes", "to": "gold"}, {"from": "nv", "to": "spx", "label": "relief"}]}}
+
+
+def _pdir(tmp_path, text, smap=PULSE_MAP):
+    d = tmp_path / "2026-11-25"
+    d.mkdir()
+    (d / "snapshot.json").write_text(json.dumps(SNAP))
+    (d / "pulse.md").write_text(text)
+    if smap is not None:
+        (d / "map.json").write_text(json.dumps(smap))
+    return d
+
+
+def test_check_passes_good_story(tmp_path):
+    errors, _ = pulse.check(_pdir(tmp_path, GOOD + ("word " * 450)))
+    assert errors == []
+
+
+def test_check_catches_missing_verdict_trap_and_redirects(tmp_path):
+    bad = (GOOD.replace("**Verdict: Bending**", "Mixed.").replace("The dollar index (DXY) failed", "Nothing")
+           .replace("https://www.ft.com/c", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"))
+    errors, _ = pulse.check(_pdir(tmp_path, bad + ("word " * 450), smap=None))
+    joined = " | ".join(errors)
+    assert "map.json missing" in joined
+    assert "verdict" in joined and "US Dollar Index" in joined and "Grounding-redirect" in joined
+
+
+# ---------------- runner + lock ----------------
+FAKE_PULSE = r"""
+import json, pathlib, sys
+mode, story, root = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+if mode == "tamper":
+    (root / "prompts" / "pulse.md").write_text("pwned")
+    (root / "src" / "market_research" / "evil.py").write_text("x = 1")
+if mode == "fail":
+    sys.exit(3)
+story.write_text("## Bottom line\nok\n")
+print(json.dumps({"type": "result", "is_error": False}))
+"""
+
+
+@pytest.fixture()
+def pulse_env(tmp_path, monkeypatch):
+    rep = tmp_path / "reports"
+    (rep / ".jobs").mkdir(parents=True)
+    (rep / "pulse" / "2026-11-25").mkdir(parents=True)
+    (rep / "pulse" / "2026-11-25" / "snapshot.json").write_text(json.dumps(SNAP))
+    w47 = rep / "2026-W47"
+    w47.mkdir()
+    (w47 / "snapshot.json").write_text(json.dumps({"week": "2026-W47", "asof": "2026-11-20"}))
+    (w47 / "narrative.md").write_text("## Thesis\nSample prior week.\n")
+    # the lock guards ROOT; point it at a scratch copy so the test can tamper safely
+    fake_root = tmp_path / "root"
+    for d in ("prompts", "src/market_research"):
+        (fake_root / d).mkdir(parents=True)
+    (fake_root / "prompts" / "pulse.md").write_text((ROOT / "prompts" / "pulse.md").read_text())
+    (fake_root / "src" / "market_research" / "pulse.py").write_text("# original\n")
+    monkeypatch.setattr(jobs, "ROOT", fake_root)
+    monkeypatch.setattr(jobs, "REPORTS", rep)
+    monkeypatch.setattr(jobs, "JOBS", rep / ".jobs")
+    monkeypatch.setattr(jobs, "PULSE_PROMPT", ROOT / "prompts" / "pulse.md")
+    script = tmp_path / "fake.py"
+    script.write_text(FAKE_PULSE)
+    calls = {"mr": [], "mode": "ok"}
+
+    def fake_mr(job_id, *args, check=True):
+        calls["mr"].append(args[0])
+        return subprocess.CompletedProcess(args, 0, stdout="0 error(s)", stderr="")
+
+    def fake_cmd(agent, prompt, account, model=None):
+        calls.setdefault("prompts", []).append(prompt)
+        return [sys.executable, str(script), calls["mode"], str(rep / "pulse" / "2026-11-25" / "pulse.md"), str(fake_root)], {}
+
+    monkeypatch.setattr(jobs, "_mr", fake_mr)
+    monkeypatch.setattr(jobs, "agent_command", fake_cmd)
+    return rep, fake_root, calls
+
+
+def _pulse_job():
+    jid = "test-pulse"
+    jobs.job_dir(jid).mkdir(parents=True)
+    jobs.write_status(jid, id=jid, agent="agy", kind="pulse", week="pulse 2026-11-25", date="2026-11-25",
+                      asof="2026-11-25", state="queued")
+    return jid
+
+
+def test_pulse_job_runs_without_touching_weekly(pulse_env):
+    rep, _, calls = pulse_env
+    before = {p: p.read_bytes() for p in (rep / "2026-W47").iterdir()}
+    jid = _pulse_job()
+    jobs.run(jid)
+    st = jobs.read_status(jid)
+    assert st["state"] == "done" and st["url"] == "/pulse/2026-11-25/pulse.html"
+    assert calls["mr"] == ["pulse-fetch", "pulse-check", "pulse-render"]
+    assert "reports/pulse/2026-11-25/pulse.md" in calls["prompts"][0] and "{DATE}" not in calls["prompts"][0]
+    assert {p: p.read_bytes() for p in (rep / "2026-W47").iterdir()} == before
+
+
+def test_lock_reverts_agent_edits_outside_its_file(pulse_env):
+    rep, root, calls = pulse_env
+    calls["mode"] = "tamper"
+    jid = _pulse_job()
+    jobs.run(jid)
+    st = jobs.read_status(jid)
+    assert st["state"] == "done"
+    assert (root / "prompts" / "pulse.md").read_text() != "pwned"
+    assert not (root / "src" / "market_research" / "evil.py").exists()
+    assert any("prompts/pulse.md" in x for x in st["guard_reverted"])
+    assert (jobs.job_dir(jid) / "guard" / "prompts" / "pulse.md").read_text() == "pwned"   # agent's version kept
+
+
+def test_failed_pulse_leaves_no_half_written_story(pulse_env):
+    rep, _, calls = pulse_env
+    calls["mode"] = "fail"
+    jid = _pulse_job()
+    jobs.run(jid)
+    assert jobs.read_status(jid)["state"] == "failed"
+    assert not (rep / "pulse" / "2026-11-25" / "pulse.md").exists()
+
+
+def test_weekly_rebuild_needs_confirmation(monkeypatch, tmp_path):
+    rep = tmp_path / "reports"
+    (rep / "2026-W48").mkdir(parents=True)
+    (rep / "2026-W48" / "narrative.md").write_text("x")
+    monkeypatch.setattr(jobs, "REPORTS", rep)
+    monkeypatch.setattr(jobs, "JOBS", rep / ".jobs")
+    monkeypatch.setattr(jobs, "ENABLED", {"claude": True, "agy": True})
+    with pytest.raises(ValueError, match="already built"):
+        jobs.start("agy", pd.Timestamp("2026-11-27"))
+
+
+def test_pulse_refused_when_week_is_complete(monkeypatch):
+    monkeypatch.setattr(jobs, "ENABLED", {"claude": True, "agy": True})
+    monkeypatch.setattr(jobs, "is_busy", lambda: False)
+    with pytest.raises(ValueError, match="week is complete"):
+        jobs.start("agy", pd.Timestamp("2026-11-27"), kind="pulse")
+
+
+def test_page_gets_pulse_state(monkeypatch, tmp_path, sample_w48):
+    import http.client
+    import threading
+    rep = tmp_path / "reports"
+    shutil.copytree(sample_w48, rep / "2026-W48")
+    monkeypatch.setattr(server, "REPORTS", rep)
+    monkeypatch.setattr(jobs, "REPORTS", rep)
+    monkeypatch.setattr(jobs, "target_asof", lambda: pd.Timestamp("2026-11-27"))
+    s = server.DashboardServer(0)
+    s.allowed_hosts = {f"127.0.0.1:{s.server_address[1]}"}
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=10)
+        c.request("GET", "/2026-W48/dashboard.html", headers={"Host": f"127.0.0.1:{s.server_address[1]}"})
+        body = c.getresponse().read().decode()
+        info = json.loads(body.split("window.MR_LOCAL=", 1)[1].split(";</script>", 1)[0])
+        assert set(info["pulse"]) >= {"ok", "reason", "target", "latest"} and info["rebuild"] is True
+    finally:
+        s.shutdown()
+        s.server_close()

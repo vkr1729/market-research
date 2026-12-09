@@ -1,0 +1,41 @@
+### How to use the regime signals
+
+The eight signals measure four things: **trend** (long-term, short-term, drawdown), **participation** (breadth), **stress** (VIX and its term structure, credit spreads) and **policy** (the 2-year yield). Each signal scores +1 supportive, 0 neutral or −1 caution.
+- *Above +3:* conditions have historically favoured staying invested.
+- *Below −3:* drawdowns have tended to deepen or persist more often.
+- *In between:* the market is transitioning. Watch which signals flip and in what order.
+
+Two patterns are worth knowing:
+- **Recoveries usually show up in stress first.** VIX falls, the term structure normalises and credit tightens. Then price reclaims its moving averages, and breadth confirms last.
+- **Tops usually start with breadth and credit.** Fewer stocks participate and spreads widen while the index still looks fine.
+
+### How deployment approaches behave in different regimes
+
+This is general education, not a recommendation for your money.
+
+1. **Lump sum, all at once.**
+   - *Evidence:* Historical studies, for example Vanguard's research on US, UK and Australian markets, find it beats spreading out roughly two-thirds of the time, because markets rise more often than they fall.
+   - *Trade-off:* It takes the full path risk from day one. When the regime is risk-off, the range of 6–12-month outcomes is wider, and so is the chance of regret.
+2. **Staged on a calendar (dollar-cost averaging).**
+   - *How it works:* Equal tranches on a fixed schedule, typically 3–12 months.
+   - *Trade-off:* It gives up some expected return on average in exchange for less timing risk, and it mechanically buys more when prices fall.
+   - *Cost of waiting:* Cash waiting to be deployed earns the T-bill yield, so the cost depends on the rate level. It is low when bills pay 4%+ and high in zero-rate years.
+3. **Staged on signals.**
+   - *How it works:* Tranches are released when pre-defined conditions are met, such as specific regime signals turning supportive. A time backstop is usually added so cash doesn't sit idle indefinitely.
+   - *Upside:* Entries align with evidence.
+   - *Downside:* Signals lag, they can whipsaw, and they tend to miss V-shaped recoveries. In April 2025, much of the rebound happened before the S&P reclaimed its 50-day.
+4. **Hybrid.** Part now, and the rest by calendar or signal. This balances the two failure modes, missing a rally versus buying into a deeper decline.
+
+### Portfolio-construction points that apply in any regime
+
+- **Volatility differs enormously across holdings.** Single AI stocks can move 20% in a week. Gold miners move about twice as much as gold. Sizing that ignores this concentrates risk in the most volatile names.
+- **Diversify across drivers, not tickers.** The Diversification lens in the watchlist section shows which markets have actually moved differently from what you hold. It also shows the volatility and drawdowns you would have had to sit through to get that diversification.
+- **Currency is a return driver too.** For a reader whose spending currency is the rupee, US assets carry USD/INR exposure. That has historically cushioned US drawdowns, but it adds its own swings.
+- **Your own details decide the right answer:**
+  - investment horizon;
+  - emergency reserves;
+  - existing holdings;
+  - taxes and account type;
+  - whether you could hold through a −20% drawdown without selling.
+
+  A fee-only fiduciary adviser can fit these to your situation.

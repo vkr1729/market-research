@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Forecast Scorecard</title>
+<style>
+:root {
+  --bg: #f5f5f2; --card: #ffffff; --fg: #1d2127; --muted: #6b7280; --border: #e2e3e7;
+  --accent: #2563eb; --up: #047857; --dn: #b91c1c; --tile: #fafaf9; --ok-bg: #ecfdf5; --bad-bg: #fef2f2;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1115; --card: #171a21; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
+    --accent: #60a5fa; --up: #34d399; --dn: #f87171; --tile: #1c2029; --ok-bg: #0f2a20; --bad-bg: #2d1416; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1115; --card: #171a21; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
+  --accent: #60a5fa; --up: #34d399; --dn: #f87171; --tile: #1c2029; --ok-bg: #0f2a20; --bad-bg: #2d1416; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent); }
+.wrap { max-width: 1100px; margin: 0 auto; padding-block: 24px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1 { margin: 0 0 4px; font-size: 1.6rem; }
+.muted { color: var(--muted); }
+section { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; margin-top: 18px; }
+section h2 { margin: 0 0 10px; font-size: 1.15rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; }
+.tile { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.tile .n { font-size: 0.8rem; color: var(--muted); } .tile .v { font-size: 1.3rem; font-weight: 700; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: top; }
+th { color: var(--muted); font-size: 0.8rem; font-weight: 600; }
+th.l, td.l { text-align: left; }
+.pos { color: var(--up); } .neg { color: var(--dn); }
+.hit { color: var(--up); font-weight: 700; } .miss { color: var(--dn); font-weight: 700; }
+td.why { text-align: left; min-width: 240px; font-size: 0.85rem; }
+footer { color: var(--muted); font-size: 0.82rem; margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="muted" style="font-size:0.8rem;letter-spacing:0.06em;text-transform:uppercase">Experiment</div>
+<h1>Forecast scorecard</h1>
+<p class="muted">How good is the forecaster's thinking? Each week it makes one call per asset and horizon (1W, 1M, 3M, 1Y): a direction, a probability and a magnitude. The calls are frozen, then scored when they mature. The Brier score measures probability error (lower is better); skill is the improvement over a baseline (positive is better). Weekly calls overlap, so treat small samples as noise. Not investment advice.</p>
+<p><a href="index.html">← Weekly archive</a></p>
+
+{% set sm = sc.summary or {} %}
+<div class="tiles">
+  <div class="tile"><div class="n">Resolved calls</div><div class="v">{{ sm.n or 0 }}</div><div class="muted">{{ sc.pending or 0 }} pending · {{ (sc.issued_weeks or [])|length }} weeks issued</div></div>
+  {% if sm.n %}
+  <div class="tile"><div class="n">Direction hit rate</div><div class="v">{{ (sm.hit * 100)|round|int }}%</div></div>
+  <div class="tile"><div class="n">Skill vs base rate</div><div class="v {{ 'pos' if sm.skill_base > 0 else 'neg' }}">{{ '%+.0f'|format(sm.skill_base * 100) }}%</div><div class="muted">Brier {{ '%.3f'|format(sm.brier) }} vs {{ '%.3f'|format(sm.brier_base) }}</div></div>
+  <div class="tile"><div class="n">Skill vs momentum rule</div><div class="v {{ 'pos' if sm.skill_mom > 0 else 'neg' }}">{{ '%+.0f'|format(sm.skill_mom * 100) }}%</div><div class="muted">Brier vs {{ '%.3f'|format(sm.brier_mom) }}</div></div>
+  <div class="tile"><div class="n">Magnitude right (when direction right)</div><div class="v">{{ (sm.mag_hit * 100)|round|int if sm.mag_hit is not none else '–' }}{{ '%' if sm.mag_hit is not none }}</div></div>
+  {% endif %}
+</div>
+
+{% macro aggtable(title, rows, first) %}
+<section><h2>{{ title }}</h2><div class="scroll"><table>
+  <thead><tr><th class="l">{{ first }}</th><th>Calls</th><th>Hit rate</th><th>Brier</th><th>Skill vs base rate</th><th>Skill vs momentum</th></tr></thead>
+  <tbody>{% for k, v in rows %}{% if v.n %}<tr><td class="l">{{ k|replace('_', ' ') }}</td><td>{{ v.n }}</td><td>{{ (v.hit * 100)|round|int }}%</td><td>{{ '%.3f'|format(v.brier) }}</td>
+    <td class="{{ 'pos' if v.skill_base > 0 else 'neg' }}">{{ '%+.0f'|format(v.skill_base * 100) }}%</td><td class="{{ 'pos' if v.skill_mom > 0 else 'neg' }}">{{ '%+.0f'|format(v.skill_mom * 100) }}%</td></tr>{% endif %}{% endfor %}</tbody>
+</table></div></section>
+{% endmacro %}
+
+{% if sm.n %}
+<section><h2>Calibration: when it says X%, is it right X% of the time?</h2><div class="scroll"><table>
+  <thead><tr><th class="l">Stated probability</th><th>Calls</th><th>Average stated</th><th>Actually right</th><th class="l">Read</th></tr></thead>
+  <tbody>{% for b in sc.calibration %}{% if b.n %}<tr><td class="l">{{ b.label }}</td><td>{{ b.n }}</td><td>{{ (b.said * 100)|round|int }}%</td><td>{{ (b.hit * 100)|round|int }}%</td>
+    <td class="l muted">{% if b.n < 10 %}too few to judge{% elif b.hit < b.said - 0.08 %}overconfident{% elif b.hit > b.said + 0.08 %}underconfident{% else %}well calibrated{% endif %}</td></tr>{% endif %}{% endfor %}</tbody>
+</table></div></section>
+{{ aggtable("By horizon", (sc.by_horizon or {}).items(), "Horizon") }}
+{{ aggtable("By driver — which kinds of reasoning work", (sc.by_driver or {}).items(), "Driver") }}
+{{ aggtable("By asset", (sc.by_asset or {}).items(), "Asset") }}
+
+<section><h2>Recent resolved calls</h2><div class="scroll"><table>
+  <thead><tr><th class="l">Issued</th><th class="l">Asset · horizon</th><th class="l">Call</th><th class="l">Outcome</th><th>Move</th><th class="l">Result</th><th class="l">Why it was made</th></tr></thead>
+  <tbody>{% for r in (sc.resolved or [])[:80] %}<tr><td class="l">{{ r.issued }}</td><td class="l">{{ r.label }} · {{ r.horizon }}</td>
+    <td class="l">{{ r.direction }} {{ (r.p * 100)|round|int }}% · {{ r.magnitude }} ({{ conf(r.p) }})</td><td class="l">{{ r.outcome }} · {{ r.outcome_mag }}</td>
+    <td>{{ r.change|mv(r.unit) }}</td><td class="l {{ 'hit' if r.hit else 'miss' }}">{{ 'right' if r.hit else 'wrong' }}</td><td class="why">{{ r.driver|replace('_', ' ') }}: {{ r.why }}</td></tr>{% endfor %}</tbody>
+</table></div></section>
+{% else %}
+<section><p class="muted">No calls have matured yet. One-week calls resolve with the next weekly refresh, 1M after about 4 weeks, 3M after about 13, and 1Y after a year.</p></section>
+{% endif %}
+
+{% if bt %}
+<section><h2>What "good" looks like: the momentum rule's own history</h2>
+  <p class="muted">For context: the momentum rule, scored the same way over the last 10 years (weekly, using only data known at each date), as of {{ bt_asof }}. Skill near 0% means trends barely beat the base rate; beating both baselines consistently is hard.</p>
+  <div class="scroll"><table>
+    <thead><tr><th class="l">Asset</th>{% for h in horizons %}<th>{{ h }} skill / hit</th>{% endfor %}</tr></thead>
+    <tbody>{% for k, row in bt.items() %}<tr><td class="l">{{ labels.get(k, k) }}</td>{% for h in horizons %}{% set v = row.get(h) %}<td>{% if v %}<span class="{{ 'pos' if v.skill_mom > 0 else 'neg' }}">{{ '%+.1f'|format(v.skill_mom * 100) }}%</span> / {{ (v.hit_mom * 100)|round|int }}%{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div></section>
+{% endif %}
+
+<section><h2>Method</h2><ul class="muted">
+  <li>Calls are frozen with the as-of close and the asset's volatility. Forecasts can be issued at most 3 days after the as-of date, so later news can't leak in. Agents can't edit the ledger (the job lock reverts any change).</li>
+  <li>A call resolves on the close N trading days later (1W = 5, 1M = 21, 3M = 63, 1Y = 252). Up means price up, or yield up.</li>
+  <li>Magnitude: small is under 0.5 sd of a typical move over that horizon, medium is 0.5–1.5 sd, large is over 1.5 sd (sd from 2 years of daily moves).</li>
+  <li>Baselines (history since 2008, only outcomes known at the time):
+    <ul>
+      <li><b>Base rate:</b> how often the asset rose over that horizon.</li>
+      <li><b>Momentum rule:</b> how often it rose when its recent trend (1M, 3M, 6M or 12M) pointed the same way as now.</li>
+    </ul></li>
+  <li>Brier = (probability of up − outcome)². Skill = 1 − Brier ÷ baseline Brier.</li>
+</ul></section>
+<footer>Scored as of {{ sc.asof or '–' }} · Experimental and educational; not investment advice.</footer>
+</div>
+</body>
+</html>

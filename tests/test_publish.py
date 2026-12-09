@@ -1,0 +1,351 @@
+"""Tests for public static rendering, Vercel deployment, and SMTP email delivery."""
+
+import fcntl
+import hashlib
+import json
+import shutil
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import pytest
+
+from market_research import forecast, jobs, publish, render
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATES = ROOT / "src" / "market_research" / "templates"
+
+
+def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_path, monkeypatch, sample_w48):
+    fc_dir = tmp_path / "forecasts"
+    fc_dir.mkdir()
+    (fc_dir / "scores.json").write_text(json.dumps({"summary": {"n": 0}, "pending": 1}))
+    monkeypatch.setattr(forecast, "FORECASTS", fc_dir)
+    reports = tmp_path / "reports"
+    w48 = reports / "2026-W48"
+    shutil.copytree(sample_w48, w48)
+    # Seed non-public files/dirs that must never leak into the Vercel bundle
+    (reports / "pulse" / "2026-12-01").mkdir(parents=True)
+    (reports / "pulse" / "2026-12-01" / "pulse.html").write_text("<html>pulse</html>")
+    (reports / ".jobs").mkdir(parents=True)
+    (reports / ".jobs" / "job1.json").write_text("{}")
+    (reports / "forecasts.html").write_text("<html><a href='index.html'>Archive</a>scorecard</html>")
+
+    render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+    local_html = (w48 / "dashboard.html").read_text()
+    assert 'id="refresh"' in local_html
+    assert "window.MR_LOCAL" in local_html
+    assert "Refresh with Agy" in local_html
+
+    out_dir = tmp_path / "site"
+    written, latest = render.render_public_site(reports, TEMPLATES, out_dir, ROOT / "content" / "playbook.md")
+    assert latest == "2026-W48"
+    assert len(written) == 5
+
+    rel_paths = {p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()}
+    assert rel_paths == {
+        "2026-W48/dashboard.html",
+        "index.html",
+        "forecasts.html",
+        "robots.txt",
+        "vercel.json",
+    }
+
+    pub_html = (out_dir / "2026-W48" / "dashboard.html").read_text()
+    for forbidden in ('id="refresh"', 'id="pulse-banner"', "window.MR_LOCAL", "Refresh with", "Mid-week pulse", "/api/refresh"):
+        assert forbidden not in pub_html, forbidden
+    for required in ('href="../index.html"', 'href="../forecasts.html"', "Archive"):
+        assert required in pub_html, required
+
+    vcfg = json.loads((out_dir / "vercel.json").read_text())
+    assert vcfg["redirects"] == [{"source": "/", "destination": "/2026-W48/dashboard.html", "permanent": False}]
+
+
+class _FakeResp:
+    def __init__(self, status_code=200, payload=None):
+        self.status_code = status_code
+        self._payload = payload or {}
+        self.ok = 200 <= status_code < 400
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self._payload
+
+
+def test_deploy_vercel_uploads_clears_sso_and_writes_state(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    (site / "2026-W49").mkdir(parents=True)
+    (site / "2026-W49" / "dashboard.html").write_text("<html>ok</html>")
+    (site / "index.html").write_text("<html>idx</html>")
+
+    monkeypatch.setenv("VERCEL_TOKEN", "secret-vercel-token")
+    monkeypatch.delenv("VERCEL_TEAM_ID", raising=False)
+    monkeypatch.setattr(publish.time, "sleep", lambda _s: None)
+
+    calls = []
+    poll_count = {"n": 0}
+
+    class _FakeSession:
+        def __init__(self):
+            self.headers = {}
+
+        def post(self, url, params=None, headers=None, data=None, json=None, timeout=None):
+            calls.append(("POST", url, headers, data, json))
+            if url.endswith("/v2/files"):
+                return _FakeResp(200, {"uploaded": True})
+            if url.endswith("/v13/deployments"):
+                return _FakeResp(200, {
+                    "id": "dpl_123",
+                    "projectId": "prj_123",
+                    "url": "weekly-market-dashboard-abc.vercel.app",
+                    "alias": ["weekly-market-dashboard.vercel.app"],
+                    "readyState": "BUILDING",
+                })
+            raise AssertionError(url)
+
+        def get(self, url, params=None, timeout=None):
+            calls.append(("GET", url))
+            if "/v9/projects/" in url:
+                return _FakeResp(200, {"id": "prj_123", "ssoProtection": {"deploymentType": "all"}})
+            if "/v13/deployments/" in url:
+                poll_count["n"] += 1
+                return _FakeResp(200, {
+                    "id": "dpl_123",
+                    "projectId": "prj_123",
+                    "url": "weekly-market-dashboard-abc.vercel.app",
+                    "alias": ["weekly-market-dashboard.vercel.app"],
+                    "readyState": "READY",
+                })
+            raise AssertionError(url)
+
+        def patch(self, url, params=None, json=None, timeout=None):
+            calls.append(("PATCH", url, json))
+            return _FakeResp(200, {"id": "prj_123", "ssoProtection": None})
+
+    monkeypatch.setattr(publish.requests, "Session", _FakeSession)
+
+    state_file = tmp_path / "publish.json"
+    state = publish.deploy_vercel(site, project="weekly-market-dashboard", state_path=state_file, latest_week="2026-W49", env_file=None)
+
+    assert state["url"] == "https://weekly-market-dashboard.vercel.app"
+    assert state["sso_protection_cleared"] is True
+    assert state["ready_state"] == "READY"
+    assert poll_count["n"] == 1
+    assert "secret-vercel-token" not in state_file.read_text()
+
+    uploaded = [c for c in calls if c[0] == "POST" and c[1].endswith("/v2/files")]
+    assert len(uploaded) == 2
+    expected_sha = hashlib.sha1(b"<html>idx</html>").hexdigest()
+    assert any(c[2]["x-vercel-digest"] == expected_sha for c in uploaded)
+    assert any(c[0] == "PATCH" and c[2] == {"ssoProtection": None} for c in calls)
+
+
+def test_deploy_vercel_missing_token_raises(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("<html></html>")
+    monkeypatch.delenv("VERCEL_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="VERCEL_TOKEN"):
+        publish.deploy_vercel(site, env_file=None)
+
+
+def test_send_email_formats_summary_and_sends_smtp(tmp_path, monkeypatch, sample_w48):
+    reports = tmp_path / "reports"
+    shutil.copytree(sample_w48, reports / "2026-W48")
+
+    monkeypatch.setenv("SMTP_SERVER", "smtp.example.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_USERNAME", "sender@example.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-pass")
+    monkeypatch.setenv("SENDER_EMAIL", "sender@example.com")
+    monkeypatch.setenv("RECIPIENT_EMAIL", "reader@example.com")
+
+    sent = []
+
+    class _FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            sent.append(("init", host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def ehlo(self):
+            sent.append(("ehlo",))
+
+        def starttls(self, context=None):
+            sent.append(("starttls",))
+
+        def login(self, user, pwd):
+            sent.append(("login", user))
+
+        def send_message(self, msg):
+            sent.append(("send", msg))
+
+    monkeypatch.setattr(publish.smtplib, "SMTP", _FakeSMTP)
+
+    res = publish.send_email(
+        pd.Timestamp("2026-11-27"),
+        live_url="https://weekly-market-dashboard.vercel.app",
+        reports_dir=reports,
+        env_file=None,
+    )
+    assert res["week"] == "2026-W48"
+    assert res["recipients"] == ["reader@example.com"]
+    assert ("starttls",) in sent
+    assert ("login", "sender@example.com") in sent
+
+    msg = next(item[1] for item in sent if item[0] == "send")
+    assert "2026-W48" in msg["Subject"]
+    plain = msg.get_body(preferencelist=("plain",)).get_content()
+    html_part = msg.get_body(preferencelist=("html",)).get_content()
+    assert "https://weekly-market-dashboard.vercel.app/2026-W48/dashboard.html" in plain
+    assert "https://weekly-market-dashboard.vercel.app/forecasts.html" in html_part
+    assert "not investment advice" in html_part
+
+
+def test_send_email_missing_env_raises(tmp_path, monkeypatch):
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    monkeypatch.delenv("SMTP_SERVER", raising=False)
+    with pytest.raises(RuntimeError, match="SMTP_SERVER"):
+        publish.send_email(pd.Timestamp("2026-11-27"), reports_dir=tmp_path, env_file=None)
+
+
+def test_auto_weekly_skips_before_saturday_9am_sgt(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: called.append("net") or True)
+    monkeypatch.setattr(jobs, "is_busy", lambda: False)
+    monkeypatch.setattr(jobs, "create_weekly_job", lambda **kw: called.append("job") or {"id": "j1"})
+
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    res = publish.auto_weekly(
+        asof=pd.Timestamp("2026-12-04"),
+        now_sgt=datetime(2026, 12, 5, 8, 30, tzinfo=ZoneInfo("Asia/Singapore")),
+        reports_dir=reports,
+        site_dir=tmp_path / "site",
+        state_path=tmp_path / "publish.json",
+    )
+    assert res["status"] == "skipped"
+    assert "before scheduled window" in res["reason"]
+    assert called == []
+
+
+def test_auto_weekly_skips_when_already_published(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: called.append("net") or True)
+    monkeypatch.setattr(jobs, "is_busy", lambda: False)
+    monkeypatch.setattr(jobs, "create_weekly_job", lambda **kw: called.append("job") or {"id": "j1"})
+
+    reports = tmp_path / "reports"
+    (reports / "2026-W49").mkdir(parents=True)
+    (reports / "2026-W49" / "narrative.md").write_text("# Story")
+    state = tmp_path / "publish.json"
+    state.write_text(json.dumps({"latest_week": "2026-W49", "url": "https://example.vercel.app"}))
+
+    res = publish.auto_weekly(
+        asof=pd.Timestamp("2026-12-04"),
+        now_sgt=datetime(2026, 12, 5, 9, 5, tzinfo=ZoneInfo("Asia/Singapore")),
+        reports_dir=reports,
+        site_dir=tmp_path / "site",
+        state_path=state,
+    )
+    assert res == {
+        "status": "skipped",
+        "reason": "already refreshed and published",
+        "week": "2026-W49",
+        "url": "https://example.vercel.app",
+    }
+    assert called == []
+
+
+def test_auto_weekly_skips_when_lock_held_or_job_busy(tmp_path, monkeypatch):
+    lock_file = tmp_path / "auto-weekly.lock"
+    with open(lock_file, "a+") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        res_locked = publish.auto_weekly(
+            asof=pd.Timestamp("2026-12-04"),
+            force=True,
+            reports_dir=tmp_path / "reports",
+            site_dir=tmp_path / "site",
+            state_path=tmp_path / "publish.json",
+            lock_path=lock_file,
+        )
+    assert res_locked == {"status": "skipped", "reason": "lock held", "week": "2026-W49"}
+
+    monkeypatch.setattr(jobs, "is_busy", lambda: True)
+    res_busy = publish.auto_weekly(
+        asof=pd.Timestamp("2026-12-04"),
+        force=True,
+        reports_dir=tmp_path / "reports",
+        site_dir=tmp_path / "site",
+        state_path=tmp_path / "publish.json",
+        lock_path=lock_file,
+    )
+    assert res_busy == {"status": "skipped", "reason": "refresh job busy", "week": "2026-W49"}
+
+
+def test_auto_weekly_stops_before_publish_and_email_on_job_failure(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(jobs, "is_busy", lambda: False)
+    monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: True)
+    monkeypatch.setattr(jobs, "create_weekly_job", lambda **kw: {"id": "job-fail"})
+    monkeypatch.setattr(jobs, "run", lambda jid: called.append(("run", jid)))
+    monkeypatch.setattr(jobs, "read_status", lambda jid: {"id": jid, "state": "failed", "error": "agent timed out"})
+    monkeypatch.setattr(publish, "build_site", lambda **kw: called.append("build") or ([], "2026-W49"))
+    monkeypatch.setattr(publish, "deploy_vercel", lambda **kw: called.append("deploy") or {"url": "https://x"})
+    monkeypatch.setattr(publish, "send_email", lambda *a, **kw: called.append("email") or {})
+
+    with pytest.raises(RuntimeError, match="agent timed out"):
+        publish.auto_weekly(
+            asof=pd.Timestamp("2026-12-04"),
+            now_sgt=datetime(2026, 12, 5, 9, 15, tzinfo=ZoneInfo("Asia/Singapore")),
+            reports_dir=tmp_path / "reports",
+            site_dir=tmp_path / "site",
+            state_path=tmp_path / "publish.json",
+        )
+    assert called == [("run", "job-fail")]
+
+
+def test_auto_weekly_happy_path_force_runs_job_publishes_and_emails(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(jobs, "is_busy", lambda: False)
+    monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: called.append("net") or True)
+    monkeypatch.setattr(jobs, "create_weekly_job", lambda **kw: called.append(("create", kw["agent"], kw["confirm_rebuild"])) or {"id": "job-ok"})
+    monkeypatch.setattr(jobs, "run", lambda jid: called.append(("run", jid)))
+    monkeypatch.setattr(jobs, "read_status", lambda jid: {"id": jid, "state": "done"})
+    monkeypatch.setattr(publish, "build_site", lambda **kw: called.append(("build", kw["out_dir"])) or ([Path("a"), Path("b")], "2026-W49"))
+    monkeypatch.setattr(publish, "deploy_vercel", lambda **kw: called.append(("deploy", kw["latest_week"])) or {"url": "https://weekly-market-dashboard.vercel.app"})
+    monkeypatch.setattr(publish, "send_email", lambda asof, **kw: called.append(("email", kw["live_url"])) or {"recipients": ["user@example.com"]})
+
+    site_dir = tmp_path / "site"
+    res = publish.auto_weekly(
+        asof=pd.Timestamp("2026-12-04"),
+        force=True,
+        now_sgt=datetime(2026, 12, 5, 8, 0, tzinfo=ZoneInfo("Asia/Singapore")),
+        reports_dir=tmp_path / "reports",
+        site_dir=site_dir,
+        state_path=tmp_path / "publish.json",
+    )
+    assert res == {
+        "status": "published",
+        "week": "2026-W49",
+        "job_id": "job-ok",
+        "files": 2,
+        "url": "https://weekly-market-dashboard.vercel.app",
+        "recipients": ["user@example.com"],
+    }
+    assert called == [
+        "net",
+        ("create", "agy", True),
+        ("run", "job-ok"),
+        ("build", site_dir),
+        ("deploy", "2026-W49"),
+        ("email", "https://weekly-market-dashboard.vercel.app"),
+    ]
