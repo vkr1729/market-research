@@ -29,9 +29,9 @@ class DashboardServer(ThreadingHTTPServer):
 
     def __init__(self, port: int):
         super().__init__(("127.0.0.1", port), Handler)
-        self.port = port
+        self.port = self.server_address[1]
         self.token = secrets.token_urlsafe(24)
-        self.allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        self.allowed_hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -39,7 +39,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "mr-serve"
 
     def log_message(self, fmt, *args):  # quieter console: only API calls and errors
-        if self.path.startswith("/api/") or (args and str(args[1])[:1] in "45"):
+        if self.path.startswith("/api/") or (len(args) >= 2 and str(args[1])[:1] in "45"):
             super().log_message(fmt, *args)
 
     # ---------- helpers ----------
@@ -49,6 +49,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -62,11 +64,15 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Host", "") in self.server.allowed_hosts
 
     def _token_ok(self) -> bool:
-        return secrets.compare_digest(self.headers.get("X-MR-Token", ""), self.server.token)
+        hdr = self.headers.get("X-MR-Token", "").encode("utf-8", errors="ignore")
+        return secrets.compare_digest(hdr, self.server.token.encode("utf-8"))
 
     def _origin_ok(self) -> bool:
         origin = self.headers.get("Origin")
-        return origin is None or urlparse(origin).netloc in self.server.allowed_hosts
+        if origin is None:
+            return True
+        parsed = urlparse(origin)
+        return parsed.scheme == "http" and parsed.netloc in self.server.allowed_hosts
 
     def _inject(self, html: str) -> str:
         asof = jobs.target_asof()
@@ -80,7 +86,8 @@ class Handler(BaseHTTPRequestHandler):
                 "pulse": {"ok": why is None, "reason": why, "date": pa.strftime("%Y-%m-%d"),
                           "target": f"through {pa:%a %d %b}" + (f", checks {base.name}" if base else ""),
                           "latest": pulse.latest(REPORTS / "pulse")}}
-        snippet = f"<script>window.MR_LOCAL={json.dumps(info)};</script>"
+        payload = json.dumps(info).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        snippet = f"<script>window.MR_LOCAL={payload};</script>"
         if "</head>" in html:
             return html.replace("</head>", snippet + "</head>", 1)
         return snippet + html
@@ -105,10 +112,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 return self._json(HTTPStatus.OK, {"jobs": jobs.list_jobs()[-20:]})
             if path.startswith("/api/jobs/") and path.endswith("/log"):
-                job_id = path.split("/")[3]
-                if "/" in job_id or ".." in job_id or not jobs.read_status(job_id):
+                parts = path.split("/")
+                job_id = parts[3] if len(parts) == 5 else ""
+                if (not job_id or "/" in job_id or ".." in job_id or "\x00" in job_id
+                        or not jobs.read_status(job_id)):
                     return self._json(HTTPStatus.NOT_FOUND, {"error": "no such job"})
-                log = (jobs.job_dir(job_id) / "runner.log").read_text(errors="replace")[-20000:]
+                log_path = jobs.job_dir(job_id) / "runner.log"
+                if not log_path.is_file():
+                    return self._json(HTTPStatus.NOT_FOUND, {"error": "no runner log"})
+                log = log_path.read_text(encoding="utf-8", errors="replace")[-20000:]
                 return self._send(HTTPStatus.OK, log.encode(), "text/plain; charset=utf-8")
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         return self._static(path)
@@ -123,8 +135,19 @@ class Handler(BaseHTTPRequestHandler):
         if urlparse(self.path).path != "/api/refresh":
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         try:
-            length = min(int(self.headers.get("Content-Length", "0")), 10_000)
-            body = json.loads(self.rfile.read(length) or b"{}")
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+        if length < 0 or length > 10_000:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+        try:
+            raw = self.rfile.read(length) if length else b"{}"
+            body = json.loads(raw.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON"})
+        if not isinstance(body, dict):
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": "JSON body must be an object"})
+        try:
             job = jobs.start(str(body.get("agent", "")), kind=str(body.get("kind", "weekly")),
                              confirm_rebuild=body.get("confirm") is True)
         except ValueError as exc:
@@ -138,8 +161,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _static(self, path: str):
         rel = unquote(path).lstrip("/")
+        if not rel or "\x00" in rel:
+            return self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
         parts = Path(rel).parts
-        if not rel or any(p.startswith(".") for p in parts):
+        if any(p.startswith(".") for p in parts):
             return self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
         target = (REPORTS / rel).resolve()
         if REPORTS.resolve() not in target.parents or not target.is_file():

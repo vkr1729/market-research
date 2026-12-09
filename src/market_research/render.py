@@ -16,8 +16,10 @@ import math
 import re
 import shutil
 from pathlib import Path
+from urllib.parse import urlparse
 
 import markdown
+import nh3
 import pandas as pd
 from jinja2 import Environment, FileSystemLoader, Undefined, select_autoescape
 
@@ -25,7 +27,38 @@ from . import analytics, charts, forecast, storymap
 
 SCORECARD = ["spx", "nifty", "ndx", "gold", "gdx", "ust10", "ust2", "dxy", "vix", "hy_oas"]
 MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"  # pinned; artifacts render natively
+MERMAID_SRI = "sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I"
 WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
+
+ALLOWED_MD_TAGS = {
+    "p", "br", "hr", "strong", "b", "em", "i", "code", "pre", "blockquote",
+    "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "a",
+    "table", "thead", "tbody", "tr", "th", "td", "sup", "sub", "del", "s", "span", "div",
+}
+ALLOWED_MD_ATTRS = {"a": {"href", "title"}, "th": {"align"}, "td": {"align"}}
+ALLOWED_URL_SCHEMES = {"http", "https"}
+
+
+def safe_http_url(url: str | None) -> str | None:
+    if not isinstance(url, str):
+        return None
+    u = url.strip()
+    if not u or any(ord(c) < 32 or ord(c) == 127 for c in u):
+        return None
+    p = urlparse(u)
+    if p.scheme in ALLOWED_URL_SCHEMES and p.netloc:
+        return u
+    return None
+
+
+def clean_html(raw_html: str) -> str:
+    return nh3.clean(
+        raw_html,
+        tags=ALLOWED_MD_TAGS,
+        attributes=ALLOWED_MD_ATTRS,
+        url_schemes=ALLOWED_URL_SCHEMES,
+        clean_content_tags={"script", "style"},
+    )
 
 # narrative.md "## Heading" -> section id. First keyword match wins, so order matters.
 NARRATIVE_SECTIONS = [
@@ -97,11 +130,11 @@ def normalize_lists(md: str) -> str:
 
 
 def md_html(text: str) -> str:
-    return markdown.markdown(normalize_lists(text.strip()), extensions=["extra", "sane_lists"])
+    return clean_html(markdown.markdown(normalize_lists(text.strip()), extensions=["extra", "sane_lists"]))
 
 
 def md_inline(text: str) -> str:
-    h = markdown.markdown(text.strip(), extensions=["extra"])
+    h = clean_html(markdown.markdown(text.strip(), extensions=["extra"]))
     return re.sub(r"^<p>(.*)</p>$", r"\1", h, flags=re.S)
 
 
@@ -141,7 +174,8 @@ def parse_timeline(raw: str) -> list[dict]:
             body = LIST_ITEM.sub("", line, count=1)
             body = re.sub(r"\*{0,2}" + m.group(1) + r"\*{0,2}\s*[—–:\-·]*\s*", "", body, count=1).strip()
             short = body.split(":", 1)[0] if ":" in body[:60] else body[:40]
-            cur = {"date": m.group(1), "text": body, "short": re.sub(r"[*_`]", "", short).strip()[:40]}
+            short = re.sub(r"<[^>]+>", "", re.sub(r"[*_`]", "", short)).strip()[:40]
+            cur = {"date": m.group(1), "text": body, "short": short}
             events.append(cur)
         elif indented and cur is not None:
             sub = LIST_ITEM.sub("", line.strip(), count=1).strip()
@@ -177,7 +211,7 @@ def _v(x):
 
 
 def fmt_level(row: dict) -> str:
-    v = row.get("last")
+    v = _v(row.get("last"))
     if v is None:
         return "–"
     if row["unit"] == "yield":
@@ -235,7 +269,7 @@ def fmt_distance(v: float | None, unit: str) -> str:
 
 
 def trend_tag(row: dict) -> str:
-    v50, v200 = row.get("vs_50d"), row.get("vs_200d")
+    v50, v200 = _v(row.get("vs_50d")), _v(row.get("vs_200d"))
     if v50 is None or v200 is None:
         return "–"
     if v200 > 0:
@@ -324,7 +358,7 @@ class Story:
                 continue
             self.used.add(fid)
             token = f"SCBLOCK{len(blocks)}X{sid}"
-            blocks[token] = figure_html(fid, caption or CHART_TITLES.get(fid, ""))
+            blocks[token] = figure_html(fid, caption or CHART_TITLES.get(fid, ""), fid in ("corr", "rotation"))
             self.chart_counts[sid] = self.chart_counts.get(sid, 0) + 1
             lines += ["", f"<div>{token}</div>", ""]
         out = md_html("\n".join(lines))
@@ -454,9 +488,9 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
         divers=snapshot.get("diversification", {}),
         minutes=section_minutes, total_minutes=sum(section_minutes.values()),
         prev_week=prev_week, next_week=next_week, playbook=playbook_html,
-        plotly_url=charts.PLOTLYJS_URL, unknown_shortcodes=story.unknown_shortcodes,
+        plotly_url=charts.PLOTLYJS_URL, plotly_sri=charts.PLOTLYJS_SRI, unknown_shortcodes=story.unknown_shortcodes,
         mind_src=mind_src, causal_src=causal_src, causal_events=causal_events, causal_mapped=bool(smap.get("causal")),
-        mermaid_url=MERMAID_URL,
+        mermaid_url=MERMAID_URL, mermaid_sri=MERMAID_SRI,
         fc=fc, fc_grid=fc_grid, fc_scores=fc_scores, fc_last=fc_last, fc_horizons=list(forecast.HORIZONS),
         fc_conf=forecast.confidence,
     )

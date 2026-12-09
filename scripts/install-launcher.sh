@@ -3,6 +3,17 @@
 # Re-run after moving the project folder.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+escape_desktop_exec() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//\$/\\\$}"
+  s="${s//\`/\\\`}"
+  s="${s//%/%%}"
+  printf '%s' "$s"
+}
+ROOT_EXEC="$(escape_desktop_exec "$ROOT")"
+ROOT_KEY="${ROOT//%/%%}"
 NAME=market-dashboard.desktop
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 DESKTOP="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
@@ -12,9 +23,9 @@ cat > "$APPS/$NAME" <<ENTRY
 Type=Application
 Name=Market Dashboard
 Comment=Open the Weekly Market Dashboard (starts the local server if needed)
-Exec="$ROOT/scripts/open-dashboard.sh"
-Path=$ROOT
-Icon=$ROOT/scripts/market-dashboard.svg
+Exec="$ROOT_EXEC/scripts/open-dashboard.sh"
+Path=$ROOT_KEY
+Icon=$ROOT_KEY/scripts/market-dashboard.svg
 Terminal=false
 StartupNotify=false
 Categories=Office;Finance;

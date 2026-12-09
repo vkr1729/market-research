@@ -32,9 +32,12 @@ def test_benchmark_map_is_valid(smap_data):
 
 @pytest.mark.parametrize("mutate, needle", [
     (lambda m: m["causal"]["nodes"].append({"id": "Bad Id", "type": "asset", "key": "spx", "label": "x y"}), "id must be lowercase"),
+    (lambda m: m["causal"]["nodes"].append({"id": "end", "type": "channel", "label": "Reserved"}), "reserved Mermaid keyword"),
     (lambda m: m["causal"]["nodes"][7].update(key="sp500"), "asset needs a 'key'"),
     (lambda m: m["causal"]["edges"].append({"from": "pce", "to": "nowhere"}), "both ends must be node ids"),
     (lambda m: m["causal"]["nodes"][0].update(source="https://vertexaisearch.cloud.google.com/grounding-api-redirect/x"), "grounding redirect"),
+    (lambda m: m["causal"]["nodes"][0].update(date="2026-02-31"), "invalid ISO date"),
+    (lambda m: m["causal"]["nodes"][3].update(label=None), "label must be 2–40"),
     (lambda m: m["causal"]["nodes"][2].pop("date"), "ISO 'date'"),
     (lambda m: m["mindmap"]["branches"].pop(), "'Your holdings' branch"),
     (lambda m: m["causal"]["nodes"].append({"id": "lonely", "type": "channel", "label": "Alone"}), "has no edges"),
@@ -67,13 +70,14 @@ def test_causal_source_fills_moves_and_colours(smap_data):
 
 
 def test_labels_are_sanitised():
-    mm = {"center": 'Fed (still) "hiking" [x]', "branches": [{"label": "A::b", "items": ["x {y} `z`"]}]}
+    mm = {"center": 'Fed (still) "hiking" [x]', "branches": [{"label": "A:::b", "items": ["x {y} `z` %%dir"]}]}
     src = storymap.mindmap_source(mm)
-    assert "root((Fed still hiking x))" in src and "::" not in src.split("\n", 2)[2] and "`" not in src
-    c = {"nodes": [{"id": "a", "type": "channel", "label": 'say "hi" <b>'}, {"id": "b", "type": "channel", "label": "ok"}],
+    assert "root((Fed still hiking x))" in src and "::" not in src.split("\n", 2)[2] and "`" not in src and "%%" not in src
+    c = {"nodes": [{"id": "a", "type": "channel", "label": 'say "hi"\n%%{init}%% \\ <b>'}, {"id": "b", "type": "channel", "label": "   "}],
          "edges": [{"from": "a", "to": "b"}, {"from": "a", "to": "zzz"}]}
     out = storymap.causal_source(c, {})
-    assert "say 'hi' b" in out and "zzz" not in out
+    assert "say 'hi' %{init}% b" in out and "zzz" not in out and "\n%%" not in out and 'b{{"–"}}' in out
+    assert storymap.event_sources({"nodes": [{"type": "event", "date": "2026-11-23", "label": "bad", "source": "javascript:alert(1)"}]}) == []
 
 
 def test_chains_fallback_merges_shared_steps():

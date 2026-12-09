@@ -59,10 +59,11 @@ td.why { text-align: left; min-width: 260px; }
 .chip.bull { background: var(--bad-bg); color: var(--dn); }
 .chip.bear { background: var(--ok-bg); color: var(--up); }
 .chip.warn { background: var(--mid-bg); color: var(--mid-fg); }
-.hit { color: var(--dn); font-weight: 700; } .miss { color: var(--muted); }
+.hit { color: var(--up); font-weight: 700; } .miss { color: var(--dn); }
 blockquote { margin: 0 0 12px; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--tile); border-radius: 0 8px 8px 0; }
 blockquote .src { display: block; font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
 .story p { margin: 0.5em 0; } .story ul { padding-left: 1.2em; } .story li { margin: 0.3em 0; }
+.story table { display: block; overflow-x: auto; max-width: 100%; }
 .data { margin-top: 12px; }
 .data > summary { cursor: pointer; color: var(--muted); font-size: 0.88rem; }
 .chart { width: 100%; min-height: 320px; }
@@ -71,7 +72,7 @@ blockquote .src { display: block; font-size: 0.8rem; color: var(--muted); margin
 .day b { display: block; }
 .day.closed, .day.pending { color: var(--muted); border-style: dashed; }
 .kv { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 0.9rem; margin: 6px 0 10px; }
-.mm pre.mermaid { margin: 8px 0 0; background: transparent; font: inherit; text-align: center; white-space: pre; }
+.mm pre.mermaid { margin: 8px 0 0; background: transparent; font: inherit; text-align: center; white-space: pre; overflow-x: auto; max-width: 100%; }
 pre.mermaid g.section-root circle { fill: #1e3a8a !important; stroke: #1e3a8a !important; }
 pre.mermaid g.section-root, pre.mermaid g.section-root * { color: #ffffff !important; fill: #ffffff; }
 pre.mermaid g.section-root circle { fill: #1e3a8a !important; }
@@ -79,6 +80,9 @@ pre.mermaid g.section-root circle { fill: #1e3a8a !important; }
 .mm-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.8rem; color: var(--muted); margin: 6px 0 0; }
 .mm-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid; }
 footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px; }
+@media (max-width: 1100px) {
+  .days { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+}
 @media (max-width: 640px) {
   .days { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   section { padding: 14px 14px; }
@@ -113,7 +117,7 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
   {% if story.bottom %}<div class="story bottom">{{ story.bottom|safe }}</div>{% else %}<p class="muted">Story not written yet — run the mid-week pulse.</p>{% endif %}
   <div class="days">
   {% for d in p.week_days %}
-    {% if d.open %}<div class="day"><b>{{ d.dow }} {{ d.date[5:] }}</b>S&amp;P <span class="{{ 'up' if (d.spx or 0) > 0 else 'dn' }}">{{ '%+.2f'|format(d.spx or 0) }}%</span> · gold <span class="{{ 'up' if (d.gold or 0) > 0 else 'dn' }}">{{ '%+.2f'|format(d.gold or 0) }}%</span><br>10y {{ '%+.0f'|format(d.ust10 or 0) }} bp · VIX {{ '%.1f'|format(d.vix or 0) }}</div>
+    {% if d.open %}<div class="day"><b>{{ d.dow }} {{ d.date[5:] }}</b>S&amp;P <span class="{{ 'up' if d.spx is not none and d.spx > 0 else ('dn' if d.spx is not none and d.spx < 0 else 'flat') }}">{{ '%+.2f%%'|format(d.spx) if d.spx is not none else '–' }}</span> · gold <span class="{{ 'up' if d.gold is not none and d.gold > 0 else ('dn' if d.gold is not none and d.gold < 0 else 'flat') }}">{{ '%+.2f%%'|format(d.gold) if d.gold is not none else '–' }}</span><br>10y {{ d.ust10|chg('yield') }} · VIX {{ '%.1f'|format(d.vix) if d.vix is not none else '–' }}</div>
     {% else %}<div class="day closed"><b>{{ d.dow }} {{ d.date[5:] }}</b>closed</div>{% endif %}
   {% endfor %}
   {% for i in range(5 - (p.week_days|length)) %}<div class="day pending"><b>{{ ['Mon','Tue','Wed','Thu','Fri'][(p.week_days|length) + i] }}</b>still to come</div>{% endfor %}
@@ -143,7 +147,7 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
   <div class="scroll"><table>
     <thead><tr><th class="l">Level</th><th>Status</th><th>Latest</th><th>Distance</th><th class="l">Why it mattered</th></tr></thead>
     <tbody>{% for w in watch %}<tr><td class="l">{{ w.label }}</td><td class="{{ w.result }}">{{ w.result }}</td>
-      <td>{{ '%s'|format(w.close|round(2)) if w.close is not none else '–' }}</td>
+      <td>{{ w.close|wlevel(w.unit or 'price') }}</td>
       <td>{% if w.distance is not none %}{{ ('%+.1f%%' if w.unit == 'price' else '%+.0f bp')|format(w.distance) }}{% else %}–{% endif %}</td>
       <td class="why">{{ w.why }}</td></tr>{% endfor %}</tbody>
   </table></div></details>
@@ -161,7 +165,7 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
     <tbody>{% for s in setups %}<tr><td class="l">{{ s.label }}</td><td class="l">{% if s.changed %}<b>{{ s.setup }}</b>{% else %}{{ s.setup }}{% endif %}</td><td class="l muted">{{ s.setup_prev }}</td>
       <td>{{ '{:,.2f}'.format(s.range_lo) if s.range_lo is not none else '–' }}</td><td>{{ '{:,.2f}'.format(s.range_hi) if s.range_hi is not none else '–' }}</td>
       <td>{{ s.range_pctile|round|int if s.range_pctile is not none else '–' }}</td>
-      <td class="{{ 'up' if (s.rs_4w or 0) > 0 else 'dn' }}">{{ '%+.1f'|format(s.rs_4w or 0) }}</td><td class="{{ 'up' if (s.rs_13w or 0) > 0 else 'dn' }}">{{ '%+.1f'|format(s.rs_13w or 0) }}</td></tr>{% endfor %}</tbody>
+      <td class="{{ 'up' if s.rs_4w is not none and s.rs_4w > 0 else ('dn' if s.rs_4w is not none and s.rs_4w < 0 else 'flat') }}">{{ '%+.1f'|format(s.rs_4w) if s.rs_4w is not none else '–' }}</td><td class="{{ 'up' if s.rs_13w is not none and s.rs_13w > 0 else ('dn' if s.rs_13w is not none and s.rs_13w < 0 else 'flat') }}">{{ '%+.1f'|format(s.rs_13w) if s.rs_13w is not none else '–' }}</td></tr>{% endfor %}</tbody>
   </table></div></details>
   {% endif %}
 </section>
@@ -187,7 +191,7 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
   <div class="scroll"><table>
     <thead><tr><th class="l">Name</th><th>Last</th><th>Since Friday</th><th>z</th><th>vs 50d</th><th>vs 200d</th><th>RSI</th></tr></thead>
     <tbody>{% for r in watchlist %}<tr{% if r.notable %} style="background:var(--hl)"{% endif %}><td class="l">{{ r.label }}</td><td>{{ r|level }}</td>
-      <td class="{{ 'up' if (r.chg_wtd or 0) > 0 else 'dn' }}"><b>{{ r.chg_wtd|chg(r.unit) }}</b></td><td>{{ r.z_wtd|z }}</td>
+      <td class="{{ 'up' if r.chg_wtd is not none and r.chg_wtd > 0 else ('dn' if r.chg_wtd is not none and r.chg_wtd < 0 else 'flat') }}"><b>{{ r.chg_wtd|chg(r.unit) }}</b></td><td>{{ r.z_wtd|z }}</td>
       <td>{{ '%+.1f%%'|format(r.vs_50d) if r.vs_50d is not none else '–' }}</td><td>{{ '%+.1f%%'|format(r.vs_200d) if r.vs_200d is not none else '–' }}</td>
       <td>{{ r.rsi14|round|int if r.rsi14 is not none else '–' }}</td></tr>{% endfor %}</tbody>
   </table></div></details>
@@ -214,7 +218,7 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
 </div>
 
 {% if causal_src %}
-<script src="{{ mermaid_url }}"></script>
+<script src="{{ mermaid_url }}" integrity="{{ mermaid_sri }}" crossorigin="anonymous"></script>
 <script>
 (function () {
   var els = Array.prototype.slice.call(document.querySelectorAll("pre.mermaid"));
@@ -231,7 +235,17 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
       fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", themeVariables: { fontSize: "14px" },
       flowchart: { curve: "basis", useMaxWidth: true, nodeSpacing: 28, rankSpacing: 42 },
       mindmap: { useMaxWidth: true, padding: 10 } });
-    mermaid.run({ nodes: els }).catch(function (e) { console.warn("mermaid", e); });
+    mermaid.run({ nodes: els }).catch(function (e) {
+      console.warn("mermaid", e);
+      els.forEach(function (el) {
+        if (!el.getAttribute("data-processed")) {
+          el.setAttribute("data-processed", "true");
+          el.style.whiteSpace = "normal";
+          el.style.color = "var(--muted)";
+          el.textContent = "Diagram unavailable (Mermaid render error).";
+        }
+      });
+    });
   }
   draw();
   if (window.matchMedia) { var mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", draw); }
@@ -240,7 +254,7 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
 </script>
 {% endif %}
 {% for id, f in figs.items() %}<script type="application/json" id="fig-{{ id }}">{{ f|safe }}</script>{% endfor %}
-<script src="{{ plotly_url }}"></script>
+<script src="{{ plotly_url }}" integrity="{{ plotly_sri }}" crossorigin="anonymous"></script>
 <script>
 (function () {
   var nodes = document.querySelectorAll("[data-fig]");
@@ -256,13 +270,16 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
   }
   var drawn = [];
   nodes.forEach(function (el) {
-    var fig = JSON.parse(document.getElementById("fig-" + el.dataset.fig).textContent);
+    var scriptEl = document.getElementById("fig-" + el.dataset.fig);
+    if (!scriptEl) return;
+    var fig = JSON.parse(scriptEl.textContent);
     el.style.height = ((fig.layout && fig.layout.height) || 320) + "px";
     Plotly.newPlot(el, fig.data, themed(fig.layout || {}), { responsive: true, displayModeBar: false });
     drawn.push(el);
   });
   function retheme() { drawn.forEach(function (el) { Plotly.react(el, el.data, themed(el.layout)); }); }
   if (window.matchMedia) { var mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", retheme); }
+  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 })();
 </script>
 </body>

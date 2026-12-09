@@ -196,3 +196,19 @@ def test_coverage_flags_missing_big_mover(week_copy):
                    .replace("NVDA", "chips") + text[tech_end:])
     errors, _ = check_week(week_copy)
     assert any("big movers" in e and "Nvidia" in e for e in errors)
+
+
+def test_html_sanitization_sri_and_dom_xss_guards(week_copy):
+    dirty = '## Thesis\n\n<script>alert(1)</script><img src=x onerror=alert(2)> [bad](javascript:alert(3)) [good](https://example.org/ok)\n'
+    assert "<script>" not in render.md_html(dirty)
+    assert "onerror" not in render.md_html(dirty)
+    assert "javascript:" not in render.md_inline(dirty)
+    assert "https://example.org/ok" in render.md_inline(dirty)
+
+    render.render_week(week_copy, TEMPLATES, ROOT / "content" / "playbook.md")
+    dash = (week_copy / "dashboard.html").read_text()
+    assert 'integrity="sha384-' in dash and 'crossorigin="anonymous"' in dash
+    assert "banner.innerHTML" not in dash and "status.innerHTML" not in dash
+    assert "Math.nan" not in render.fmt_level({"last": float("nan"), "unit": "price"})
+    assert render.fmt_level({"last": float("nan"), "unit": "price"}) == "–"
+    assert render.trend_tag({"vs_50d": float("nan"), "vs_200d": 1.0}) == "–"

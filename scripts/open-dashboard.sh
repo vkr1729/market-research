@@ -9,7 +9,7 @@ for d in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$d/claude" ] && PATH="$PATH:
 export PATH
 if ! out=$(uv run mr open "$@" 2>&1); then
   echo "$out" >&2
-  command -v notify-send >/dev/null && notify-send -i dialog-error "Market Dashboard" "$(echo "$out" | tail -n 3)"
+  command -v notify-send >/dev/null && notify-send -i dialog-error -- "Market Dashboard" "$(echo "$out" | tail -n 3)"
   exit 1
 fi
 echo "$out"

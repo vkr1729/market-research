@@ -453,6 +453,8 @@ def fetch(asof: pd.Timestamp) -> Path:
     bdir = baseline_dir(asof)
     p = build_pulse(daily, instruments, groups, asof, patched, cfg, bdir, fut, pos)
     p["warnings"] += warnings + ([] if bdir else ["No earlier weekly story found to check against."])
+    from . import verify
+    verify.save_baseline("pulse", asof.strftime("%Y-%m-%d"), ROOT)
     out = pulse_dir(asof)
     out.mkdir(parents=True, exist_ok=True)
     (out / "snapshot.json").write_text(json.dumps(p, indent=1))
@@ -677,11 +679,8 @@ def check(pdir: Path) -> tuple[list[str], list[str]]:
 def render(pdir: Path, template_dir: Path) -> Path:
     from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-    from . import charts
-    from .render import fmt_chg, fmt_level, fmt_z, md_html, md_inline
-
-    from . import storymap
-    from .render import MERMAID_URL
+    from . import charts, storymap
+    from .render import MERMAID_SRI, MERMAID_URL, fmt_chg, fmt_level, fmt_watch_level, fmt_z, md_html, md_inline
 
     p = json.loads((pdir / "snapshot.json").read_text())
     text = (pdir / "pulse.md").read_text() if (pdir / "pulse.md").exists() else ""
@@ -710,7 +709,7 @@ def render(pdir: Path, template_dir: Path) -> Path:
                            xanchor="right", yanchor="bottom", font=dict(size=11))
         figs["context"] = charts.to_json(charts._base(fig, 320, yaxis=dict(title=dict(text="rebased to last Friday = 100"))))
     env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "j2"]))
-    env.filters.update(level=fmt_level, chg=fmt_chg, z=fmt_z, inline=md_inline)
+    env.filters.update(level=fmt_level, chg=fmt_chg, z=fmt_z, inline=md_inline, wlevel=fmt_watch_level)
     env.globals.update(zip=zip)
     others = [d for d in list_pulses(pdir.parent) if d != pdir.name]
     b = p.get("baseline") or {}
@@ -720,7 +719,8 @@ def render(pdir: Path, template_dir: Path) -> Path:
         setups=[s for s in p.get("setups", []) if s["setup"] in NOTABLE_SETUPS],
         watch=p.get("watch", []), watchlist=[by[k] for k in wl.get("rows", []) if k in by],
         thesis=md_inline(b.get("thesis", "")) if b.get("thesis") else "", baseline=b,
-        figs=figs, plotly_url=charts.PLOTLYJS_URL, others=others[-6:], mermaid_url=MERMAID_URL,
+        figs=figs, plotly_url=charts.PLOTLYJS_URL, plotly_sri=charts.PLOTLYJS_SRI,
+        others=others[-6:], mermaid_url=MERMAID_URL, mermaid_sri=MERMAID_SRI,
         causal_src=storymap.causal_source(causal, by, "chg_wtd") if causal else "",
         causal_events=storymap.event_sources(causal) if causal else [],
         weekly_href=f"../../{b['week']}/dashboard.html" if b.get("week") else "../../index.html",

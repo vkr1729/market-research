@@ -2,15 +2,18 @@
 
 import http.client
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from market_research import jobs, server
+from market_research import cli, jobs, server
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,8 +34,6 @@ def reports(tmp_path, monkeypatch, sample_w48, sample_bench):
 @pytest.fixture()
 def srv(reports):
     s = server.DashboardServer(0)
-    s.port = s.server_address[1]
-    s.allowed_hosts = {f"127.0.0.1:{s.port}", f"localhost:{s.port}"}
     t = threading.Thread(target=s.serve_forever, daemon=True)
     t.start()
     yield s
@@ -42,10 +43,13 @@ def srv(reports):
 
 def req(s, method, path, headers=None, body=None):
     c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=10)
-    h = {"Host": f"127.0.0.1:{s.port}"} | (headers or {})
-    c.request(method, path, body=body, headers=h)
-    r = c.getresponse()
-    return r.status, dict(r.getheaders()), r.read()
+    try:
+        h = {"Host": f"127.0.0.1:{s.port}"} | (headers or {})
+        c.request(method, path, body=body, headers=h)
+        r = c.getresponse()
+        return r.status, dict(r.getheaders()), r.read()
+    finally:
+        c.close()
 
 
 # ---------------- server ----------------
@@ -83,6 +87,39 @@ def test_static_blocks_dotfiles_and_traversal(srv, reports):
     assert req(srv, "GET", "/.jobs/secret.txt")[0] == 404
     assert req(srv, "GET", "/../pyproject.toml")[0] == 404
     assert req(srv, "GET", "/%2e%2e/pyproject.toml")[0] == 404
+    assert req(srv, "GET", "/%00")[0] == 404
+
+
+def test_server_security_headers_and_edge_routes(srv, reports):
+    status, headers, _ = req(srv, "GET", "/")
+    assert status == 302
+    assert headers.get("X-Frame-Options") == "DENY"
+    assert headers.get("Content-Security-Policy") == "frame-ancestors 'none'"
+
+    assert req(srv, "HEAD", "/2026-W48/dashboard.html")[0] == 200
+    assert req(srv, "GET", "/pulse")[0] == 302
+
+    h = {"X-MR-Token": srv.token, "Content-Type": "application/json"}
+    assert req(srv, "GET", "/api/jobs", h)[0] == 200
+    assert req(srv, "GET", "/api/jobs/missing/log", h)[0] == 404
+    assert req(srv, "GET", "/api/jobs/current", {"X-MR-Token": "bad-\xff"})[0] == 403
+    assert req(srv, "POST", "/api/refresh", h | {"Origin": "https://127.0.0.1:" + str(srv.port)}, b'{"agent":"claude"}')[0] == 403
+    assert req(srv, "POST", "/api/refresh", h, b"[]")[0] == 400
+    assert req(srv, "POST", "/api/refresh", h, b"{bad")[0] == 400
+
+    c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=10)
+    c.putrequest("POST", "/api/refresh")
+    c.putheader("Host", f"127.0.0.1:{srv.port}")
+    c.putheader("X-MR-Token", srv.token)
+    c.putheader("Content-Length", "-1")
+    c.endheaders()
+    assert c.getresponse().status == 400
+    c.close()
+
+    jid = "no-log-job"
+    jobs.job_dir(jid).mkdir(parents=True)
+    jobs.write_status(jid, id=jid, state="done")
+    assert req(srv, "GET", f"/api/jobs/{jid}/log", h)[0] == 404
 
 
 # ---------------- job runner ----------------
@@ -169,13 +206,27 @@ def test_busy_lock_and_stale_runner(reports):
 
 
 def test_agent_commands_are_scoped():
-    cmd, _ = jobs.agent_command("claude", "PROMPT", None)
-    assert "--dangerously-skip-permissions" not in cmd and "Bash(uv run mr:*)" in cmd
-    assert "Read(./.env)" in cmd and cmd[cmd.index("--effort") + 1] == "max"
+    cmd, env = jobs.agent_command("claude", "PROMPT", None)
+    assert env["MR_AGENT_RUN"] == "1"
+    assert "--dangerously-skip-permissions" not in cmd
+    assert "Bash(uv run mr facts:*)" in cmd and "Bash(uv run mr:*)" not in cmd
+    assert "Read(./.env)" in cmd and "Bash(uv run mr publish:*)" in cmd
+    assert cmd[cmd.index("--effort") + 1] == "max"
     cmd, env = jobs.agent_command("agy", "PROMPT", "agy1")
-    assert env["HOME"].endswith(".agy_account_1") and "--dangerously-skip-permissions" not in cmd
-    assert json.loads(cmd[cmd.index("--settings") + 1]) == {"permissions": {"allow": ["command(uv run mr)"]}}
+    assert env["MR_AGENT_RUN"] == "1" and env["HOME"].endswith(".agy_account_1")
+    assert "--dangerously-skip-permissions" not in cmd
+    agy_cfg = json.loads(cmd[cmd.index("--settings") + 1])
+    assert "command(uv run mr facts)" in agy_cfg["permissions"]["allow"]
+    assert "command(uv run mr)" not in agy_cfg["permissions"]["allow"]
+    assert "read_file(.env)" in agy_cfg["permissions"]["deny"]
     assert jobs.AGY_ACCOUNTS == ("agy1",)
+
+
+def test_agent_run_blocks_privileged_cli_commands(monkeypatch):
+    monkeypatch.setenv("MR_AGENT_RUN", "1")
+    for blocked in ("publish", "email", "auto-weekly", "fetch", "forecast-issue", "serve", "open"):
+        with pytest.raises(SystemExit, match="MR_AGENT_RUN=1"):
+            cli.main([blocked])
 
 
 def test_prompt_is_filled():
@@ -209,16 +260,162 @@ def test_settings_enforce_effort_floor_and_account_policy(tmp_path):
 
 
 def test_resolve_only_touches_grounding_redirects(capsys, monkeypatch):
-    from market_research import cli
     import requests
     calls = []
-    monkeypatch.setattr(requests, "get", lambda u, **k: calls.append(u) or type("R", (), {
-        "status_code": 302, "headers": {"Location": "https://publisher.example/story"}})())
-    cli.cmd_resolve(["https://vertexaisearch.cloud.google.com/grounding-api-redirect/ABC",
-                     "https://evil.example/grounding-api-redirect/ABC", "http://vertexaisearch.cloud.google.com/x"])
+    closed = []
+
+    class _FakeResp:
+        status_code = 302
+        headers = {"Location": "https://publisher.example/story"}
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(requests, "get", lambda u, **k: calls.append((u, k.get("stream"))) or _FakeResp())
+    cli.cmd_resolve([
+        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/ABC",
+        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/../other",
+        "https://user@vertexaisearch.cloud.google.com/grounding-api-redirect/ABC",
+        "https://evil.example/grounding-api-redirect/ABC",
+        "http://vertexaisearch.cloud.google.com/x",
+        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/ABC\nInjected",
+    ])
     out = capsys.readouterr().out
-    assert calls == ["https://vertexaisearch.cloud.google.com/grounding-api-redirect/ABC"]
-    assert "-> https://publisher.example/story" in out and out.count("SKIPPED") == 2
+    assert calls == [("https://vertexaisearch.cloud.google.com/grounding-api-redirect/ABC", True)]
+    assert closed == [True]
+    assert "-> https://publisher.example/story" in out and out.count("SKIPPED") == 5
+
+    monkeypatch.setattr(requests, "get", lambda u, **k: type("R", (), {
+        "status_code": 302, "headers": {"Location": "http://127.0.0.1:8777/secret"}})())
+    cli.cmd_resolve(["https://vertexaisearch.cloud.google.com/grounding-api-redirect/PRIV"])
+    assert "-> UNRESOLVED" in capsys.readouterr().out
+
+
+def test_guard_blocks_symlinks_restores_mode_bits_and_covers_data_files(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    (root / ".claude").mkdir()
+    (root / "reports" / "2026-W48").mkdir(parents=True)
+    (root / "reports" / ".jobs").mkdir(parents=True)
+    (root / ".env").write_text("TOP_SECRET=1\n", encoding="utf-8")
+    sh = root / "scripts" / "run.sh"
+    sh.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    sh.chmod(0o755)
+    snap = root / "reports" / "2026-W48" / "snapshot.json"
+    snap.write_text('{"ok": true}', encoding="utf-8")
+    readme = root / "README.md"
+    readme.write_text("# readme\n", encoding="utf-8")
+    launch = root / ".claude" / "launch.json"
+    launch.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(jobs, "ROOT", root)
+    monkeypatch.setattr(jobs, "REPORTS", root / "reports")
+    monkeypatch.setattr(jobs, "JOBS", root / "reports" / ".jobs")
+    jid = "g1"
+    jobs.job_dir(jid).mkdir(parents=True)
+    guard = jobs.Guard(jid, {root / "reports" / "2026-W48" / "narrative.md"})
+
+    # Agent replaces executable script with a symlink to .env and tampers with snapshot.json & README.md
+    sh.unlink()
+    os.symlink(root / ".env", sh)
+    snap.write_text("pwned", encoding="utf-8")
+    readme.write_text("pwned", encoding="utf-8")
+    launch.write_text("pwned", encoding="utf-8")
+    os.symlink(root / ".env", root / "reports" / "2026-W48" / "narrative.md")
+
+    reverted = guard.enforce()
+    assert not sh.is_symlink() and sh.read_text() == "#!/bin/sh\necho ok\n"
+    assert stat.S_IMODE(sh.stat().st_mode) == 0o755
+    assert snap.read_text() == '{"ok": true}' and readme.read_text() == "# readme\n" and launch.read_text() == "{}"
+    assert not (root / "reports" / "2026-W48" / "narrative.md").is_symlink()
+    assert "TOP_SECRET" not in (jobs.job_dir(jid) / "guard" / "scripts" / "run.sh").read_text()
+    assert len(reverted) == 5
+
+
+def test_run_agent_timeout_kills_hanging_process_and_parses_non_dict_result(tmp_path, monkeypatch, reports):
+    sleeper = tmp_path / "hang.py"
+    sleeper.write_text("import time; time.sleep(30)\n", encoding="utf-8")
+    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None: ([sys.executable, str(sleeper)], {}))
+    jid = _new_job("agy")
+    t0 = time.monotonic()
+    ok, reason = jobs.run_agent(jid, "agy", "PROMPT", "agy1", "hang", timeout_s=1)
+    assert not ok and "timed out" in reason and time.monotonic() - t0 < 10
+
+    bad_res = tmp_path / "bad_res.py"
+    bad_res.write_text('import json; print(json.dumps({"event": "result", "result": "string-not-dict"}))\n', encoding="utf-8")
+    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None: ([sys.executable, str(bad_res)], {}))
+    ok, _ = jobs.run_agent(jid, "agy", "PROMPT", "agy1", "ok")
+    assert ok
+
+
+def test_initial_weekly_failure_cleans_partial_drafts_and_fallback_restores_backup(fake_runner, reports, monkeypatch):
+    w48 = reports / "2026-W48"
+    for f in ("narrative.md", "watch.json", "threads.json", "map.json"):
+        (w48 / f).unlink()
+    fake_runner["fail_all"] = True
+    jid = _new_job("agy")
+    # Simulate an agent writing narrative.md before exiting non-zero
+    partial = reports.parent / "partial.py"
+    partial.write_text(
+        f'import pathlib, sys\n(pathlib.Path({str(w48)!r}) / "narrative.md").write_text("half")\nsys.exit(2)\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None: ([sys.executable, str(partial)], {}))
+    jobs.run(jid)
+    st = jobs.read_status(jid)
+    assert st["state"] == "failed"
+    assert not (w48 / "narrative.md").exists()
+    assert (jobs.job_dir(jid) / "narrative.md.failed-agy1").exists()
+
+
+def test_pid_alive_rejects_non_runner_pid():
+    assert not jobs.pid_alive(os.getpid())  # current pytest process is not market_research.jobs
+
+
+def test_fallback_restores_backup_between_accounts(reports, monkeypatch, tmp_path, sample_bench):
+    monkeypatch.setattr(jobs, "AGY_ACCOUNTS", ("agy4", "agy1"))
+    monkeypatch.setattr(jobs, "FORECAST_ENABLED", False)
+    monkeypatch.setattr(jobs, "EDITOR_PASS", {"claude": False, "agy": False})
+    w48 = reports / "2026-W48"
+    orig_watch = (w48 / "watch.json").read_text()
+
+    dirty = tmp_path / "dirty_agent.py"
+    dirty.write_text(
+        f"""import json, pathlib, shutil, sys
+acct, bench, dst = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+if acct == "agy4":
+    (dst / "watch.json").write_text('{{"dirty": true}}')
+    sys.exit(2)
+assert (dst / "watch.json").read_text() == {orig_watch!r}
+for f in ("narrative.md", "watch.json", "threads.json", "map.json"):
+    shutil.copyfile(bench / f, dst / f)
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS"}}}}))
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(jobs, "_mr", lambda jid, *a, check=True: subprocess.CompletedProcess(a, 0, stdout="0 error(s)", stderr=""))
+    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None: (
+        [sys.executable, str(dirty), acct, str(sample_bench), str(w48)], {}))
+    jid = _new_job("agy")
+    jobs.run(jid)
+    assert jobs.read_status(jid)["state"] == "done"
+    assert (w48 / "watch.json").read_text() != '{"dirty": true}'
+
+
+def test_forecast_cleanup_timeout_does_not_revert_weekly(reports, monkeypatch):
+    def fake_mr(jid, *args, check=True):
+        if args[0] == "forecast-fetch":
+            raise subprocess.TimeoutExpired(args, 10)
+        if args[0] in ("forecast-score", "render"):
+            raise subprocess.TimeoutExpired(args, 10)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(jobs, "_mr", fake_mr)
+    jid = "t-fc-cleanup"
+    jobs.job_dir(jid).mkdir(parents=True)
+    jobs.write_status(jid, id=jid)
+    jobs.run_forecast_stage(jid, "agy", "agy1", "2026-W48", "2026-11-27")
+    assert jobs.read_status(jid)["forecast"].startswith("skipped:")
 
 
 def test_parked_agent_is_refused(monkeypatch, reports):

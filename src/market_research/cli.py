@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
+import os
+import posixpath
+import socket
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pandas as pd
 from dotenv import load_dotenv
 
-from . import analytics, metrics, render, sources
+from . import analytics, metrics, render, sources, verify
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIVERSE = ROOT / "config" / "universe.toml"
@@ -81,6 +86,7 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
     snapshot["warnings"] += warnings
 
     out = week_dir(asof)
+    verify.save_baseline("weekly", out.name, ROOT)
     out.mkdir(parents=True, exist_ok=True)
     weekly.round(4).to_csv(out / "weekly_closes.csv", index_label="week_ending")
     (out / "snapshot.json").write_text(json.dumps(snapshot, indent=1))
@@ -150,13 +156,16 @@ def cmd_prompt(kind: str, value: str | None) -> int:
     return 0
 
 
-def cmd_verify(value: str | None) -> int:
+def cmd_verify(value: str | None, mode: str | None = None) -> int:
     """Interactive runs have no job lock: list any change outside the story outputs."""
-    from . import verify
     d = pd.Timestamp(value).normalize() if value else None
-    if d is not None and d.weekday() <= 3:  # a Mon–Thu date is a pulse
-        return verify.report(metrics.iso_week_label(d), d.strftime("%Y-%m-%d"))
-    return verify.report(metrics.iso_week_label(parse_asof(value)))
+    if mode is None:
+        mode = "pulse" if (d is not None and d.weekday() <= 3) else "weekly"
+    if mode == "pulse":
+        from . import pulse
+        target = d or pulse.pulse_asof()
+        return verify.report(None, target.strftime("%Y-%m-%d"), root=ROOT, mode="pulse")
+    return verify.report(metrics.iso_week_label(parse_asof(value)), None, root=ROOT, mode="weekly")
 
 
 def cmd_pulse(sub: str, value: str | None) -> int:
@@ -216,24 +225,73 @@ def cmd_forecast(sub: str, asof: pd.Timestamp) -> int:
 
 
 GROUNDING_HOST = "vertexaisearch.cloud.google.com"
+AGENT_BLOCKED_COMMANDS = {
+    "publish", "email", "auto-weekly", "fetch", "pulse-fetch",
+    "forecast-fetch", "forecast-issue", "forecast-score", "serve", "open",
+}
+
+
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
+def _is_safe_public_redirect(url: str) -> bool:
+    if not url or _has_control_chars(url):
+        return False
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return False
+    host = p.hostname.lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except OSError:
+            return True  # allow offline tests or unresolved external hostnames; reject explicit private IPs below
+        for info in infos:
+            addr = info[4][0].split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if not resolved_ip.is_global:
+                return False
+        return True
+    return ip.is_global
 
 
 def cmd_resolve(urls: list[str]) -> None:
     """Resolve Google grounding-redirect links (from agents' web search) to publisher URLs.
     Deliberately limited to that one redirect host: it only reads the redirect's Location header."""
-    from urllib.parse import urlparse
     import requests
     for u in urls[:60]:
+        if _has_control_chars(u):
+            print(f"{u!r} -> SKIPPED (control characters not allowed)")
+            continue
         p = urlparse(u)
-        if p.scheme != "https" or p.netloc != GROUNDING_HOST or not p.path.startswith("/grounding-api-redirect/"):
+        norm_path = posixpath.normpath(p.path) if p.path else ""
+        if (p.scheme != "https" or p.netloc != GROUNDING_HOST
+                or p.username is not None or p.password is not None or p.port is not None
+                or ".." in p.path.split("/") or not norm_path.startswith("/grounding-api-redirect/")):
             print(f"{u} -> SKIPPED (only {GROUNDING_HOST}/grounding-api-redirect/ links are resolved)")
             continue
+        resp = None
         try:
-            r = requests.get(u, allow_redirects=False, timeout=15)
-            loc = r.headers.get("Location")
-            print(f"{u} -> {loc if loc and r.status_code in (301, 302, 303, 307, 308) else 'UNRESOLVED'}")
+            resp = requests.get(u, allow_redirects=False, timeout=15, stream=True)
+            loc = resp.headers.get("Location")
+            if loc and resp.status_code in (301, 302, 303, 307, 308) and _is_safe_public_redirect(loc):
+                print(f"{u} -> {loc}")
+            else:
+                print(f"{u} -> UNRESOLVED")
         except requests.RequestException as exc:
             print(f"{u} -> UNRESOLVED ({type(exc).__name__})")
+        finally:
+            close = getattr(resp, "close", None)
+            if callable(close):
+                close()
 
 
 def parse_asof(value: str | None) -> pd.Timestamp:
@@ -259,7 +317,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--project", help="Vercel project name for `mr publish` (default: weekly-market-dashboard)")
     parser.add_argument("--email", action="store_true", help="Send the weekly summary email after `mr publish`")
     parser.add_argument("--force", action="store_true", help="Bypass schedule-window and idempotency guards in `mr auto-weekly`")
+    parser.add_argument("--mode", choices=["weekly", "pulse"], help="Explicit verification mode for `mr verify`")
     args = parser.parse_args(argv)
+    if os.environ.get("MR_AGENT_RUN") == "1" and args.command in AGENT_BLOCKED_COMMANDS:
+        raise SystemExit(f"`mr {args.command}` is blocked during agent runs (MR_AGENT_RUN=1).")
     if args.command == "resolve":
         cmd_resolve(args.urls)
         return
@@ -274,7 +335,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "prompt":
         raise SystemExit(cmd_prompt((args.urls or ["weekly"])[0], args.asof))
     if args.command == "verify":
-        raise SystemExit(cmd_verify(args.asof))
+        raise SystemExit(cmd_verify(args.asof, args.mode))
     if args.command == "publish":
         from . import publish
         files, latest = publish.build_site()

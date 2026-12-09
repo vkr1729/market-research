@@ -25,10 +25,15 @@ import pandas as pd
 
 NODE_TYPES = ("event", "channel", "asset")
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,24}$")
+MERMAID_RESERVED = {
+    "end", "subgraph", "graph", "flowchart", "mindmap",
+    "classdef", "class", "click", "style", "linkstyle", "direction",
+}
 GROUNDING = "vertexaisearch.cloud.google.com"
 HOLDINGS_BRANCH = re.compile(r"\b(your|holding|holdings|watchlist|portfolio)\b", re.I)
 INVERSE = {"vix", "vix3m"}  # fear gauges: a fall is the risk-on colour
 TYPED_MOVE = re.compile(r"[+\-−]\d+(?:\.\d+)?\s?(?:%|bp)")
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 LIMITS = {
     "weekly": {"nodes": (7, 13), "edges": (6, 18), "events": 3, "assets": 3, "watch_assets": 2},
@@ -64,24 +69,33 @@ def validate(m: dict, by_key: dict, start: pd.Timestamp, end: pd.Timestamp, kind
     if not isinstance(c, dict):
         return errors + ["map.json needs a 'causal' object with 'nodes' and 'edges'"], warnings
     lim = LIMITS[kind]
-    nodes, edges = c.get("nodes") or [], c.get("edges") or []
+    nodes, edges = c.get("nodes"), c.get("edges")
+    if not isinstance(nodes, list) or not isinstance(edges, list):
+        return errors + ["map.json 'causal' must contain list 'nodes' and list 'edges'"], warnings
     lo, hi = lim["nodes"]
     if not lo <= len(nodes) <= hi:
         errors.append(f"causal graph has {len(nodes)} nodes; use {lo}–{hi} (the few links that explain the week)")
     ids: dict[str, dict] = {}
     for n in nodes:
-        nid, typ, label = n.get("id", ""), n.get("type"), str(n.get("label", "")).strip()
+        if not isinstance(n, dict):
+            errors.append("each causal node must be a JSON object")
+            continue
+        raw_nid, typ, raw_label = n.get("id", ""), n.get("type"), n.get("label")
+        nid = raw_nid if isinstance(raw_nid, str) else str(raw_nid)
+        label = raw_label.strip() if isinstance(raw_label, str) else ""
         tag = f"node '{nid or label}'"
-        if not ID_RE.match(str(nid)):
+        if not ID_RE.match(nid):
             errors.append(f"{tag}: id must be lowercase letters/digits/underscores (max 25), e.g. 'core_pce'")
+        elif nid in MERMAID_RESERVED:
+            errors.append(f"{tag}: id '{nid}' is a reserved Mermaid keyword")
         if nid in ids:
             errors.append(f"{tag}: duplicate id")
         ids[nid] = n
         if typ not in NODE_TYPES:
             errors.append(f"{tag}: type must be one of {', '.join(NODE_TYPES)}")
-        if not 2 <= len(label) <= 40:
+        if not isinstance(raw_label, str) or not 2 <= len(label) <= 40:
             errors.append(f"{tag}: label must be 2–40 characters")
-        if "`" in label:
+        if isinstance(raw_label, str) and "`" in label:
             errors.append(f"{tag}: no backticks in labels")
         if typ == "asset":
             if n.get("key") not in by_key:
@@ -89,14 +103,20 @@ def validate(m: dict, by_key: dict, start: pd.Timestamp, end: pd.Timestamp, kind
             if TYPED_MOVE.search(label):
                 warnings.append(f"{tag}: don't type the move in an asset label; it is filled in from the data")
         if typ == "event":
-            d = str(n.get("date") or "")
-            if not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+            d = n.get("date")
+            if not isinstance(d, str) or not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
                 errors.append(f"{tag}: event needs an ISO 'date' (YYYY-MM-DD)")
-            elif not start - pd.Timedelta(days=10) <= pd.Timestamp(d) <= end + pd.Timedelta(days=1):
-                warnings.append(f"{tag}: date {d} is outside the period")
-            src = str(n.get("source", ""))
-            if not src.startswith("https://"):
-                errors.append(f"{tag}: event needs a 'source' publisher URL")
+            else:
+                try:
+                    ts = pd.Timestamp(d)
+                except (ValueError, TypeError):
+                    errors.append(f"{tag}: invalid ISO date {d!r}")
+                else:
+                    if not start - pd.Timedelta(days=10) <= ts <= end + pd.Timedelta(days=1):
+                        warnings.append(f"{tag}: date {d} is outside the period")
+            src = n.get("source")
+            if not isinstance(src, str) or not src.startswith("https://") or CONTROL_CHARS.search(src) or any(ch.isspace() for ch in src):
+                errors.append(f"{tag}: event needs a valid https:// 'source' publisher URL")
             elif GROUNDING in src:
                 errors.append(f"{tag}: source is a grounding redirect; resolve it with `uv run mr resolve`")
     lo, hi = lim["edges"]
@@ -104,15 +124,19 @@ def validate(m: dict, by_key: dict, start: pd.Timestamp, end: pd.Timestamp, kind
         errors.append(f"causal graph has {len(edges)} edges; use {lo}–{hi}")
     seen, used = set(), set()
     for e in edges:
+        if not isinstance(e, dict):
+            errors.append("each causal edge must be a JSON object")
+            continue
         a, b = e.get("from"), e.get("to")
-        if a not in ids or b not in ids:
+        if not isinstance(a, str) or not isinstance(b, str) or a not in ids or b not in ids:
             errors.append(f"edge {a}→{b}: both ends must be node ids")
             continue
         if a == b:
             errors.append(f"edge {a}→{b}: no self-loops")
         if (a, b) in seen:
             errors.append(f"edge {a}→{b}: duplicate")
-        if len(str(e.get("label", ""))) > 24:
+        elab = e.get("label")
+        if elab is not None and (not isinstance(elab, str) or len(elab) > 24):
             errors.append(f"edge {a}→{b}: label must be 24 characters or fewer")
         seen.add((a, b))
         used |= {a, b}
@@ -136,38 +160,56 @@ def _validate_mindmap(mm) -> list[str]:
     if not isinstance(mm, dict):
         return ["map.json needs a 'mindmap' object with 'center' and 'branches'"]
     errs = []
-    center = str(mm.get("center", "")).strip()
-    if not 3 <= len(center) <= 48:
+    raw_center = mm.get("center")
+    center = raw_center.strip() if isinstance(raw_center, str) else ""
+    if not isinstance(raw_center, str) or not 3 <= len(center) <= 48:
         errs.append("mindmap center must be 3–48 characters (the thesis in a few words)")
-    branches = mm.get("branches") or []
+    branches = mm.get("branches")
+    if not isinstance(branches, list):
+        return errs + ["mindmap 'branches' must be a list"]
     if not 3 <= len(branches) <= 5:
         errs.append(f"mindmap has {len(branches)} branches; use 3–5 themes")
+    has_holdings = False
     for b in branches:
-        lbl, items = str(b.get("label", "")).strip(), b.get("items") or []
-        if not 2 <= len(lbl) <= 24:
+        if not isinstance(b, dict):
+            errs.append("each mindmap branch must be an object")
+            continue
+        raw_lbl, items = b.get("label"), b.get("items")
+        lbl = raw_lbl.strip() if isinstance(raw_lbl, str) else ""
+        if not isinstance(raw_lbl, str) or not 2 <= len(lbl) <= 24:
             errs.append(f"mindmap branch '{lbl}': label must be 2–24 characters")
-        if not 1 <= len(items) <= 4:
+        if HOLDINGS_BRANCH.search(lbl):
+            has_holdings = True
+        if not isinstance(items, list) or not 1 <= len(items) <= 4:
             errs.append(f"mindmap branch '{lbl}': use 1–4 items")
+            continue
         for it in items:
-            if not 3 <= len(str(it)) <= 44:
+            if not isinstance(it, str) or not 3 <= len(it.strip()) <= 44:
                 errs.append(f"mindmap branch '{lbl}': item must be 3–44 characters (a glance, not a sentence): {str(it)[:50]}")
-            if "`" in str(it):
+            if isinstance(it, str) and "`" in it:
                 errs.append(f"mindmap branch '{lbl}': no backticks")
-    if branches and not any(HOLDINGS_BRANCH.search(str(b.get("label", ""))) for b in branches):
+    if branches and not has_holdings:
         errs.append("mindmap needs a 'Your holdings' branch (what the week meant for the reader's watchlist)")
     return errs
 
 
 # ---------------- Mermaid source ----------------
-def _flow_label(text: str) -> str:
-    text = re.sub(r"[`<>]", "", str(text)).replace('"', "'").strip()
-    return text
+def _flow_label(text: str, allow_empty: bool = False) -> str:
+    cleaned = CONTROL_CHARS.sub(" ", str(text))
+    cleaned = re.sub(r"[`<>\\]", "", cleaned).replace('"', "'").replace("%%", "%")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned and not allow_empty:
+        return "–"
+    return cleaned
 
 
 def _mind_label(text: str) -> str:
     # Mindmap syntax treats brackets/parens/braces as node shapes and '::' as icons; keep plain text only.
-    text = re.sub(r"[`<>\[\](){}\"]", "", str(text)).replace("::", ":").replace("&", "\uff06").strip()
-    return re.sub(r"\s+", " ", text)
+    cleaned = CONTROL_CHARS.sub(" ", str(text))
+    cleaned = re.sub(r"[`<>\[\](){}\"\\]", "", cleaned).replace("%%", "%").replace("&", "\uff06")
+    cleaned = re.sub(r":{2,}", ":", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or "–"
 
 
 def move_text(row: dict, field: str) -> tuple[str, str]:
@@ -194,9 +236,10 @@ def mindmap_source(mm: dict) -> str:
 
 def causal_source(c: dict, by_key: dict, field: str = "chg_1w") -> str:
     lines = ["flowchart LR", *[f"  {d}" for d in CLASSDEFS]]
-    ok = {n.get("id") for n in c.get("nodes", []) if ID_RE.match(str(n.get("id", "")))}
+    ok = {n.get("id") for n in c.get("nodes", [])
+          if isinstance(n, dict) and ID_RE.match(str(n.get("id", ""))) and n.get("id") not in MERMAID_RESERVED}
     for n in c.get("nodes", []):
-        if n.get("id") not in ok:
+        if not isinstance(n, dict) or n.get("id") not in ok:
             continue
         nid, typ, label = n["id"], n.get("type"), _flow_label(n.get("label", ""))
         if typ == "event":
@@ -212,9 +255,9 @@ def causal_source(c: dict, by_key: dict, field: str = "chg_1w") -> str:
             mv, cls = move_text(by_key.get(n.get("key"), {}), field)
             lines.append(f'  {nid}["{label}' + (f"<br/><b>{mv}</b>" if mv else "") + f'"]:::{cls}')
     for e in c.get("edges", []):
-        if e.get("from") not in ok or e.get("to") not in ok:
+        if not isinstance(e, dict) or e.get("from") not in ok or e.get("to") not in ok:
             continue
-        lab = _flow_label(e.get("label", ""))
+        lab = _flow_label(e.get("label") or "", allow_empty=True)
         lines.append(f'  {e["from"]} -->|"{lab}"| {e["to"]}' if lab else f'  {e["from"]} --> {e["to"]}')
     return "\n".join(lines)
 
@@ -254,7 +297,11 @@ def chains_source(c: dict) -> str:
 
 
 def event_sources(c: dict) -> list[dict]:
+    from .render import safe_http_url
     out = []
-    for n in sorted((n for n in c.get("nodes", []) if n.get("type") == "event"), key=lambda n: str(n.get("date", ""))):
-        out.append({"date": n.get("date", ""), "label": n.get("label", ""), "source": n.get("source", "")})
+    for n in sorted((n for n in c.get("nodes", []) if isinstance(n, dict) and n.get("type") == "event"),
+                    key=lambda n: str(n.get("date", ""))):
+        src = safe_http_url(n.get("source"))
+        if src:
+            out.append({"date": str(n.get("date", "")), "label": str(n.get("label", "")), "source": src})
     return out

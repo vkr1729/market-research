@@ -1,17 +1,22 @@
 """`mr verify`: the lock for interactive runs (e.g. the Antigravity app), where no job runner guards the files.
 
-Lists uncommitted changes (git) and sorts them into:
-  - errors: anything outside the story outputs (code, config, prompts, content, tests, workflows…) and any change
-    to an already-frozen forecast file;
+Lists uncommitted changes (git) plus SHA-256 diffs across gitignored output/profile paths and sorts them into:
+  - errors: anything outside the story outputs (code, config, prompts, content, tests, workflows…), cross-mode edits
+    between weekly and pulse runs, symlinks, and any change to an already-frozen forecast file;
   - warnings: story-file edits in weeks or pulses other than the one being built;
   - ok: the expected outputs.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
+from typing import Literal
 
 ROOT = Path(__file__).resolve().parents[2]
 WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json", "forecast.json", ".agent_notes.md"}
@@ -22,31 +27,147 @@ REPORT_PAGES = {"reports/index.html", "reports/archive_artifact.html", "reports/
 WEEK_RE = re.compile(r"^reports/(\d{4}-W\d{2})/([^/]+)$")
 PULSE_RE = re.compile(r"^reports/pulse/(\d{4}-\d{2}-\d{2})/([^/]+)$")
 FORECAST_RE = re.compile(r"^forecasts/(\d{4}-\d{2}-\d{2}\.json|scores\.json)$")
+IGNORED_DIRS = ("reports", "forecasts", "benchmarks")
+IGNORED_FILES = ("content/reader_profile.md",)
+
+VerifyMode = Literal["weekly", "pulse"]
+
+
+def baseline_path(mode: VerifyMode, target: str, root: Path = ROOT) -> Path:
+    return root / ".cache" / "verify" / f"{mode}-{target}.json"
+
+
+def snapshot_ignored(root: Path = ROOT) -> dict[str, str]:
+    """Hash gitignored reports/forecasts/benchmarks/reader_profile without following symlinks."""
+    snap: dict[str, str] = {}
+    for rel_dir in IGNORED_DIRS:
+        base = root / rel_dir
+        if base.is_symlink():
+            snap[rel_dir] = f"symlink:{os.readlink(base)}"
+            continue
+        if not base.exists():
+            continue
+        for cur_root, dirs, files in os.walk(base, followlinks=False):
+            cur_path = Path(cur_root)
+            rel_cur = cur_path.relative_to(root).as_posix()
+            if rel_cur == "reports":
+                dirs[:] = [d for d in dirs if d != ".jobs"]
+            kept_dirs = []
+            for d in sorted(dirs):
+                dp = cur_path / d
+                rel = dp.relative_to(root).as_posix()
+                if dp.is_symlink():
+                    snap[rel] = f"symlink:{os.readlink(dp)}"
+                else:
+                    kept_dirs.append(d)
+            dirs[:] = kept_dirs
+            for fname in sorted(files):
+                fp = cur_path / fname
+                rel = fp.relative_to(root).as_posix()
+                if fp.is_symlink():
+                    snap[rel] = f"symlink:{os.readlink(fp)}"
+                else:
+                    snap[rel] = "sha256:" + hashlib.sha256(fp.read_bytes()).hexdigest()
+    for rel_file in IGNORED_FILES:
+        fp = root / rel_file
+        if fp.is_symlink():
+            snap[rel_file] = f"symlink:{os.readlink(fp)}"
+        elif fp.is_file():
+            snap[rel_file] = "sha256:" + hashlib.sha256(fp.read_bytes()).hexdigest()
+    return snap
+
+
+def save_baseline(mode: VerifyMode, target: str, root: Path = ROOT) -> Path:
+    """Save pre-run SHA-256 baseline of ignored paths under .cache/verify/."""
+    path = baseline_path(mode, target, root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"mode": mode, "target": target, "files": snapshot_ignored(root)}, indent=1)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp",
+                                     encoding="utf-8", delete=False) as tmp:
+        tmp.write(payload)
+        tmp_path = Path(tmp.name)
+    tmp_path.replace(path)
+    return path
+
+
+def ignored_changes(mode: VerifyMode, target: str | None, root: Path = ROOT) -> list[tuple[str, str]]:
+    """Return git-like (status, path) changes inside ignored folders relative to the pre-run baseline."""
+    cur = snapshot_ignored(root)
+    changes: list[tuple[str, str]] = []
+    bpath = baseline_path(mode, target, root) if target else None
+    base_files: dict[str, str] | None = None
+    if bpath is not None and bpath.exists():
+        try:
+            loaded = json.loads(bpath.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("files"), dict):
+                base_files = loaded["files"]
+        except (OSError, json.JSONDecodeError):
+            base_files = None
+    if base_files is None:
+        return [("L", p) for p, v in sorted(cur.items()) if v.startswith("symlink:")]
+    for path in sorted(set(base_files) | set(cur)):
+        cur_val = cur.get(path)
+        base_val = base_files.get(path)
+        if cur_val is not None and cur_val.startswith("symlink:"):
+            changes.append(("L", path))
+        elif base_val is None:
+            changes.append(("??", path))
+        elif cur_val is None:
+            changes.append(("D", path))
+        elif cur_val != base_val:
+            changes.append(("M", path))
+    return changes
 
 
 def git_changes(root: Path = ROOT) -> list[tuple[str, str]]:
-    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root,
+    out = subprocess.run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd=root,
                          capture_output=True, text=True, check=True).stdout
-    changes = []
-    for line in out.splitlines():
-        status, path = line[:2].strip(), line[3:].strip().strip('"')
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
+    changes: list[tuple[str, str]] = []
+    tokens = out.split("\0")
+    i = 0
+    while i < len(tokens):
+        rec = tokens[i]
+        if not rec:
+            i += 1
+            continue
+        raw_status = rec[:2]
+        status = raw_status.strip()
+        path = rec[3:]
+        if raw_status[0] in ("R", "C") or raw_status[1] in ("R", "C"):
+            i += 2
+        else:
+            i += 1
+        if (root / path).is_symlink():
+            status = "L"
         changes.append((status, path))
     return changes
 
 
-def classify(changes: list[tuple[str, str]], week: str | None, pulse: str | None = None) -> dict[str, list[str]]:
+def classify(changes: list[tuple[str, str]], week: str | None, pulse: str | None = None,
+             mode: VerifyMode | None = None) -> dict[str, list[str]]:
+    if mode is None:
+        mode = "pulse" if pulse is not None else "weekly"
     res: dict[str, list[str]] = {"errors": [], "warnings": [], "ok": []}
     for status, path in changes:
         tag = f"{status} {path}"
+        if status == "L":
+            res["errors"].append(f"{tag} — symlink not allowed")
+            continue
         if path in REPORT_PAGES:
-            res["ok"].append(tag)
+            if mode == "weekly":
+                res["ok"].append(tag)
+            else:
+                res["errors"].append(f"{tag} — weekly report page changed during pulse mode")
             continue
         if m := WEEK_RE.match(path):
             w, f = m.groups()
-            if f in WEEK_GENERATED:
-                res["ok"].append(tag)
+            if mode != "weekly":
+                res["errors"].append(f"{tag} — weekly file changed during pulse mode")
+            elif f in WEEK_GENERATED:
+                if week is None or w == week:
+                    res["ok"].append(tag)
+                else:
+                    res["warnings"].append(f"{tag} — generated file of another week")
             elif f in WEEK_STORY:
                 (res["ok"] if w == week else res["warnings"]).append(
                     tag if w == week else f"{tag} — story file of another week")
@@ -55,24 +176,39 @@ def classify(changes: list[tuple[str, str]], week: str | None, pulse: str | None
             continue
         if m := PULSE_RE.match(path):
             d, f = m.groups()
-            if f not in PULSE_FILES:
+            if mode != "pulse":
+                res["errors"].append(f"{tag} — pulse file changed during weekly mode")
+            elif f not in PULSE_FILES:
                 res["errors"].append(f"{tag} — unexpected file in a pulse folder")
             elif f in ("pulse.md", "map.json") and pulse and d != pulse:
                 res["warnings"].append(f"{tag} — story file of another pulse")
+            elif pulse and d != pulse:
+                res["warnings"].append(f"{tag} — pulse file of another date")
             else:
                 res["ok"].append(tag)
             continue
         if m := FORECAST_RE.match(path):
-            frozen = m.group(1) != "scores.json" and status not in ("??", "A")
-            (res["errors"] if frozen else res["ok"]).append(
-                f"{tag} — frozen forecast changed; restore it with git" if frozen else tag)
+            if mode != "weekly":
+                res["errors"].append(f"{tag} — forecast file changed during pulse mode")
+            else:
+                frozen = m.group(1) != "scores.json" and status not in ("??", "A")
+                (res["errors"] if frozen else res["ok"]).append(
+                    f"{tag} — frozen forecast changed; restore it with git" if frozen else tag)
             continue
         res["errors"].append(f"{tag} — outside the story files (code, config, prompts or docs)")
     return res
 
 
-def report(week: str | None, pulse: str | None = None, root: Path = ROOT) -> int:
-    res = classify(git_changes(root), week, pulse)
+def report(week: str | None, pulse: str | None = None, root: Path = ROOT, mode: VerifyMode | None = None) -> int:
+    if mode is None:
+        mode = "pulse" if pulse is not None else "weekly"
+    target = pulse if mode == "pulse" else week
+    combined: dict[str, str] = {}
+    for status, path in git_changes(root) + ignored_changes(mode, target, root):
+        if path not in combined or status == "L":
+            combined[path] = status
+    changes = [(status, path) for path, status in sorted(combined.items())]
+    res = classify(changes, week, pulse, mode=mode)
     for e in res["errors"]:
         print(f"ERROR {e}")
     for w in res["warnings"]:

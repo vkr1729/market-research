@@ -15,12 +15,17 @@ call; anything changed, deleted or added is reverted, with the agent's version k
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import selectors
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,8 +41,9 @@ PROMPT = ROOT / "prompts" / "weekly_refresh.md"
 PULSE_PROMPT = ROOT / "prompts" / "pulse.md"
 FORECAST_PROMPT = ROOT / "prompts" / "forecast.md"
 STORY_FILES = ("narrative.md", "watch.json", "threads.json", "map.json")
-GUARDED_DIRS = ("src", "prompts", "config", "content", "scripts", "tests", "benchmarks", "forecasts", ".agents")
-GUARDED_TOP = ("pyproject.toml", "uv.lock", "CLAUDE.md", ".gitignore", ".env.example")
+GUARDED_DIRS = ("src", "prompts", "config", "content", "scripts", "tests", "benchmarks", "forecasts", ".agents", ".claude")
+GUARDED_TOP = ("pyproject.toml", "uv.lock", "CLAUDE.md", "README.md", ".gitignore", ".env.example", ".python-version")
+ROOT_SKIP_ENTRIES = {".git", ".venv", ".cache", ".pytest_cache", ".ruff_cache", "reports", *GUARDED_DIRS}
 HOME = Path.home()
 
 SETTINGS = ROOT / "config" / "refresh.toml"
@@ -76,10 +82,38 @@ AGENT_TIMEOUT_S = 150 * 60
 PULSE_TIMEOUT_S = 45 * 60
 MAX_FIX_ROUNDS = 2
 
-# Shell access is limited to the project's own CLI; agents read files and the web with built-in tools.
-CLAUDE_ALLOWED = ["Bash(uv run mr:*)", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"]
-CLAUDE_DENIED = ["Read(./.env)", "Read(./.env.*)"]
-AGY_SETTINGS = {"permissions": {"allow": ["command(uv run mr)"]}}
+# Shell access is limited to read, check, render, and resolve commands; agents read files and web with built-in tools.
+_SAFE_MR_SUBCOMMANDS = (
+    "facts", "check", "render",
+    "pulse-facts", "pulse-check", "pulse-render",
+    "forecast-facts", "forecast-check",
+    "resolve",
+)
+_BLOCKED_MR_SUBCOMMANDS = (
+    "publish", "email", "auto-weekly", "fetch", "pulse-fetch",
+    "forecast-fetch", "forecast-issue", "forecast-score", "serve", "open",
+)
+CLAUDE_ALLOWED = [*(f"Bash(uv run mr {sub}:*)" for sub in _SAFE_MR_SUBCOMMANDS),
+                  "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"]
+CLAUDE_DENIED = [
+    "Read(./.env)", "Read(./.env.*)", "Read(.env)", "Read(.env.*)",
+    "Read(**/.env)", "Read(**/.env.*)", "Read(./.env (Copy).example)",
+    "Edit(./.env)", "Edit(./.env.*)", "Write(./.env)", "Write(./.env.*)",
+    *(f"Bash(uv run mr {sub}:*)" for sub in _BLOCKED_MR_SUBCOMMANDS),
+]
+AGY_SETTINGS = {
+    "permissions": {
+        "allow": [f"command(uv run mr {sub})" for sub in _SAFE_MR_SUBCOMMANDS],
+        "deny": [
+            "read_file(.env)",
+            "read_file(.env.*)",
+            "read_file(**/.env)",
+            "read_file(**/.env.*)",
+            "read_file(.env (Copy).example)",
+            *(f"command(uv run mr {sub})" for sub in _BLOCKED_MR_SUBCOMMANDS),
+        ],
+    }
+}
 
 
 # ---------------- status helpers ----------------
@@ -93,28 +127,52 @@ def job_dir(job_id: str) -> Path:
 
 def read_status(job_id: str) -> dict | None:
     try:
-        return json.loads((job_dir(job_id) / "status.json").read_text())
+        return json.loads((job_dir(job_id) / "status.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return None
 
 
 def write_status(job_id: str, **updates) -> dict:
-    st = read_status(job_id) or {}
-    st.update(updates, updated=now())
-    path = job_dir(job_id) / "status.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(st, indent=1))
-    tmp.replace(path)
-    return st
+    jdir = job_dir(job_id)
+    jdir.mkdir(parents=True, exist_ok=True)
+    lock_path = jdir / ".status.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            st = read_status(job_id) or {}
+            st.update(updates, updated=now())
+            path = jdir / "status.json"
+            with tempfile.NamedTemporaryFile("w", dir=jdir, prefix=".status-", suffix=".tmp",
+                                             encoding="utf-8", delete=False) as tmp:
+                tmp.write(json.dumps(st, indent=1))
+                tmp_path = Path(tmp.name)
+            tmp_path.replace(path)
+            return st
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
 
 def pid_alive(pid: int | None) -> bool:
-    if not pid:
+    if not pid or pid <= 0:
         return False
     try:
         os.kill(pid, 0)
+    except PermissionError:
+        pass
     except OSError:
         return False
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.exists():
+        try:
+            raw = stat_path.read_text(encoding="utf-8")
+            rparen = raw.rfind(")")
+            if rparen == -1 or raw[rparen + 2:].split()[0] == "Z":
+                return False
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+            if b"market_research.jobs" not in cmdline:
+                return False
+        except (OSError, IndexError):
+            return False
     return True
 
 
@@ -150,8 +208,8 @@ def target_asof() -> pd.Timestamp:
     return metrics.default_asof()
 
 
-def create_weekly_job(asof: pd.Timestamp | None = None, agent: str = "agy", confirm_rebuild: bool = False) -> dict:
-    """Create a queued weekly job directory + initial status.json without spawning a subprocess."""
+def _create_weekly_job_unlocked(asof: pd.Timestamp | None = None, agent: str = "agy",
+                               confirm_rebuild: bool = False) -> dict:
     if agent not in ("claude", "agy"):
         raise ValueError("agent must be 'claude' or 'agy'")
     if not ENABLED.get(agent, False):
@@ -169,49 +227,122 @@ def create_weekly_job(asof: pd.Timestamp | None = None, agent: str = "agy", conf
                         state="queued", phase="queued", created=now(), created_ts=time.time(), rebuild=rebuild)
 
 
+def create_weekly_job(asof: pd.Timestamp | None = None, agent: str = "agy", confirm_rebuild: bool = False) -> dict:
+    """Create a queued weekly job directory + initial status.json without spawning a subprocess."""
+    JOBS.mkdir(parents=True, exist_ok=True)
+    with open(JOBS / ".start.lock", "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            return _create_weekly_job_unlocked(asof=asof, agent=agent, confirm_rebuild=confirm_rebuild)
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
 def start(agent: str, asof: pd.Timestamp | None = None, kind: str = "weekly", confirm_rebuild: bool = False) -> dict:
     if agent not in ("claude", "agy"):
         raise ValueError("agent must be 'claude' or 'agy'")
     if kind not in ("weekly", "pulse"):
-        raise ValueError("kind must be 'weekly' or 'pulse'")
+        raise ValueError("kind must be 'claude' or 'agy'" if False else "kind must be 'weekly' or 'pulse'")
     if not ENABLED.get(agent, False):
         raise ValueError(f"the {agent} refresh is parked (enable it in config/refresh.toml)")
-    if is_busy():
-        raise RuntimeError("a refresh is already running")
-    if kind == "pulse":
-        from . import pulse
-        asof = asof or pulse.pulse_asof()
-        if why := pulse.unavailable(asof):
-            raise ValueError(f"no mid-week pulse for {asof:%a %Y-%m-%d}: {why}")
-        date = asof.strftime("%Y-%m-%d")
-        job_id = f"{datetime.now():%Y%m%d-%H%M%S}-{agent}-pulse-{date}"
-        job_dir(job_id).mkdir(parents=True)
-        write_status(job_id, id=job_id, agent=agent, kind="pulse", week=f"pulse {date}", date=date, asof=date,
-                     state="queued", phase="queued", created=now(), created_ts=time.time())
-    else:
-        job_id = create_weekly_job(asof=asof, agent=agent, confirm_rebuild=confirm_rebuild)["id"]
-    with open(job_dir(job_id) / "runner.log", "ab") as log:
-        proc = subprocess.Popen([sys.executable, "-m", "market_research.jobs", "run", job_id], cwd=ROOT,
-                                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=True)
-    return write_status(job_id, pid=proc.pid)
+    JOBS.mkdir(parents=True, exist_ok=True)
+    with open(JOBS / ".start.lock", "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            if is_busy():
+                raise RuntimeError("a refresh is already running")
+            if kind == "pulse":
+                from . import pulse
+                asof = asof or pulse.pulse_asof()
+                if why := pulse.unavailable(asof):
+                    raise ValueError(f"no mid-week pulse for {asof:%a %Y-%m-%d}: {why}")
+                date = asof.strftime("%Y-%m-%d")
+                job_id = f"{datetime.now():%Y%m%d-%H%M%S}-{agent}-pulse-{date}"
+                job_dir(job_id).mkdir(parents=True)
+                write_status(job_id, id=job_id, agent=agent, kind="pulse", week=f"pulse {date}", date=date, asof=date,
+                             state="queued", phase="queued", created=now(), created_ts=time.time())
+            else:
+                job_id = _create_weekly_job_unlocked(asof=asof, agent=agent, confirm_rebuild=confirm_rebuild)["id"]
+            with open(job_dir(job_id) / "runner.log", "ab") as log:
+                proc = subprocess.Popen([sys.executable, "-m", "market_research.jobs", "run", job_id], cwd=ROOT,
+                                        stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                        start_new_session=True)
+            threading.Thread(target=proc.wait, daemon=True).start()
+            return write_status(job_id, pid=proc.pid)
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
 
 # ---------------- lock: agents write only their own story files ----------------
+def _is_secret_env_name(name: str) -> bool:
+    return name == ".env" or (name.startswith(".env") and name != ".env.example")
+
+
+def _rel_to_guard_root(p: Path) -> Path:
+    if ROOT in p.parents:
+        return p.relative_to(ROOT)
+    if REPORTS in p.parents:
+        return Path("reports") / p.relative_to(REPORTS)
+    return Path(p.name)
+
+
 def guarded_files() -> set[Path]:
     files: set[Path] = set()
     for d in GUARDED_DIRS:
         base = ROOT / d
-        if base.exists():
-            files |= {p for p in base.rglob("*") if p.is_file() and "__pycache__" not in p.parts
-                      and not p.name.endswith(".pyc")}
-    files |= {ROOT / f for f in GUARDED_TOP if (ROOT / f).exists()}
+        if base.is_symlink():
+            files.add(base)
+            continue
+        if not base.exists():
+            continue
+        for cur_root, dirs, fnames in os.walk(base, followlinks=False):
+            cur = Path(cur_root)
+            kept_dirs = []
+            for sub in dirs:
+                if sub == "__pycache__":
+                    continue
+                sp = cur / sub
+                if sp.is_symlink():
+                    files.add(sp)
+                else:
+                    kept_dirs.append(sub)
+            dirs[:] = kept_dirs
+            for fn in fnames:
+                if fn.endswith(".pyc"):
+                    continue
+                fp = cur / fn
+                if not _is_secret_env_name(fn):
+                    files.add(fp)
+    for f in GUARDED_TOP:
+        tp = ROOT / f
+        if tp.exists() or tp.is_symlink():
+            files.add(tp)
+    if ROOT.exists():
+        for entry in ROOT.iterdir():
+            if entry.name in ROOT_SKIP_ENTRIES or _is_secret_env_name(entry.name):
+                continue
+            if entry.is_symlink() or entry.is_file():
+                files.add(entry)
     if REPORTS.exists():
+        week_guarded = (*STORY_FILES, "pulse.md", "snapshot.json", "weekly_closes.csv", "forecast_inputs.json")
+        pulse_guarded = ("pulse.md", "map.json", "snapshot.json")
         for w in REPORTS.iterdir():
-            if w.is_dir() and not w.name.startswith("."):
-                files |= {w / f for f in (*STORY_FILES, "pulse.md") if (w / f).exists()}
+            if w.is_symlink():
+                files.add(w)
+            elif w.is_dir() and not w.name.startswith("."):
+                for f in week_guarded:
+                    p = w / f
+                    if p.exists() or p.is_symlink():
+                        files.add(p)
                 if w.name == "pulse":
-                    files |= set(w.glob("*/pulse.md")) | set(w.glob("*/map.json"))
+                    for pdir in w.iterdir():
+                        if pdir.is_symlink():
+                            files.add(pdir)
+                        elif pdir.is_dir():
+                            for f in pulse_guarded:
+                                p = pdir / f
+                                if p.exists() or p.is_symlink():
+                                    files.add(p)
     return files
 
 
@@ -219,28 +350,76 @@ class Guard:
     """Snapshot of every project file an agent must not change, enforced after each agent call."""
 
     def __init__(self, job_id: str, allowed: set[Path]):
-        self.job_id, self.allowed = job_id, {p.resolve() for p in allowed}
-        self.snap = {p: p.read_bytes() for p in guarded_files() if p.resolve() not in self.allowed}
+        self.job_id = job_id
+        self.allowed = {p.resolve() for p in allowed}
+        self.allowed_abs = {Path(os.path.abspath(p)) for p in allowed}
+        self.snap: dict[Path, tuple[str, bytes | str, int]] = {}
+        for p in guarded_files():
+            if not p.is_symlink() and (p.resolve() in self.allowed or Path(os.path.abspath(p)) in self.allowed_abs):
+                continue
+            self.snap[p] = self._capture(p)
         self.reverted: list[str] = []
+
+    @staticmethod
+    def _capture(p: Path) -> tuple[str, bytes | str, int]:
+        st = os.lstat(p)
+        mode = stat.S_IMODE(st.st_mode)
+        if stat.S_ISLNK(st.st_mode):
+            return ("symlink", os.readlink(p), mode)
+        return ("file", p.read_bytes(), mode)
+
+    @staticmethod
+    def _archive_entry(dest: Path, cur: tuple[str, bytes | str, int] | None) -> None:
+        if cur is None:
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        kind, payload, _ = cur
+        if kind == "symlink":
+            dest.write_text(f"SYMLINK -> {payload}\n", encoding="utf-8")
+        else:
+            dest.write_bytes(payload)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _restore_entry(p: Path, entry: tuple[str, bytes | str, int]) -> None:
+        if p.is_symlink() or p.is_file():
+            p.unlink()
+        elif p.is_dir():
+            shutil.rmtree(p)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        kind, payload, mode = entry
+        if kind == "symlink":
+            os.symlink(str(payload), p)
+        else:
+            p.write_bytes(payload)  # type: ignore[arg-type]
+            os.chmod(p, mode)
 
     def enforce(self) -> list[str]:
         keep = job_dir(self.job_id) / "guard"
         changed = []
-        for p, data in self.snap.items():
-            cur = p.read_bytes() if p.exists() else None
-            if cur != data:
-                if cur is not None:
-                    (keep / p.relative_to(ROOT)).parent.mkdir(parents=True, exist_ok=True)
-                    (keep / p.relative_to(ROOT)).write_bytes(cur)
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(data)
-                changed.append(str(p.relative_to(ROOT)))
+        for p, saved in self.snap.items():
+            try:
+                cur = self._capture(p)
+            except FileNotFoundError:
+                cur = None
+            if cur != saved:
+                rel = _rel_to_guard_root(p)
+                self._archive_entry(keep / rel, cur)
+                self._restore_entry(p, saved)
+                changed.append(str(rel))
         for p in guarded_files() - set(self.snap):
-            if p.resolve() in self.allowed:
+            if not p.is_symlink() and (p.resolve() in self.allowed or Path(os.path.abspath(p)) in self.allowed_abs):
                 continue
-            (keep / p.relative_to(ROOT)).parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(p), keep / p.relative_to(ROOT))
-            changed.append(f"{p.relative_to(ROOT)} (new)")
+            rel = _rel_to_guard_root(p)
+            try:
+                cur = self._capture(p)
+            except FileNotFoundError:
+                continue
+            self._archive_entry(keep / rel, cur)
+            if p.is_symlink() or p.is_file():
+                p.unlink()
+            elif p.is_dir():
+                shutil.rmtree(p)
+            changed.append(f"{rel} (new)")
         if changed:
             self.reverted += changed
             _log(self.job_id, "LOCK: reverted changes outside the allowed files: " + ", ".join(changed))
@@ -277,6 +456,7 @@ def build_prompt(week: str, asof: str, prev_week: str, has_prev: bool) -> str:
 
 def agent_command(agent: str, prompt: str, account: str | None, model: str | None = None) -> tuple[list[str], dict]:
     env = dict(os.environ)
+    env["MR_AGENT_RUN"] = "1"
     if agent == "claude":
         cmd = ["claude", "-p", prompt, "--model", CLAUDE_MODEL, "--effort", CLAUDE_EFFORT,
                "--permission-mode", "acceptEdits", "--output-format", "stream-json", "--verbose",
@@ -305,125 +485,238 @@ def _is_result(line: str) -> bool:
     return compact.startswith('{"type":"result"') or compact.startswith('{"event":"result"')
 
 
+def _kill_pg(proc: subprocess.Popen, grace_s: float = 3.0) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def run_agent(job_id: str, agent: str, prompt: str, account: str | None, label: str,
               model: str | None = None, timeout_s: int = AGENT_TIMEOUT_S) -> tuple[bool, str]:
     """Run one agent invocation, streaming its output to agent.log. Returns (ok, reason)."""
     cmd, env = agent_command(agent, prompt, account, model) if model else agent_command(agent, prompt, account)
     log_path = job_dir(job_id) / "agent.log"
     _log(job_id, f"agent start: {agent} {account or ''} ({label})")
-    t0, tools, last_write, result_line = time.time(), 0, 0.0, ""
-    with open(log_path, "a") as log:
+    deadline = time.monotonic() + timeout_s
+    tools, last_write, result_line, timed_out = 0, 0.0, "", False
+    with open(log_path, "a", encoding="utf-8") as log:
         log.write(f"\n===== {now()} {agent} {account or ''} {label} =====\n")
-        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, text=True, start_new_session=True)
-        write_status(job_id, agent_pid=proc.pid)
-        try:
-            for line in proc.stdout:
-                log.write(line)
-                if _is_tool_event(agent, line):
-                    tools += 1
-                if _is_result(line):
-                    result_line = line
-                if time.time() - last_write > 10:
-                    log.flush()
-                    write_status(job_id, phase=f"{label} · {tools} tool calls", tool_calls=tools)
-                    last_write = time.time()
-                if time.time() - t0 > timeout_s:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    return False, f"timed out after {timeout_s // 60} min"
-            proc.wait()
-        finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGTERM)
+        with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, start_new_session=True) as proc:
+            write_status(job_id, agent_pid=proc.pid)
+            assert proc.stdout is not None
+            fd = proc.stdout.fileno()
+            os.set_blocking(fd, False)
+            buf = b""
+            sel = selectors.DefaultSelector()
+            sel.register(fd, selectors.EVENT_READ)
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        _kill_pg(proc)
+                        break
+                    events = sel.select(timeout=min(1.0, remaining))
+                    if not events:
+                        if time.monotonic() - last_write > 10:
+                            log.flush()
+                            write_status(job_id, phase=f"{label} · {tools} tool calls", tool_calls=tools)
+                            last_write = time.monotonic()
+                        if proc.poll() is not None:
+                            break
+                        continue
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        raw_line, buf = buf.split(b"\n", 1)
+                        line = raw_line.decode("utf-8", errors="replace") + "\n"
+                        log.write(line)
+                        if _is_tool_event(agent, line):
+                            tools += 1
+                        if _is_result(line):
+                            result_line = line
+                    if time.monotonic() - last_write > 10:
+                        log.flush()
+                        write_status(job_id, phase=f"{label} · {tools} tool calls", tool_calls=tools)
+                        last_write = time.monotonic()
+                if buf:
+                    tail = buf.decode("utf-8", errors="replace")
+                    log.write(tail)
+                    if _is_tool_event(agent, tail):
+                        tools += 1
+                    if _is_result(tail):
+                        result_line = tail
+                if not timed_out:
+                    rem = max(0.0, deadline - time.monotonic())
+                    try:
+                        proc.wait(timeout=rem)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        _kill_pg(proc)
+            finally:
+                sel.close()
+                if proc.poll() is None:
+                    _kill_pg(proc)
     write_status(job_id, tool_calls=tools)
+    if timed_out:
+        return False, f"timed out after {timeout_s // 60} min"
     if proc.returncode != 0:
         return False, f"exit code {proc.returncode}"
     try:
         res = json.loads(result_line) if result_line else {}
     except json.JSONDecodeError:
         res = {}
+    if not isinstance(res, dict):
+        res = {}
     if agent == "claude" and res.get("is_error"):
         return False, f"agent error: {str(res.get('result'))[:200]}"
-    if agent == "agy" and res.get("result", {}).get("status") not in (None, "SUCCESS"):
-        return False, f"agent status {res['result'].get('status')}"
+    if agent == "agy":
+        inner = res.get("result")
+        if res.get("is_error"):
+            return False, f"agent error: {str(inner)[:200]}"
+        if isinstance(inner, dict) and inner.get("status") not in (None, "SUCCESS"):
+            return False, f"agent status {inner.get('status')}"
     return True, "ok"
 
 
+def _restore_or_cleanup(target_dir: Path, backup_dir: Path, files: tuple[str, ...], archive_dir: Path,
+                        suffix: str = ".failed") -> list[str]:
+    restored = []
+    for f in files:
+        if (backup_dir / f).exists():
+            shutil.copy2(backup_dir / f, target_dir / f)
+            restored.append(f)
+        elif (target_dir / f).is_symlink():
+            (target_dir / f).unlink()
+        elif (target_dir / f).exists():
+            archive_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target_dir / f, archive_dir / f"{f}{suffix}")
+            (target_dir / f).unlink()
+    return restored
+
+
+def _check_error_lines(res: subprocess.CompletedProcess) -> list[str]:
+    errors = [ln for ln in res.stdout.splitlines() if ln.startswith("ERROR")]
+    if errors:
+        return errors
+    combined = (res.stdout + "\n" + res.stderr).strip()
+    return [combined[-1500:]] if combined else [f"check exited with code {res.returncode}"]
+
+
 def run(job_id: str) -> None:
-    st = write_status(job_id, state="running", phase="starting", started=now(), started_ts=time.time(), pid=os.getpid())
-    if st.get("kind") == "pulse":
-        return run_pulse(job_id, st)
-    agent, week, asof = st["agent"], st["week"], st["asof"]
-    wdir = REPORTS / week
-    prev_week = metrics.iso_week_label(pd.Timestamp(asof) - pd.Timedelta(days=7))
-    backup = job_dir(job_id) / "backup"
+    def _on_sigterm(signum, _frame):
+        raise JobFailed(f"terminated by signal {signum}")
+
+    prev_handler = signal.getsignal(signal.SIGTERM)
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _on_sigterm)
     try:
-        write_status(job_id, phase="fetching data")
-        _mr(job_id, "fetch", "--asof", asof)
-        backup.mkdir(exist_ok=True)
-        for f in STORY_FILES:
-            if (wdir / f).exists():
-                shutil.copy2(wdir / f, backup / f)
-        prompt = build_prompt(week, asof, prev_week, (REPORTS / prev_week / "narrative.md").exists())
-        guard = Guard(job_id, {wdir / f for f in (*STORY_FILES, ".agent_notes.md")})
+        st = write_status(job_id, state="running", phase="starting", started=now(), started_ts=time.time(), pid=os.getpid())
+        if st.get("kind") == "pulse":
+            return run_pulse(job_id, st)
+        agent, week, asof = st["agent"], st["week"], st["asof"]
+        wdir = REPORTS / week
+        prev_week = metrics.iso_week_label(pd.Timestamp(asof) - pd.Timedelta(days=7))
+        backup = job_dir(job_id) / "backup"
+        try:
+            write_status(job_id, phase="fetching data")
+            _mr(job_id, "fetch", "--asof", asof)
+            backup.mkdir(exist_ok=True)
+            for f in (*STORY_FILES, ".agent_notes.md"):
+                if (wdir / f).exists():
+                    shutil.copy2(wdir / f, backup / f)
+            prompt = build_prompt(week, asof, prev_week, (REPORTS / prev_week / "narrative.md").exists())
+            guard = Guard(job_id, {wdir / f for f in (*STORY_FILES, ".agent_notes.md")})
 
-        accounts = list(AGY_ACCOUNTS) if agent == "agy" else [None]
-        used, reason = None, ""
-        for acct in accounts:
-            write_status(job_id, account=acct, phase="researching & writing")
-            t0 = time.time()
-            ok, reason = run_agent(job_id, agent, prompt, acct, "researching & writing")
-            guard.enforce()
-            wrote = (wdir / "narrative.md").exists() and (wdir / "narrative.md").stat().st_mtime > t0
-            if ok and wrote:
-                used = acct
-                break
-            _log(job_id, f"agent attempt failed ({acct or agent}): {reason}; narrative written: {wrote}")
-        else:
-            raise JobFailed(f"agent did not produce the story ({reason})")
+            accounts = list(AGY_ACCOUNTS) if agent == "agy" else [None]
+            used, reason = None, ""
+            for acct in accounts:
+                write_status(job_id, account=acct, phase="researching & writing")
+                t0 = time.time()
+                try:
+                    ok, reason = run_agent(job_id, agent, prompt, acct, "researching & writing")
+                finally:
+                    guard.enforce()
+                wrote = (wdir / "narrative.md").exists() and (wdir / "narrative.md").stat().st_mtime > t0
+                if ok and wrote:
+                    used = acct
+                    break
+                _log(job_id, f"agent attempt failed ({acct or agent}): {reason}; narrative written: {wrote}")
+                _restore_or_cleanup(wdir, backup, (*STORY_FILES, ".agent_notes.md"),
+                                    job_dir(job_id), suffix=f".failed-{acct or agent}")
+            else:
+                raise JobFailed(f"agent did not produce the story ({reason})")
 
-        if EDITOR_PASS.get(agent):
-            write_status(job_id, phase="editor review")
-            edit = (EDITOR_PROMPT.read_text().replace("{WEEK}", week).replace("{ASOF}", asof))
-            ok, why = run_agent(job_id, agent, edit, used, "editor review",
-                                AGY_EDITOR_MODEL if agent == "agy" else None)
-            guard.enforce()
-            if not ok:
-                _log(job_id, f"editor pass failed ({why}); continuing with the draft")
+            if EDITOR_PASS.get(agent):
+                write_status(job_id, phase="editor review")
+                edit = (EDITOR_PROMPT.read_text().replace("{WEEK}", week).replace("{ASOF}", asof))
+                try:
+                    ok, why = run_agent(job_id, agent, edit, used, "editor review",
+                                        AGY_EDITOR_MODEL if agent == "agy" else None)
+                finally:
+                    guard.enforce()
+                if not ok:
+                    _log(job_id, f"editor pass failed ({why}); continuing with the draft")
 
-        for round_ in range(1, MAX_FIX_ROUNDS + 1):
-            write_status(job_id, phase="validating")
-            res = _mr(job_id, "check", "--asof", asof, check=False)
-            if res.returncode == 0:
-                break
-            errors = [ln for ln in res.stdout.splitlines() if ln.startswith("ERROR")]
-            fix = (f"The story files for {week} in reports/{week}/ fail validation. Fix every error below by editing "
-                   f"only narrative.md, watch.json, threads.json and map.json, following prompts/weekly_refresh.md. Then run "
-                   f"`uv run mr check --asof {asof}` until it reports 0 errors.\n\n" + "\n".join(errors))
-            run_agent(job_id, agent, fix, used, f"fixing validation errors (round {round_})")
-            guard.enforce()
-        else:
-            res = _mr(job_id, "check", "--asof", asof, check=False)
-            if res.returncode != 0:
-                raise JobFailed("story still fails validation after fixes:\n" + res.stdout[-1500:])
+            for round_ in range(1, MAX_FIX_ROUNDS + 1):
+                write_status(job_id, phase="validating")
+                res = _mr(job_id, "check", "--asof", asof, check=False)
+                if res.returncode == 0:
+                    break
+                errors = _check_error_lines(res)
+                fix = (f"The story files for {week} in reports/{week}/ fail validation. Fix every error below by editing "
+                       f"only narrative.md, watch.json, threads.json and map.json, following prompts/weekly_refresh.md. Then run "
+                       f"`uv run mr check --asof {asof}` until it reports 0 errors.\n\n" + "\n".join(errors))
+                try:
+                    ok, why = run_agent(job_id, agent, fix, used, f"fixing validation errors (round {round_})")
+                finally:
+                    guard.enforce()
+                if not ok:
+                    raise JobFailed(f"validation fix round {round_} failed ({why})")
+            else:
+                res = _mr(job_id, "check", "--asof", asof, check=False)
+                if res.returncode != 0:
+                    raise JobFailed("story still fails validation after fixes:\n" + (res.stdout + res.stderr)[-1500:])
 
-        write_status(job_id, phase="rendering")
-        _mr(job_id, "render", "--asof", asof)
-        if FORECAST_ENABLED:
-            run_forecast_stage(job_id, agent, used, week, asof)
-        write_status(job_id, state="done", phase="done", finished=now(), finished_ts=time.time(),
-                     url=f"/{week}/dashboard.html")
-    except Exception as exc:  # noqa: BLE001
-        _log(job_id, f"FAILED: {exc}")
-        restored = []
-        for f in STORY_FILES:
-            if (backup / f).exists():
-                shutil.copy2(backup / f, wdir / f)
-                restored.append(f)
-        if restored:
-            _mr(job_id, "render", "--asof", asof, check=False)
-        write_status(job_id, state="failed", phase="failed", error=str(exc)[:2000], finished=now(),
-                     finished_ts=time.time(), restored=restored)
+            write_status(job_id, phase="rendering")
+            _mr(job_id, "render", "--asof", asof)
+            if FORECAST_ENABLED:
+                run_forecast_stage(job_id, agent, used, week, asof)
+            write_status(job_id, state="done", phase="done", finished=now(), finished_ts=time.time(),
+                         url=f"/{week}/dashboard.html")
+        except Exception as exc:  # noqa: BLE001
+            _log(job_id, f"FAILED: {exc}")
+            restored = _restore_or_cleanup(wdir, backup, (*STORY_FILES, ".agent_notes.md"), job_dir(job_id))
+            if restored:
+                try:
+                    _mr(job_id, "render", "--asof", asof, check=False)
+                except Exception as render_exc:  # noqa: BLE001
+                    _log(job_id, f"restore render error: {render_exc}")
+            write_status(job_id, state="failed", phase="failed", error=str(exc)[:2000], finished=now(),
+                         finished_ts=time.time(), restored=restored)
+    finally:
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, prev_handler)
 
 
 def run_forecast_stage(job_id: str, agent: str, account: str | None, week: str, asof: str) -> None:
@@ -436,18 +729,24 @@ def run_forecast_stage(job_id: str, agent: str, account: str | None, week: str, 
         prompt = FORECAST_PROMPT.read_text().replace("{WEEK}", week).replace("{ASOF}", asof)
         guard = Guard(job_id, {draft})
         t0 = time.time()
-        ok, why = run_agent(job_id, agent, prompt, account, "forecasting", timeout_s=PULSE_TIMEOUT_S)
-        guard.enforce()
-        if not (draft.exists() and draft.stat().st_mtime > t0):
+        try:
+            ok, why = run_agent(job_id, agent, prompt, account, "forecasting", timeout_s=PULSE_TIMEOUT_S)
+        finally:
+            guard.enforce()
+        if not ok or not (draft.exists() and draft.stat().st_mtime > t0):
             raise JobFailed(f"no forecast.json written ({why})")
         res = _mr(job_id, "forecast-check", "--asof", asof, check=False)
         if res.returncode != 0:
-            errors = [ln for ln in res.stdout.splitlines() if ln.startswith("ERROR")]
+            errors = _check_error_lines(res)
             fix = (f"reports/{week}/forecast.json fails validation. Fix every error below, editing only that file and "
                    f"following prompts/forecast.md. Then run `uv run mr forecast-check --asof {asof}` until it reports "
                    "0 errors.\n\n" + "\n".join(errors))
-            run_agent(job_id, agent, fix, account, "fixing forecasts", timeout_s=PULSE_TIMEOUT_S)
-            guard.enforce()
+            try:
+                ok, why = run_agent(job_id, agent, fix, account, "fixing forecasts", timeout_s=PULSE_TIMEOUT_S)
+            finally:
+                guard.enforce()
+            if not ok:
+                raise JobFailed(f"forecast fix failed ({why})")
             _mr(job_id, "forecast-check", "--asof", asof)
         _mr(job_id, "forecast-issue", "--asof", asof)
         write_status(job_id, forecast="issued")
@@ -455,8 +754,11 @@ def run_forecast_stage(job_id: str, agent: str, account: str | None, week: str, 
         _log(job_id, f"forecast stage skipped: {exc}")
         write_status(job_id, forecast=f"skipped: {str(exc)[:300]}")
     finally:
-        _mr(job_id, "forecast-score", "--asof", asof, check=False)
-        _mr(job_id, "render", "--asof", asof, check=False)
+        for cmd in (("forecast-score", "--asof", asof), ("render", "--asof", asof)):
+            try:
+                _mr(job_id, *cmd, check=False)
+            except Exception as exc:  # noqa: BLE001
+                _log(job_id, f"forecast cleanup error ({cmd[0]}): {exc}")
 
 
 def build_pulse_prompt(snap: dict) -> str:
@@ -485,12 +787,16 @@ def run_pulse(job_id: str, st: dict) -> None:
         for acct in accounts:
             write_status(job_id, account=acct, phase="researching & writing")
             t0 = time.time()
-            ok, reason = run_agent(job_id, agent, prompt, acct, "researching & writing", timeout_s=PULSE_TIMEOUT_S)
-            guard.enforce()
+            try:
+                ok, reason = run_agent(job_id, agent, prompt, acct, "researching & writing", timeout_s=PULSE_TIMEOUT_S)
+            finally:
+                guard.enforce()
             if ok and story.exists() and story.stat().st_mtime > t0:
                 used = acct
                 break
             _log(job_id, f"agent attempt failed ({acct or agent}): {reason}")
+            _restore_or_cleanup(pdir, backup, ("pulse.md", "map.json"),
+                                job_dir(job_id), suffix=f".failed-{acct or agent}")
         else:
             raise JobFailed(f"agent did not produce the pulse ({reason})")
         for round_ in range(1, MAX_FIX_ROUNDS + 1):
@@ -498,33 +804,34 @@ def run_pulse(job_id: str, st: dict) -> None:
             res = _mr(job_id, "pulse-check", "--asof", date, check=False)
             if res.returncode == 0:
                 break
-            errors = [ln for ln in res.stdout.splitlines() if ln.startswith("ERROR")]
+            errors = _check_error_lines(res)
             fix = (f"The mid-week pulse in reports/pulse/{date}/pulse.md fails validation. Fix every error below by "
                    f"editing only pulse.md and map.json in that folder, following prompts/pulse.md and the numbers in `uv run mr pulse-facts "
                    f"--asof {date}`. Then run `uv run mr pulse-check --asof {date}` until it reports 0 errors.\n\n"
                    + "\n".join(errors))
-            run_agent(job_id, agent, fix, used, f"fixing validation errors (round {round_})", timeout_s=PULSE_TIMEOUT_S)
-            guard.enforce()
+            try:
+                ok, why = run_agent(job_id, agent, fix, used, f"fixing validation errors (round {round_})",
+                                    timeout_s=PULSE_TIMEOUT_S)
+            finally:
+                guard.enforce()
+            if not ok:
+                raise JobFailed(f"pulse fix round {round_} failed ({why})")
         else:
             res = _mr(job_id, "pulse-check", "--asof", date, check=False)
             if res.returncode != 0:
-                raise JobFailed("pulse still fails validation after fixes:\n" + res.stdout[-1500:])
+                raise JobFailed("pulse still fails validation after fixes:\n" + (res.stdout + res.stderr)[-1500:])
         write_status(job_id, phase="rendering")
         _mr(job_id, "pulse-render", "--asof", date)
         write_status(job_id, state="done", phase="done", finished=now(), finished_ts=time.time(),
                      url=f"/pulse/{date}/pulse.html")
     except Exception as exc:  # noqa: BLE001
         _log(job_id, f"FAILED: {exc}")
-        restored = []
-        for f in ("pulse.md", "map.json"):
-            if (backup / f).exists():
-                shutil.copy2(backup / f, pdir / f)
-                restored.append(f)
-            elif (pdir / f).exists():
-                shutil.copy2(pdir / f, job_dir(job_id) / f"{f}.failed")
-                (pdir / f).unlink()  # never leave a half-written pulse behind; the draft is kept in the job folder
+        restored = _restore_or_cleanup(pdir, backup, ("pulse.md", "map.json"), job_dir(job_id))
         if restored:
-            _mr(job_id, "pulse-render", "--asof", date, check=False)
+            try:
+                _mr(job_id, "pulse-render", "--asof", date, check=False)
+            except Exception as render_exc:  # noqa: BLE001
+                _log(job_id, f"restore render error: {render_exc}")
         write_status(job_id, state="failed", phase="failed", error=str(exc)[:2000], finished=now(),
                      finished_ts=time.time(), restored=restored)
 

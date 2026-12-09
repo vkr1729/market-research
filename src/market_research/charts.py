@@ -6,9 +6,10 @@ from __future__ import annotations
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.io as pio
-from plotly.offline import get_plotlyjs_version
 
-PLOTLYJS_URL = f"https://cdn.jsdelivr.net/npm/plotly.js-dist-min@{get_plotlyjs_version()}/plotly.min.js"
+PLOTLYJS_VERSION = "4.1.1"
+PLOTLYJS_URL = f"https://cdn.jsdelivr.net/npm/plotly.js-dist-min@{PLOTLYJS_VERSION}/plotly.min.js"
+PLOTLYJS_SRI = "sha384-AFNp2MtSm5/oZbEs/J19F/Ah57MEiVsoed8nE3fq2Wnccdl1u/EkyJ9XKKU8rt7+"
 
 BLUE, ORANGE, GREEN, RED, PURPLE, TEAL = "#3b82f6", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#14b8a6"
 PALETTE = [BLUE, ORANGE, GREEN, PURPLE, RED, TEAL]
@@ -268,5 +269,10 @@ def dynamic(spec: str, snapshot: dict, weekly: pd.DataFrame) -> go.Figure | None
 
 
 def to_json(fig: go.Figure) -> str:
-    # Escape "</" so a label can never close the surrounding <script> tag.
-    return pio.to_json(fig, validate=False).replace("</", "<\\/")
+    # Escape HTML-significant characters so labels can never break out of <script type="application/json">.
+    return (
+        pio.to_json(fig, validate=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )

@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import json
+import os
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
+import requests
 
 from market_research import forecast, jobs, publish, render
 
@@ -70,7 +72,9 @@ class _FakeResp:
 
     def raise_for_status(self):
         if not self.ok:
-            raise RuntimeError(f"HTTP {self.status_code}")
+            resp = requests.Response()
+            resp.status_code = self.status_code
+            raise requests.HTTPError(f"HTTP {self.status_code}", response=resp)
 
     def json(self):
         return self._payload
@@ -92,6 +96,12 @@ def test_deploy_vercel_uploads_clears_sso_and_writes_state(tmp_path, monkeypatch
     class _FakeSession:
         def __init__(self):
             self.headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
 
         def post(self, url, params=None, headers=None, data=None, json=None, timeout=None):
             calls.append(("POST", url, headers, data, json))
@@ -151,6 +161,58 @@ def test_deploy_vercel_missing_token_raises(tmp_path, monkeypatch):
     monkeypatch.delenv("VERCEL_TOKEN", raising=False)
     with pytest.raises(RuntimeError, match="VERCEL_TOKEN"):
         publish.deploy_vercel(site, env_file=None)
+
+
+def test_deploy_vercel_blocks_symlinks_quotes_project_and_gates_sso(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    site.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("leak")
+    os.symlink(secret, site / "index.html")
+    monkeypatch.setenv("VERCEL_TOKEN", "tok")
+    with pytest.raises(ValueError, match="symlink"):
+        publish.deploy_vercel(site, env_file=None)
+
+    (site / "index.html").unlink()
+    (site / "index.html").write_text("<html>ok</html>")
+    calls = []
+
+    class _Sess:
+        def __init__(self):
+            self.headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, **kw):
+            calls.append(("POST", url))
+            if url.endswith("/v2/files"):
+                return _FakeResp(200, {"uploaded": True})
+            return _FakeResp(200, {"id": "dpl/1", "projectId": "prj/custom", "url": "x.vercel.app", "readyState": "READY"})
+
+        def get(self, url, **kw):
+            calls.append(("GET", url))
+            return _FakeResp(200, {"ssoProtection": {"deploymentType": "all"}})
+
+        def patch(self, url, **kw):
+            calls.append(("PATCH", url))
+            return _FakeResp(200, {})
+
+    monkeypatch.setattr(publish.requests, "Session", _Sess)
+    st = publish.deploy_vercel(site, project="custom-proj", state_path=tmp_path / "st.json", env_file=None)
+    assert st["sso_protection_cleared"] is False
+    assert not any(c[0] == "PATCH" for c in calls)
+
+
+def test_build_email_bodies_rejects_unsafe_live_url_and_sanitizes_html():
+    snap = {"asof": "2026-11-27", "regime": {"label": "Mixed", "score": 0}, "instruments": []}
+    nar = "## Thesis\nHello <script>alert(1)</script> [click](javascript:alert(2))\n"
+    plain, html_body = publish._build_email_bodies("2026-W48", snap, nar, None, None, "javascript:alert(3)")
+    assert "javascript:" not in html_body and "<script>" not in html_body
+    assert "javascript:alert(3)" not in plain
 
 
 def test_send_email_formats_summary_and_sends_smtp(tmp_path, monkeypatch, sample_w48):

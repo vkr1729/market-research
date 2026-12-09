@@ -148,7 +148,7 @@ sup.pre { color: var(--muted); font-size: 0.65em; margin-left: 3px; cursor: help
 .day .mv span:nth-child(odd) { color: var(--muted); }
 .day .ev { border-top: 1px dashed var(--border); padding-top: 6px; margin-top: 6px; }
 .day.closed { opacity: 0.6; }
-.mm-card pre.mermaid { margin: 0; background: transparent; font: inherit; text-align: center; white-space: pre; }
+.mm-card pre.mermaid { margin: 0; background: transparent; font: inherit; text-align: center; white-space: pre; overflow-x: auto; max-width: 100%; }
 pre.mermaid g.section-root circle { fill: #1e3a8a !important; stroke: #1e3a8a !important; }
 pre.mermaid g.section-root, pre.mermaid g.section-root * { color: #ffffff !important; fill: #ffffff; }
 pre.mermaid g.section-root circle { fill: #1e3a8a !important; }
@@ -184,10 +184,12 @@ pre.mermaid g.section-root circle { fill: #1e3a8a !important; }
 .setup-coiled-near-highs, .setup-basing-rs-turning-up { color: var(--accent); }
 .setup-coiled-near-lows { color: var(--warn-fg); }
 .setup-breaking-down { color: var(--dn); }
-.setup-no-setup { color: var(--muted); font-weight: 400; }
+.setup-no-setup, .setup-na { color: var(--muted); font-weight: 400; }
 .disclaimer { border-left: 3px solid var(--border); padding: 6px 12px; color: var(--muted); font-size: 0.86rem; margin-top: 14px; }
 details.appx { border-top: 1px solid var(--border); padding: 10px 0; }
 details.appx > summary { cursor: pointer; font-weight: 650; }
+details.data { margin-top: 10px; }
+details.data > summary { cursor: pointer; color: var(--muted); font-size: 0.88rem; }
 details.playbook > summary { cursor: pointer; font-weight: 650; color: var(--accent); margin-top: 12px; }
 .methods { color: var(--muted); font-size: 0.88rem; }
 .methods li { margin-bottom: 4px; }
@@ -393,7 +395,7 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
     <thead><tr><th class="name">Indicator</th><th>Latest</th><th>Period</th><th>Prior</th><th>Change</th><th>12-print avg</th><th>Last 3 years</th></tr></thead>
     <tbody>{% for m in macro %}
       <tr><td class="name">{{ m.label }}</td><td class="strong">{{ m.last|num(m.digits) }}</td><td class="muted">{{ m.period }}</td>
-        <td>{{ m.prev|num(m.digits) }}</td><td>{{ ('%+.' ~ m.digits ~ 'f')|format(m.chg) }}</td><td class="muted">{{ m.avg_12|num(m.digits) }}</td>
+        <td>{{ m.prev|num(m.digits) }}</td><td>{{ ('%+.' ~ m.digits ~ 'f')|format(m.chg) if m.chg is not none else '–' }}</td><td class="muted">{{ m.avg_12|num(m.digits) }}</td>
         <td>{{ spark_svg(m.series['values'], 120, 26)|safe }}</td></tr>
     {% endfor %}</tbody></table></div>
   {% endif %}
@@ -462,7 +464,7 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
     <tbody>
     {%- for r in screen %}
       <tr><td class="name">{{ r.label }}</td>
-        <td class="l"><span class="setup setup-{{ r.setup|lower|replace(' ', '-')|replace(',', '') }}">{{ r.setup }}</span></td>
+        <td class="l"><span class="setup setup-{{ r.setup|lower|replace(' ', '-')|replace(',', '')|replace('/', '') }}">{{ r.setup }}</span></td>
         <td class="{{ r.chg_1w|cls('price') }}">{{ r.chg_1w|chg('price') }}</td><td class="{{ r.chg_1m|cls('price') }}">{{ r.chg_1m|chg('price') }}</td>
         <td>{{ r.range_pct|num(1) }}%</td><td>{{ r.range_pctile|num }}</td>
         <td>{% if r.range_pos is not none %}{{ (r.range_pos * 100)|round|int }}%{% else %}–{% endif %}</td>
@@ -593,7 +595,7 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
 
 {% for id, f in figs.items() %}<script type="application/json" id="fig-{{ id }}">{{ f|safe }}</script>
 {% endfor %}
-<script src="{{ plotly_url }}"></script>
+<script src="{{ plotly_url }}" integrity="{{ plotly_sri }}" crossorigin="anonymous"></script>
 <script>
 (function () {
   var nodes = document.querySelectorAll("[data-fig]");
@@ -627,7 +629,9 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   var drawn = [];
   function draw(el) {
     if (el.dataset.drawn) return;
-    var fig = JSON.parse(document.getElementById("fig-" + el.dataset.fig).textContent);
+    var scriptEl = document.getElementById("fig-" + el.dataset.fig);
+    if (!scriptEl) return;
+    var fig = JSON.parse(scriptEl.textContent);
     var width = el.clientWidth;
     if (!width) return;  // inside a closed <details>; drawn when opened
     el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
@@ -649,7 +653,7 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
 })();
 </script>
 {% if (mind_src or causal_src) and mode != 'artifact' %}
-<script src="{{ mermaid_url }}"></script>
+<script src="{{ mermaid_url }}" integrity="{{ mermaid_sri }}" crossorigin="anonymous"></script>
 <script>
 /* Story maps. The published page renders pre.mermaid blocks natively; local and archive pages use mermaid.js. */
 (function () {
@@ -668,7 +672,17 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
       fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", themeVariables: { fontSize: "14px" },
       flowchart: { curve: "basis", useMaxWidth: true, nodeSpacing: 28, rankSpacing: 42 },
       mindmap: { useMaxWidth: true, padding: 10 } });
-    mermaid.run({ nodes: els }).catch(function (e) { console.warn("mermaid", e); });
+    mermaid.run({ nodes: els }).catch(function (e) {
+      console.warn("mermaid", e);
+      els.forEach(function (el) {
+        if (!el.getAttribute("data-processed")) {
+          el.setAttribute("data-processed", "true");
+          el.classList.add("placeholder");
+          el.style.whiteSpace = "normal";
+          el.textContent = "Diagram unavailable (Mermaid render error).";
+        }
+      });
+    });
   }
   draw();
   if (window.matchMedia) { var mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", draw); }
@@ -682,20 +696,39 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
 (function () {
   var cfg = window.MR_LOCAL, box = document.getElementById("refresh");
   if (!cfg || !box) return;
+  function safeHref(u) { return typeof u === "string" && u.startsWith("/") && !u.startsWith("//") ? u : "#"; }
+  function mkEl(tag, text, attrs) {
+    var node = document.createElement(tag);
+    if (text != null) node.textContent = String(text);
+    if (attrs) Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+    return node;
+  }
   var pl = cfg.pulse || {}, banner = document.getElementById("pulse-banner");
   if (banner && pl.latest && pl.latest.date > banner.dataset.asof) {
     banner.hidden = false;
-    banner.innerHTML = "<b>Mid-week pulse</b><span>through " + pl.latest.dow + " " + pl.latest.date +
-      (pl.latest.verdict ? " · thesis " + pl.latest.verdict : "") + "</span><a href=\"" + pl.latest.url + "\">Open the pulse →</a>";
+    var spanTxt = "through " + (pl.latest.dow || "") + " " + (pl.latest.date || "") +
+      (pl.latest.verdict ? " · thesis " + pl.latest.verdict : "");
+    banner.replaceChildren(
+      mkEl("b", "Mid-week pulse"),
+      mkEl("span", spanTxt),
+      mkEl("a", "Open the pulse →", { href: safeHref(pl.latest.url) })
+    );
   }
   box.hidden = false;
-  box.innerHTML = '<button data-agent="claude" data-kind="weekly">Refresh with Claude</button>' +
-    '<button data-agent="agy" data-kind="weekly">Refresh with Agy</button>' +
-    '<div class="sep">Mid-week (separate from the weekly story)</div>' +
-    '<button data-agent="agy" data-kind="pulse">Mid-week pulse (Agy)</button>' +
-    (pl.latest ? '<a href="' + pl.latest.url + '" style="font-size:0.86rem;align-self:center">Latest pulse (' + pl.latest.date + ')</a>' : '') +
-    '<div class="status"></div>';
-  var status = box.querySelector(".status");
+  var boxNodes = [
+    mkEl("button", "Refresh with Claude", { "data-agent": "claude", "data-kind": "weekly" }),
+    mkEl("button", "Refresh with Agy", { "data-agent": "agy", "data-kind": "weekly" }),
+    mkEl("div", "Mid-week (separate from the weekly story)", { class: "sep" }),
+    mkEl("button", "Mid-week pulse (Agy)", { "data-agent": "agy", "data-kind": "pulse" })
+  ];
+  if (pl.latest) {
+    boxNodes.push(mkEl("a", "Latest pulse (" + (pl.latest.date || "") + ")", {
+      href: safeHref(pl.latest.url), style: "font-size:0.86rem;align-self:center"
+    }));
+  }
+  var status = mkEl("div", "", { class: "status" });
+  boxNodes.push(status);
+  box.replaceChildren.apply(box, boxNodes);
   function api(path, opts) {
     opts = opts || {};
     opts.headers = Object.assign({ "X-MR-Token": cfg.token, "Content-Type": "application/json" }, opts.headers || {});
@@ -728,7 +761,10 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
         setBusy(false);
         if (job.state === "done" && job.url && !sessionStorage.getItem("mr-seen-" + job.id)) {
           try { sessionStorage.setItem("mr-seen-" + job.id, "1"); } catch (e) {}
-          status.innerHTML = 'Finished ' + job.week + ' — <a href="' + job.url + '">open it</a>';
+          status.replaceChildren(
+            document.createTextNode("Finished " + (job.week || "") + " — "),
+            mkEl("a", "open it", { href: safeHref(job.url) })
+          );
         } else if (job.state !== "done") { status.textContent += " · " + idle(); }
       }
     }).catch(function (e) { status.textContent = "Refresh server: " + e.message; });

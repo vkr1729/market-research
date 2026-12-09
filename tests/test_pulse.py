@@ -281,7 +281,6 @@ def test_page_gets_pulse_state(monkeypatch, tmp_path, sample_w48):
     monkeypatch.setattr(jobs, "REPORTS", rep)
     monkeypatch.setattr(jobs, "target_asof", lambda: pd.Timestamp("2026-11-27"))
     s = server.DashboardServer(0)
-    s.allowed_hosts = {f"127.0.0.1:{s.server_address[1]}"}
     threading.Thread(target=s.serve_forever, daemon=True).start()
     try:
         c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=10)
@@ -292,3 +291,18 @@ def test_page_gets_pulse_state(monkeypatch, tmp_path, sample_w48):
     finally:
         s.shutdown()
         s.server_close()
+
+
+def test_pulse_render_sri_theme_observer_and_null_guards(tmp_path):
+    snap = dict(SNAP) | {
+        "week_days": [{"date": "2026-11-23", "dow": "Mon", "open": True, "spx": None, "gold": 0.5, "ust10": None, "vix": None}],
+        "watch": [{"label": "10y level", "result": "hit", "close": 4.25, "distance": None, "unit": "yield", "why": "rate"}],
+    }
+    pdir = _pdir(tmp_path, GOOD)
+    (pdir / "snapshot.json").write_text(json.dumps(snap))
+    out = pulse.render(pdir, ROOT / "src" / "market_research" / "templates")
+    html = out.read_text()
+    assert 'integrity="sha384-' in html and 'crossorigin="anonymous"' in html
+    assert "MutationObserver(retheme)" in html
+    assert ".hit { color: var(--up);" in html
+    assert "4.25%" in html and "+0 bp" not in html and "+0.00%" not in html

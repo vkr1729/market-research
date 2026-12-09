@@ -4,20 +4,25 @@ version = "0.1.0"
 description = "Weekly cross-asset market dashboard: equities, gold, metals and rates"
 requires-python = ">=3.11"
 dependencies = [
-    "pandas>=2.2",
-    "yfinance>=0.2.54",
-    "requests>=2.32",
-    "python-dotenv>=1.0",
-    "jinja2>=3.1",
-    "plotly>=5.24",
-    "markdown>=3.7",
+    "pandas>=2.2,<4",
+    "yfinance>=0.2.54,<2",
+    "requests>=2.32,<3",
+    "python-dotenv>=1.0,<2",
+    "jinja2>=3.1,<4",
+    "plotly>=5.24,<8",
+    "markdown>=3.7,<4",
+    "nh3>=0.2,<1",
 ]
 
 [project.scripts]
 mr = "market_research.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8,<10",
+    "ruff>=0.15,<1",
+    "pytest-cov>=6,<8",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -29,3 +34,17 @@ packages = ["src/market_research"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 140
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "BLE"]
+ignore = ["E501", "E731", "B905"]  # E731/B905/long lines deferred to Phase 3 (L-12/M-28)
+
+[tool.coverage.run]
+source = ["market_research"]
+
+[tool.coverage.report]
+show_missing = true

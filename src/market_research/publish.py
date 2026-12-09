@@ -12,9 +12,10 @@ import socket
 import ssl
 import time
 from contextlib import contextmanager
-from datetime import datetime, time as dt_time, timedelta, timezone
+from datetime import datetime, time as dt_time, timezone
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -73,14 +74,15 @@ def build_site(
 
 def _clear_sso_protection(session: requests.Session, project_ref: str, params: dict[str, str]) -> bool:
     """Disable Vercel deployment/SSO protection on the read-only public project if enabled."""
-    resp = session.get(f"{VERCEL_API}/v9/projects/{project_ref}", params=params, timeout=30)
+    qref = quote(project_ref, safe="")
+    resp = session.get(f"{VERCEL_API}/v9/projects/{qref}", params=params, timeout=30)
     if not resp.ok:
         return False
     proj = resp.json()
     if proj.get("ssoProtection") is None:
         return False
     patch = session.patch(
-        f"{VERCEL_API}/v9/projects/{project_ref}",
+        f"{VERCEL_API}/v9/projects/{qref}",
         params=params,
         json={"ssoProtection": None},
         timeout=30,
@@ -96,6 +98,7 @@ def deploy_vercel(
     state_path: Path = STATE_FILE,
     latest_week: str | None = None,
     env_file: Path | None = ENV_FILE,
+    clear_sso: bool | None = None,
 ) -> dict:
     """Upload static files from `site_dir` to Vercel production and disable SSO protection."""
     if env_file is not None:
@@ -104,58 +107,69 @@ def deploy_vercel(
     project_name = (project or os.environ.get("VERCEL_PROJECT") or DEFAULT_VERCEL_PROJECT).strip()
     params = _api_params()
 
-    files = sorted(p for p in site_dir.rglob("*") if p.is_file())
+    site_root = site_dir.resolve()
+    files: list[Path] = []
+    for p in sorted(site_dir.rglob("*")):
+        if p.is_symlink():
+            raise ValueError(f"Refusing to upload symlink in site_dir: {p}")
+        if p.is_file():
+            resolved = p.resolve()
+            if site_root not in resolved.parents:
+                raise ValueError(f"Refusing to upload path outside site_dir: {p}")
+            files.append(p)
     if not files:
         raise FileNotFoundError(f"No built site files found in {site_dir}")
 
-    session = requests.Session()
-    session.headers["Authorization"] = f"Bearer {token}"
+    should_clear_sso = (project_name == DEFAULT_VERCEL_PROJECT) if clear_sso is None else clear_sso
 
-    manifest: list[dict] = []
-    for path in files:
-        data = path.read_bytes()
-        sha1 = hashlib.sha1(data).hexdigest()
-        rel = path.relative_to(site_dir).as_posix()
-        up = session.post(
-            f"{VERCEL_API}/v2/files",
+    with requests.Session() as session:
+        session.headers["Authorization"] = f"Bearer {token}"
+
+        manifest: list[dict] = []
+        for path in files:
+            data = path.read_bytes()
+            sha1 = hashlib.sha1(data).hexdigest()
+            rel = path.relative_to(site_dir).as_posix()
+            up = session.post(
+                f"{VERCEL_API}/v2/files",
+                params=params,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "x-vercel-digest": sha1,
+                    "Content-Length": str(len(data)),
+                },
+                data=data,
+                timeout=60,
+            )
+            up.raise_for_status()
+            manifest.append({"file": rel, "sha": sha1, "size": len(data)})
+
+        dep_resp = session.post(
+            f"{VERCEL_API}/v13/deployments",
             params=params,
-            headers={
-                "Content-Type": "application/octet-stream",
-                "x-vercel-digest": sha1,
-                "Content-Length": str(len(data)),
+            json={
+                "name": project_name,
+                "target": "production",
+                "files": manifest,
+                "projectSettings": {"framework": None},
             },
-            data=data,
             timeout=60,
         )
-        up.raise_for_status()
-        manifest.append({"file": rel, "sha": sha1, "size": len(data)})
+        dep_resp.raise_for_status()
+        deploy = dep_resp.json()
+        deploy_id = deploy["id"]
+        project_ref = deploy.get("projectId") or project_name
 
-    dep_resp = session.post(
-        f"{VERCEL_API}/v13/deployments",
-        params=params,
-        json={
-            "name": project_name,
-            "target": "production",
-            "files": manifest,
-            "projectSettings": {"framework": None},
-        },
-        timeout=60,
-    )
-    dep_resp.raise_for_status()
-    deploy = dep_resp.json()
-    deploy_id = deploy["id"]
-    project_ref = deploy.get("projectId") or project_name
+        sso_cleared = _clear_sso_protection(session, project_ref, params) if should_clear_sso else False
 
-    sso_cleared = _clear_sso_protection(session, project_ref, params)
-
-    deadline = time.monotonic() + timeout_s
-    while deploy.get("readyState") not in ("READY", "ERROR", "CANCELED"):
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"Timed out waiting for Vercel deployment {deploy_id} to become READY")
-        time.sleep(2)
-        poll = session.get(f"{VERCEL_API}/v13/deployments/{deploy_id}", params=params, timeout=30)
-        poll.raise_for_status()
-        deploy = poll.json()
+        deadline = time.monotonic() + timeout_s
+        while deploy.get("readyState") not in ("READY", "ERROR", "CANCELED"):
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Timed out waiting for Vercel deployment {deploy_id} to become READY")
+            time.sleep(2)
+            poll = session.get(f"{VERCEL_API}/v13/deployments/{quote(deploy_id, safe='')}", params=params, timeout=30)
+            poll.raise_for_status()
+            deploy = poll.json()
 
     if deploy.get("readyState") != "READY":
         raise RuntimeError(f"Vercel deployment {deploy_id} failed with state {deploy.get('readyState')}")
@@ -215,9 +229,10 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
     regime_str = f"{regime.get('label', '–')} ({regime['score']:+d})" if regime.get("score") is not None else regime.get("label", "–")
     rows = _format_scorecard_rows(snapshot)
 
-    week_url = f"{live_url.rstrip('/')}/{week}/dashboard.html" if live_url else None
-    archive_url = f"{live_url.rstrip('/')}/index.html" if live_url else None
-    forecasts_url = f"{live_url.rstrip('/')}/forecasts.html" if live_url else None
+    safe_live_url = render.safe_http_url(live_url) if live_url else None
+    week_url = f"{safe_live_url.rstrip('/')}/{week}/dashboard.html" if safe_live_url else None
+    archive_url = f"{safe_live_url.rstrip('/')}/index.html" if safe_live_url else None
+    forecasts_url = f"{safe_live_url.rstrip('/')}/forecasts.html" if safe_live_url else None
 
     fc_calls_n = len((fc_week or {}).get("calls", []))
     sm = (fc_scores or {}).get("summary") or {}

@@ -53,9 +53,9 @@ footer { color: var(--muted); font-size: 0.82rem; margin-top: 18px; }
 <div class="tiles">
   <div class="tile"><div class="n">Resolved calls</div><div class="v">{{ sm.n or 0 }}</div><div class="muted">{{ sc.pending or 0 }} pending · {{ (sc.issued_weeks or [])|length }} weeks issued</div></div>
   {% if sm.n %}
-  <div class="tile"><div class="n">Direction hit rate</div><div class="v">{{ (sm.hit * 100)|round|int }}%</div></div>
-  <div class="tile"><div class="n">Skill vs base rate</div><div class="v {{ 'pos' if sm.skill_base > 0 else 'neg' }}">{{ '%+.0f'|format(sm.skill_base * 100) }}%</div><div class="muted">Brier {{ '%.3f'|format(sm.brier) }} vs {{ '%.3f'|format(sm.brier_base) }}</div></div>
-  <div class="tile"><div class="n">Skill vs momentum rule</div><div class="v {{ 'pos' if sm.skill_mom > 0 else 'neg' }}">{{ '%+.0f'|format(sm.skill_mom * 100) }}%</div><div class="muted">Brier vs {{ '%.3f'|format(sm.brier_mom) }}</div></div>
+  <div class="tile"><div class="n">Direction hit rate</div><div class="v">{{ (sm.hit * 100)|round|int if sm.hit is not none else '–' }}{{ '%' if sm.hit is not none }}</div></div>
+  <div class="tile"><div class="n">Skill vs base rate</div><div class="v {{ 'pos' if sm.skill_base is not none and sm.skill_base > 0 else ('neg' if sm.skill_base is not none else 'muted') }}">{{ '%+.0f%%'|format(sm.skill_base * 100) if sm.skill_base is not none else '–' }}</div><div class="muted">Brier {{ '%.3f'|format(sm.brier) if sm.brier is not none else '–' }} vs {{ '%.3f'|format(sm.brier_base) if sm.brier_base is not none else '–' }}</div></div>
+  <div class="tile"><div class="n">Skill vs momentum rule</div><div class="v {{ 'pos' if sm.skill_mom is not none and sm.skill_mom > 0 else ('neg' if sm.skill_mom is not none else 'muted') }}">{{ '%+.0f%%'|format(sm.skill_mom * 100) if sm.skill_mom is not none else '–' }}</div><div class="muted">Brier vs {{ '%.3f'|format(sm.brier_mom) if sm.brier_mom is not none else '–' }}</div></div>
   <div class="tile"><div class="n">Magnitude right (when direction right)</div><div class="v">{{ (sm.mag_hit * 100)|round|int if sm.mag_hit is not none else '–' }}{{ '%' if sm.mag_hit is not none }}</div></div>
   {% endif %}
 </div>
@@ -63,16 +63,16 @@ footer { color: var(--muted); font-size: 0.82rem; margin-top: 18px; }
 {% macro aggtable(title, rows, first) %}
 <section><h2>{{ title }}</h2><div class="scroll"><table>
   <thead><tr><th class="l">{{ first }}</th><th>Calls</th><th>Hit rate</th><th>Brier</th><th>Skill vs base rate</th><th>Skill vs momentum</th></tr></thead>
-  <tbody>{% for k, v in rows %}{% if v.n %}<tr><td class="l">{{ k|replace('_', ' ') }}</td><td>{{ v.n }}</td><td>{{ (v.hit * 100)|round|int }}%</td><td>{{ '%.3f'|format(v.brier) }}</td>
-    <td class="{{ 'pos' if v.skill_base > 0 else 'neg' }}">{{ '%+.0f'|format(v.skill_base * 100) }}%</td><td class="{{ 'pos' if v.skill_mom > 0 else 'neg' }}">{{ '%+.0f'|format(v.skill_mom * 100) }}%</td></tr>{% endif %}{% endfor %}</tbody>
+  <tbody>{% for k, v in rows %}{% if v.n %}<tr><td class="l">{{ k|replace('_', ' ') }}</td><td>{{ v.n }}</td><td>{{ (v.hit * 100)|round|int if v.hit is not none else '–' }}{{ '%' if v.hit is not none }}</td><td>{{ '%.3f'|format(v.brier) if v.brier is not none else '–' }}</td>
+    <td class="{{ 'pos' if v.skill_base is not none and v.skill_base > 0 else ('neg' if v.skill_base is not none else 'muted') }}">{{ '%+.0f%%'|format(v.skill_base * 100) if v.skill_base is not none else '–' }}</td><td class="{{ 'pos' if v.skill_mom is not none and v.skill_mom > 0 else ('neg' if v.skill_mom is not none else 'muted') }}">{{ '%+.0f%%'|format(v.skill_mom * 100) if v.skill_mom is not none else '–' }}</td></tr>{% endif %}{% endfor %}</tbody>
 </table></div></section>
 {% endmacro %}
 
 {% if sm.n %}
 <section><h2>Calibration: when it says X%, is it right X% of the time?</h2><div class="scroll"><table>
   <thead><tr><th class="l">Stated probability</th><th>Calls</th><th>Average stated</th><th>Actually right</th><th class="l">Read</th></tr></thead>
-  <tbody>{% for b in sc.calibration %}{% if b.n %}<tr><td class="l">{{ b.label }}</td><td>{{ b.n }}</td><td>{{ (b.said * 100)|round|int }}%</td><td>{{ (b.hit * 100)|round|int }}%</td>
-    <td class="l muted">{% if b.n < 10 %}too few to judge{% elif b.hit < b.said - 0.08 %}overconfident{% elif b.hit > b.said + 0.08 %}underconfident{% else %}well calibrated{% endif %}</td></tr>{% endif %}{% endfor %}</tbody>
+  <tbody>{% for b in sc.calibration %}{% if b.n %}<tr><td class="l">{{ b.label }}</td><td>{{ b.n }}</td><td>{{ (b.said * 100)|round|int if b.said is not none else '–' }}{{ '%' if b.said is not none }}</td><td>{{ (b.hit * 100)|round|int if b.hit is not none else '–' }}{{ '%' if b.hit is not none }}</td>
+    <td class="l muted">{% if b.n < 10 %}too few to judge{% elif b.hit is none or b.said is none %}–{% elif b.hit < b.said - 0.08 %}overconfident{% elif b.hit > b.said + 0.08 %}underconfident{% else %}well calibrated{% endif %}</td></tr>{% endif %}{% endfor %}</tbody>
 </table></div></section>
 {{ aggtable("By horizon", (sc.by_horizon or {}).items(), "Horizon") }}
 {{ aggtable("By driver — which kinds of reasoning work", (sc.by_driver or {}).items(), "Driver") }}
@@ -93,7 +93,7 @@ footer { color: var(--muted); font-size: 0.82rem; margin-top: 18px; }
   <p class="muted">For context: the momentum rule, scored the same way over the last 10 years (weekly, using only data known at each date), as of {{ bt_asof }}. Skill near 0% means trends barely beat the base rate; beating both baselines consistently is hard.</p>
   <div class="scroll"><table>
     <thead><tr><th class="l">Asset</th>{% for h in horizons %}<th>{{ h }} skill / hit</th>{% endfor %}</tr></thead>
-    <tbody>{% for k, row in bt.items() %}<tr><td class="l">{{ labels.get(k, k) }}</td>{% for h in horizons %}{% set v = row.get(h) %}<td>{% if v %}<span class="{{ 'pos' if v.skill_mom > 0 else 'neg' }}">{{ '%+.1f'|format(v.skill_mom * 100) }}%</span> / {{ (v.hit_mom * 100)|round|int }}%{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    <tbody>{% for k, row in bt.items() %}<tr><td class="l">{{ labels.get(k, k) }}</td>{% for h in horizons %}{% set v = row.get(h) %}<td>{% if v and v.skill_mom is not none and v.hit_mom is not none %}<span class="{{ 'pos' if v.skill_mom > 0 else 'neg' }}">{{ '%+.1f'|format(v.skill_mom * 100) }}%</span> / {{ (v.hit_mom * 100)|round|int }}%{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
   </table></div></section>
 {% endif %}
 
