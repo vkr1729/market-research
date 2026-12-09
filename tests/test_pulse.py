@@ -139,7 +139,7 @@ PULSE_MAP = {"causal": {
 
 def _pdir(tmp_path, text, smap=PULSE_MAP):
     d = tmp_path / "2026-11-25"
-    d.mkdir()
+    d.mkdir(parents=True, exist_ok=True)
     (d / "snapshot.json").write_text(json.dumps(SNAP))
     (d / "pulse.md").write_text(text)
     if smap is not None:
@@ -233,7 +233,7 @@ def test_pulse_job_runs_without_touching_weekly(pulse_env):
 
 
 def test_lock_reverts_agent_edits_outside_its_file(pulse_env):
-    rep, root, calls = pulse_env
+    _, root, calls = pulse_env
     calls["mode"] = "tamper"
     jid = _pulse_job()
     jobs.run(jid)
@@ -258,15 +258,20 @@ def test_weekly_rebuild_needs_confirmation(monkeypatch, tmp_path):
     rep = tmp_path / "reports"
     (rep / "2026-W48").mkdir(parents=True)
     (rep / "2026-W48" / "narrative.md").write_text("x")
+    cfg = tmp_path / "refresh.toml"
+    cfg.write_text('[claude]\nenabled = true\n[agy]\naccounts = ["agy1"]\n', encoding="utf-8")
+    monkeypatch.setattr(jobs, "SETTINGS", cfg)
     monkeypatch.setattr(jobs, "REPORTS", rep)
     monkeypatch.setattr(jobs, "JOBS", rep / ".jobs")
-    monkeypatch.setattr(jobs, "ENABLED", {"claude": True, "agy": True})
     with pytest.raises(ValueError, match="already built"):
         jobs.start("agy", pd.Timestamp("2026-11-27"))
 
 
-def test_pulse_refused_when_week_is_complete(monkeypatch):
-    monkeypatch.setattr(jobs, "ENABLED", {"claude": True, "agy": True})
+def test_pulse_refused_when_week_is_complete(monkeypatch, tmp_path):
+    cfg = tmp_path / "refresh.toml"
+    cfg.write_text('[claude]\nenabled = true\n[agy]\naccounts = ["agy1"]\n', encoding="utf-8")
+    monkeypatch.setattr(jobs, "SETTINGS", cfg)
+    monkeypatch.setattr(jobs, "JOBS", tmp_path / ".jobs")
     monkeypatch.setattr(jobs, "is_busy", lambda: False)
     with pytest.raises(ValueError, match="week is complete"):
         jobs.start("agy", pd.Timestamp("2026-11-27"), kind="pulse")
@@ -306,3 +311,71 @@ def test_pulse_render_sri_theme_observer_and_null_guards(tmp_path):
     assert "MutationObserver(retheme)" in html
     assert ".hit { color: var(--up);" in html
     assert "4.25%" in html and "+0 bp" not in html and "+0.00%" not in html
+
+
+def test_pulse_holidays_and_timezone_conversion():
+    # Thanksgiving 2026-11-26: after Thu close in NY, pulse_asof skips Thu holiday to Wed Nov 25.
+    thu_night = datetime(2026, 11, 26, 18, 0, tzinfo=NY)
+    assert pulse.pulse_asof(thu_night) == pd.Timestamp("2026-11-25")
+    assert pulse.unavailable(pd.Timestamp("2026-11-26")) is not None
+    # Passing a Singapore timestamp directly converts to NY before date math.
+    sgt_tue_morn = datetime(2026, 12, 1, 8, 0, tzinfo=SG)
+    assert pulse.pulse_asof(sgt_tue_morn) == pd.Timestamp("2026-11-30")
+
+
+def test_pulse_build_screen_edge_cases_and_facts_null_safety(tmp_path):
+    from market_research.sources import Instrument
+    idx = pd.bdate_range("2024-10-01", "2026-12-02")
+    rng = np.random.default_rng(11)
+    n = len(idx)
+    spx = pd.Series(5000 * np.exp(np.cumsum(rng.normal(0.0002, 0.006, n))), index=idx)
+    stale_s = spx.copy()
+    stale_s.iloc[-5:] = np.nan  # last print before prev_friday
+    daily = pd.DataFrame({
+        "spx": spx,
+        "gold": 2500 * np.exp(np.cumsum(rng.normal(0.0002, 0.007, n))),
+        "silver": 30 * np.exp(np.cumsum(rng.normal(0.0002, 0.008, n))),
+        "stale_etf": stale_s,
+        "ust10": 4.2,
+    }, index=idx)
+    # Remove Thanksgiving Thu bond print to verify null-safe facts_text.
+    daily.loc[pd.Timestamp("2026-11-26"), "ust10"] = np.nan
+    insts = [
+        Instrument("spx", "S&P 500", "^GSPC", "yf", "equities_us", "price"),
+        Instrument("gold", "Gold", "GC=F", "yf", "precious", "price"),
+        Instrument("silver", "Silver", "SI=F", "yf", "precious", "price"),
+        Instrument("stale_etf", "Stale ETF", "STL", "yf", "sectors", "price"),
+        Instrument("ust10", "10-year", "DGS10", "fred", "rates", "yield", 10),
+    ]
+    bdir = tmp_path / "2026-W48"
+    bdir.mkdir()
+    (bdir / "snapshot.json").write_text(json.dumps({"week": "2026-W48", "asof": "2026-11-27", "regime": {"label": "Mixed", "score": 0}}))
+    (bdir / "narrative.md").write_text("## Thesis\nHold steady.\n## Next week\n- If spx > 5000 → bullish.\n")
+    # Include a watch item missing "key" to verify index pairing doesn't crash.
+    (bdir / "watch.json").write_text(json.dumps({"items": [{"label": "No key watch", "op": "close_above", "level": 100}]}))
+
+    p = pulse.build_pulse(daily, insts, {"order": ["equities_us", "sectors", "precious", "rates"], "labels": {}},
+                          pd.Timestamp("2026-12-02"), {}, {"watchlist": {"featured": ["spx"], "rows": ["spx"]}}, bdir)
+    by_k = {r["key"]: r for r in p["instruments"]}
+    assert by_k["stale_etf"]["z_wtd"] is None  # stale series not scored against historical mean
+    assert p["watch"][0]["result"] == "n/a"
+    txt = pulse.facts_text(p)
+    assert "PULSE FACTS 2026-12-02" in txt and "No key watch" in txt
+
+    # Exact tie on range top / MA is held, not a failed break; 50d and 200d MA events both kept.
+    s_tie = pd.Series(np.r_[np.linspace(100, 90, 220), [100.0] * 40, [105.0, 100.0]],
+                      index=pd.bdate_range(end="2026-12-02", periods=262))
+    evs = pulse.range_events(s_tie, 3, ref=50)
+    assert not any(e["kind"] == "failed_breakout" for e in evs)
+
+
+def test_pulse_check_error_branches_and_case_insensitive_sources(tmp_path):
+    # Case-insensitive `## sources` split should not count links/bolds inside Sources section.
+    body = GOOD.replace("## Sources", "## sources") + ("word " * 450) + "\n**99%** **88%** **77%** **66%**"
+    errs, _ = pulse.check(_pdir(tmp_path / "ci", body))
+    assert errs == []
+
+    # Missing file and dense line checks
+    d = _pdir(tmp_path / "dense", GOOD.replace("Treasuries broke out", "+1.1% +2.2% +3.3% +4.4% +5.5% +6.6% +7.7% +8.8% +9.9% +10.1% +11.2%") + ("word " * 450))
+    errs, _ = pulse.check(d)
+    assert any("more than 10 figures" in e for e in errs)

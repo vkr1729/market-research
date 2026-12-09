@@ -25,6 +25,7 @@ def story_metrics(text: str, snapshot: dict, week_dir: Path | None = None) -> di
     days = {d["date"] for d in snapshot.get("week_days", [])}
     events = parse_timeline(sec("timeline"))
     tech_bullets = len(re.findall(r"(?m)^\s*[-*]\s+\*\*", sec("tech")))
+    dd_links = [u for u in LINK.findall(sec("deepdive")) if "vertexaisearch" not in u]
     m = {
         "Words (total)": word_count(text),
         "Source links": len(links),
@@ -36,7 +37,7 @@ def story_metrics(text: str, snapshot: dict, week_dir: Path | None = None) -> di
         "Tech names with full notes": tech_bullets,
         "Deep dive words": word_count(sec("deepdive")),
         "Deep dive charts": sec("deepdive").count("{{chart:"),
-        "Deep dive links": len(LINK.findall(sec("deepdive"))),
+        "Deep dive links": len(dd_links),
         "If/then scenarios": len(re.findall(r"(?im)^\s*[-*]?\s*\**\s*if\b", sec("calendar"))),
         "Charts embedded in story": text.count("{{chart:"),
     }
@@ -45,25 +46,49 @@ def story_metrics(text: str, snapshot: dict, week_dir: Path | None = None) -> di
         m["Validator errors"] = len(errors)
         m["Validator warnings"] = len(warnings)
         try:
-            m["Watch levels"] = len(json.loads((week_dir / "watch.json").read_text()).get("items", []))
-            m["Threads"] = len(json.loads((week_dir / "threads.json").read_text()).get("threads", []))
+            watch_data = json.loads((week_dir / "watch.json").read_text(encoding="utf-8"))
+            threads_data = json.loads((week_dir / "threads.json").read_text(encoding="utf-8"))
+            m["Watch levels"] = len((watch_data.get("items") if isinstance(watch_data, dict) else None) or [])
+            m["Threads"] = len((threads_data.get("threads") if isinstance(threads_data, dict) else None) or [])
         except (FileNotFoundError, json.JSONDecodeError):
             pass
     return m
 
 
+def _benchmark_snapshot(bench_dir: Path, week_dir: Path) -> dict:
+    direct = bench_dir / "snapshot.json"
+    if direct.exists():
+        try:
+            return json.loads(direct.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {}
+    if match := re.match(r"^(\d{4}-W\d{2})", bench_dir.name):
+        sibling = week_dir.parent / match.group(1) / "snapshot.json"
+        if sibling.exists():
+            try:
+                return json.loads(sibling.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                return {}
+    return {}
+
+
 def score_text(week_dir: Path, bench_dir: Path | None) -> str:
-    snap = json.loads((week_dir / "snapshot.json").read_text())
-    cand = story_metrics((week_dir / "narrative.md").read_text(), snap, week_dir)
+    snap_path, nar_path = week_dir / "snapshot.json", week_dir / "narrative.md"
+    if not snap_path.exists() or not nar_path.exists():
+        raise SystemExit(f"Missing snapshot.json or narrative.md in {week_dir}")
+    snap = json.loads(snap_path.read_text(encoding="utf-8"))
+    cand = story_metrics(nar_path.read_text(encoding="utf-8"), snap, week_dir)
     rows = [f"Story quality — {week_dir.name}" + (f" vs benchmark {bench_dir.name}" if bench_dir else "")]
     bench = {}
     if bench_dir and (bench_dir / "narrative.md").exists():
-        bench = story_metrics((bench_dir / "narrative.md").read_text(), snap)
+        bench_snap = _benchmark_snapshot(bench_dir, week_dir)
+        bench = story_metrics((bench_dir / "narrative.md").read_text(encoding="utf-8"), bench_snap)
         for f in ("watch.json", "threads.json"):
             try:
                 key = "Watch levels" if f == "watch.json" else "Threads"
                 field = "items" if f == "watch.json" else "threads"
-                bench[key] = len(json.loads((bench_dir / f).read_text()).get(field, []))
+                data = json.loads((bench_dir / f).read_text(encoding="utf-8"))
+                bench[key] = len((data.get(field) if isinstance(data, dict) else None) or [])
             except (FileNotFoundError, json.JSONDecodeError):
                 pass
     width = max(len(k) for k in cand)

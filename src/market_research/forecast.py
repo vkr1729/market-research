@@ -71,7 +71,12 @@ def sigma(s: pd.Series, h: int, unit: str) -> float:
 
 
 def bucket(chg: float, sig: float) -> str:
-    a = abs(chg) / sig if sig else math.inf
+    if chg is None or sig is None or not math.isfinite(chg) or not math.isfinite(sig):
+        return "n/a"
+    if sig <= 0:
+        a = 0.0 if chg == 0 else math.inf
+    else:
+        a = abs(chg) / sig
     return "small" if a < SMALL else "medium" if a < LARGE else "large"
 
 
@@ -161,8 +166,6 @@ def forecast_keys(cfg: dict) -> list[str]:
 
 
 def fetch_history(keys: list[str], start: pd.Timestamp, end: pd.Timestamp) -> tuple[pd.DataFrame, dict]:
-    import os
-
     from dotenv import load_dotenv
     load_dotenv(ROOT / ".env")
     instruments, _ = sources.load_universe(UNIVERSE)
@@ -171,10 +174,10 @@ def fetch_history(keys: list[str], start: pd.Timestamp, end: pd.Timestamp) -> tu
     frames = [sources.fetch_yahoo(yf, start, end)] if yf else []
     fred = [i for i in inst.values() if i.source == "fred"]
     if fred:
-        key = os.environ.get("FRED_API_KEY", "").strip()
-        sess = sources._session()
-        frames.append(pd.DataFrame({i.key: sources.fetch_fred_series(i.symbol, start, key, sess) for i in fred}))
-    daily = pd.concat(frames, axis=1).sort_index() if frames else pd.DataFrame()
+        fred_df = sources.fetch_fred(fred, start)
+        fred_df, _ = sources.treasury_topup(fred_df, fred, end)
+        frames.append(fred_df)
+    daily = pd.concat(frames, axis=1, sort=True) if frames else pd.DataFrame(index=pd.DatetimeIndex([]))
     return daily[daily.index <= end], inst
 
 
@@ -215,7 +218,13 @@ def fetch(asof: pd.Timestamp) -> Path:
     daily, inst = fetch_history(keys, HISTORY_START, asof)
     wd = week_dir(asof)
     wd.mkdir(parents=True, exist_ok=True)
-    out = build_inputs(daily, inst, keys, asof, _read(wd / "snapshot.json"))
+    snap = _read(wd / "snapshot.json")
+    out = build_inputs(daily, inst, keys, asof, snap)
+    if isinstance(snap, dict):
+        snap_dates = {r.get("key"): r.get("last_date") for r in snap.get("instruments", []) if isinstance(r, dict)}
+        for a in out["assets"]:
+            if snap_dates.get(a["key"]) and a["last_date"] != snap_dates[a["key"]]:
+                print(f"WARNING: forecast_inputs {a['key']} last_date ({a['last_date']}) != snapshot ({snap_dates[a['key']]})")
     (wd / "forecast_inputs.json").write_text(json.dumps(out, indent=1))
     print(f"Wrote {(wd / 'forecast_inputs.json').relative_to(ROOT)} · {len(out['assets'])} assets")
     return wd / "forecast_inputs.json"
@@ -267,42 +276,58 @@ def facts_text(inputs: dict, scores: dict | None) -> str:
 def check(wd: Path) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     inputs = _read(wd / "forecast_inputs.json")
-    if inputs is None:
+    if not isinstance(inputs, dict):
         return [f"No forecast inputs in {wd.name}; run `mr forecast-fetch` first."], []
     draft = _read(wd / "forecast.json")
-    if draft is None:
-        return [f"{wd.name}/forecast.json missing or not valid JSON."], []
-    keys = [a["key"] for a in inputs["assets"]]
-    calls = draft.get("calls") or []
+    if not isinstance(draft, dict):
+        return [f"{wd.name}/forecast.json missing or not a JSON object."], []
+    keys = [a["key"] for a in inputs.get("assets", []) if isinstance(a, dict) and "key" in a]
+    expected = {
+        (a["key"], h)
+        for a in inputs.get("assets", [])
+        if isinstance(a, dict) and "key" in a
+        for h, hz in (a.get("horizons") or {}).items()
+        if isinstance(hz, dict) and hz.get("base_up") is not None
+    }
+    calls = draft.get("calls")
+    if not isinstance(calls, list):
+        return ["forecast.json 'calls' must be a list"], []
     seen = set()
     for c in calls:
+        if not isinstance(c, dict):
+            errors.append("each call in forecast.json must be an object")
+            continue
         tag = f"{c.get('key')} {c.get('horizon')}"
         if c.get("key") not in keys:
             errors.append(f"{tag}: key must be one of {', '.join(keys)}")
         if c.get("horizon") not in HORIZONS:
             errors.append(f"{tag}: horizon must be one of {', '.join(HORIZONS)}")
+        elif c.get("key") in keys and (c.get("key"), c.get("horizon")) not in expected:
+            errors.append(f"{tag}: horizon {c.get('horizon')} has insufficient history (null baseline)")
         if (c.get("key"), c.get("horizon")) in seen:
             errors.append(f"{tag}: duplicate call")
         seen.add((c.get("key"), c.get("horizon")))
         if c.get("direction") not in ("up", "down"):
             errors.append(f"{tag}: direction must be 'up' or 'down'")
         p = c.get("p")
-        if not isinstance(p, (int, float)) or not P_MIN <= p <= P_MAX:
+        if not isinstance(p, (int, float)) or isinstance(p, bool) or not math.isfinite(p) or not P_MIN <= p <= P_MAX:
             errors.append(f"{tag}: p must be a number from {P_MIN} to {P_MAX} (the chance your direction is right)")
         if c.get("magnitude") not in ("small", "medium", "large"):
             errors.append(f"{tag}: magnitude must be small, medium or large (see the ranges in the facts)")
         if c.get("driver") not in DRIVERS:
             errors.append(f"{tag}: driver must be one of {', '.join(DRIVERS)}")
-        if not 10 <= len(str(c.get("why", ""))) <= 220:
+        why = c.get("why")
+        if not isinstance(why, str) or not 10 <= len(why) <= 220:
             errors.append(f"{tag}: 'why' must be 10–220 characters")
-        if not 5 <= len(str(c.get("invalidation", ""))) <= 140:
+        inv = c.get("invalidation")
+        if not isinstance(inv, str) or not 5 <= len(inv) <= 140:
             errors.append(f"{tag}: 'invalidation' must be 5–140 characters")
         if "vertexaisearch" in json.dumps(c):
             errors.append(f"{tag}: no grounding-redirect links")
-    missing = [f"{k} {h}" for k in keys for h in HORIZONS if (k, h) not in seen]
+    missing = [f"{k} {h}" for k in keys for h in HORIZONS if (k, h) in expected and (k, h) not in seen]
     if missing:
         errors.append(f"missing calls ({len(missing)}): " + ", ".join(missing[:12]))
-    ps = [c["p"] for c in calls if isinstance(c.get("p"), (int, float))]
+    ps = [c["p"] for c in calls if isinstance(c, dict) and isinstance(c.get("p"), (int, float)) and not isinstance(c.get("p"), bool)]
     if ps and sum(p >= 0.8 for p in ps) > 0.25 * len(ps):
         warnings.append(f"{sum(p >= 0.8 for p in ps)} of {len(ps)} calls at 80%+ — that is rarely calibrated for markets")
     if len(set(ps)) == 1 and len(ps) > 4:
@@ -318,13 +343,17 @@ def issue(wd: Path, now: datetime | None = None, force: bool = False, forecasts:
         raise SystemExit("forecast.json fails validation; run `mr forecast-check` first.")
     inputs, draft = _read(wd / "forecast_inputs.json"), _read(wd / "forecast.json")
     asof = pd.Timestamp(inputs["asof"])
-    now = now or datetime.now(ZoneInfo("America/New_York"))
+    ny = ZoneInfo("America/New_York")
+    if now is None:
+        now = datetime.now(ny)
+    else:
+        now = now.astimezone(ny) if now.tzinfo else now.replace(tzinfo=ny)
     late = pd.Timestamp(now.date()) > asof + pd.Timedelta(days=ISSUE_WINDOW_DAYS)
     out = forecasts / f"{inputs['asof']}.json"
+    if out.exists() and not force:
+        print(f"{out.name} was issued earlier and is frozen; keeping it.")
+        return out
     if late and not force:
-        if out.exists():
-            print(f"{out.name} was issued earlier and is frozen; keeping it.")
-            return out
         raise SystemExit(f"Too late to issue forecasts for {inputs['asof']} (more than {ISSUE_WINDOW_DAYS} days after "
                          "the as-of close; later news would leak in).")
     assets = {a["key"]: a for a in inputs["assets"]}
@@ -352,23 +381,37 @@ def resolve(call: dict, s: pd.Series) -> dict | None:
         return None
     t_date, t_level = after.index[call["days"] - 1], float(after.iloc[call["days"] - 1])
     chg = move(t_level, call["base_level"], call["unit"])
+    if pd.isna(chg):
+        return None
     up = chg > 0
     p_up = call["p"] if call["direction"] == "up" else 1 - call["p"]
     y = 1.0 if up else 0.0
+    mag = bucket(chg, call.get("sigma"))
+    base_up = call.get("base_up")
+    mom_up = call.get("mom_up")
     return {"target_date": t_date.strftime("%Y-%m-%d"), "target_level": t_level, "change": chg,
-            "outcome": "up" if up else "down", "outcome_mag": bucket(chg, call["sigma"]),
-            "hit": (call["direction"] == "up") == up, "mag_hit": bucket(chg, call["sigma"]) == call["magnitude"],
-            "brier": (p_up - y) ** 2, "brier_base": (call["base_up"] - y) ** 2, "brier_mom": (call["mom_up"] - y) ** 2}
+            "outcome": "up" if up else "down", "outcome_mag": mag,
+            "hit": (call["direction"] == "up") == up,
+            "mag_hit": (mag == call["magnitude"]) if mag != "n/a" else None,
+            "brier": (p_up - y) ** 2,
+            "brier_base": (base_up - y) ** 2 if base_up is not None else math.nan,
+            "brier_mom": (mom_up - y) ** 2 if mom_up is not None else math.nan}
 
 
 def _agg(rows: list[dict]) -> dict:
     if not rows:
         return {"n": 0}
-    b, bb, bm = (float(np.mean([r[k] for r in rows])) for k in ("brier", "brier_base", "brier_mom"))
+    b = float(np.mean([r["brier"] for r in rows]))
+    bb_vals = [r["brier_base"] for r in rows if r.get("brier_base") is not None and not pd.isna(r.get("brier_base"))]
+    bm_vals = [r["brier_mom"] for r in rows if r.get("brier_mom") is not None and not pd.isna(r.get("brier_mom"))]
+    bb = float(np.mean(bb_vals)) if bb_vals else math.nan
+    bm = float(np.mean(bm_vals)) if bm_vals else math.nan
     hits = [r for r in rows if r["hit"]]
+    mag_hits = [r["mag_hit"] for r in hits if r.get("mag_hit") is not None]
     return {"n": len(rows), "hit": len(hits) / len(rows), "brier": b, "brier_base": bb, "brier_mom": bm,
-            "skill_base": 1 - b / bb if bb else math.nan, "skill_mom": 1 - b / bm if bm else math.nan,
-            "mag_hit": (sum(r["mag_hit"] for r in hits) / len(hits)) if hits else math.nan}
+            "skill_base": 1 - b / bb if (not pd.isna(bb) and bb) else math.nan,
+            "skill_mom": 1 - b / bm if (not pd.isna(bm) and bm) else math.nan,
+            "mag_hit": (sum(mag_hits) / len(mag_hits)) if mag_hits else math.nan}
 
 
 def summarize(resolved: list[dict]) -> dict:

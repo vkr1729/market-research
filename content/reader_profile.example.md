@@ -1,6 +1,6 @@
 # Who you are writing for
 
-Copy this file to `content/reader_profile.md` (gitignored) and customise it to personalise the weekly story.
+Copy this file to `content/reader_profile.md` (gitignored) and customise it to personalise the weekly story. Note that `mr check` (`src/market_research/check.py`) currently enforces coverage checks for KOSPI in the Diversification lens and the sample watchlist names below (Gold, GDX, S&P 500, Nifty 50, Alphabet, Eli Lilly/Novo Nordisk), so update `check.py` if you remove those names.
 
 - **Reading habits:** one reader, who reads the dashboard once a week on desktop as a 60–90 minute cross-asset market refresher. They want to understand **what phase the market is in** and why, not to receive trade calls.
 - **Tracked exposures (sample watchlist):** **gold** (including GLD), **gold miners (GDX)**, the **S&P 500**, and the **Nifty 50**.

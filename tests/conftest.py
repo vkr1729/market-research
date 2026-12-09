@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +13,492 @@ from market_research import metrics, render, sources
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "src" / "market_research" / "templates"
-UNIVERSE = ROOT / "config" / "universe.toml"
 PLAYBOOK = ROOT / "content" / "playbook.md"
+
+FIXTURE_UNIVERSE_TOML = """
+[groups]
+order = ["equities_us", "sectors", "equities_global", "megacap_tech", "industries", "precious", "gold_miners", "industrial", "rates", "credit", "bond_etfs", "context", "pharma", "breadth", "regime_inputs"]
+
+[groups.labels]
+equities_us = "US equities"
+sectors = "S&P 500 sectors"
+equities_global = "Global equities"
+precious = "Gold & precious metals"
+industrial = "Industrial metals"
+rates = "US Treasury yields"
+credit = "Credit spreads"
+bond_etfs = "Bond ETFs (total return)"
+context = "Dollar, FX & oil"
+megacap_tech = "Top tech stocks"
+industries = "Industry ETFs"
+gold_miners = "Gold miners"
+regime_inputs = "Regime inputs"
+pharma = "Pharma"
+breadth = "Breadth inputs"
+
+[[instrument]]
+key = "spx"
+label = "S&P 500"
+symbol = "^GSPC"
+source = "yf"
+group = "equities_us"
+unit = "price"
+
+[[instrument]]
+key = "ndx"
+label = "Nasdaq 100"
+symbol = "^NDX"
+source = "yf"
+group = "equities_us"
+unit = "price"
+
+[[instrument]]
+key = "dji"
+label = "Dow Jones"
+symbol = "^DJI"
+source = "yf"
+group = "equities_us"
+unit = "price"
+
+[[instrument]]
+key = "rut"
+label = "Russell 2000"
+symbol = "^RUT"
+source = "yf"
+group = "equities_us"
+unit = "price"
+
+[[instrument]]
+key = "vix"
+label = "VIX"
+symbol = "^VIX"
+source = "yf"
+group = "equities_us"
+unit = "price"
+
+[[instrument]]
+key = "vix3m"
+label = "VIX 3-month"
+symbol = "^VIX3M"
+source = "yf"
+group = "regime_inputs"
+unit = "price"
+
+[[instrument]]
+key = "xlk"
+label = "Technology (XLK)"
+symbol = "XLK"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xlc"
+label = "Communication (XLC)"
+symbol = "XLC"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xly"
+label = "Cons. discretionary (XLY)"
+symbol = "XLY"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xlf"
+label = "Financials (XLF)"
+symbol = "XLF"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xli"
+label = "Industrials (XLI)"
+symbol = "XLI"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xlv"
+label = "Health care (XLV)"
+symbol = "XLV"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xlp"
+label = "Cons. staples (XLP)"
+symbol = "XLP"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xle"
+label = "Energy (XLE)"
+symbol = "XLE"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xlb"
+label = "Materials (XLB)"
+symbol = "XLB"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xlu"
+label = "Utilities (XLU)"
+symbol = "XLU"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "xlre"
+label = "Real estate (XLRE)"
+symbol = "XLRE"
+source = "yf"
+group = "sectors"
+unit = "price"
+
+[[instrument]]
+key = "smh"
+label = "Semiconductors (SMH)"
+symbol = "SMH"
+source = "yf"
+group = "industries"
+unit = "price"
+
+[[instrument]]
+key = "pave"
+label = "Infrastructure (PAVE)"
+symbol = "PAVE"
+source = "yf"
+group = "industries"
+unit = "price"
+
+[[instrument]]
+key = "sx5e"
+label = "Euro Stoxx 50"
+symbol = "^STOXX50E"
+source = "yf"
+group = "equities_global"
+unit = "price"
+
+[[instrument]]
+key = "n225"
+label = "Nikkei 225"
+symbol = "^N225"
+source = "yf"
+group = "equities_global"
+unit = "price"
+
+[[instrument]]
+key = "nifty"
+label = "Nifty 50"
+symbol = "^NSEI"
+source = "yf"
+group = "equities_global"
+unit = "price"
+
+[[instrument]]
+key = "kospi"
+label = "KOSPI"
+symbol = "^KS11"
+source = "yf"
+group = "equities_global"
+unit = "price"
+
+[[instrument]]
+key = "hsi"
+label = "Hang Seng"
+symbol = "^HSI"
+source = "yf"
+group = "equities_global"
+unit = "price"
+
+[[instrument]]
+key = "eem"
+label = "Emerging mkts (EEM)"
+symbol = "EEM"
+source = "yf"
+group = "equities_global"
+unit = "price"
+
+[[instrument]]
+key = "gold"
+label = "Gold ($/oz, front fut.)"
+symbol = "GC=F"
+source = "yf"
+group = "precious"
+unit = "price"
+
+[[instrument]]
+key = "silver"
+label = "Silver ($/oz, front fut.)"
+symbol = "SI=F"
+source = "yf"
+group = "precious"
+unit = "price"
+
+[[instrument]]
+key = "gld"
+label = "Gold ETF (GLD)"
+symbol = "GLD"
+source = "yf"
+group = "precious"
+unit = "price"
+
+[[instrument]]
+key = "copper"
+label = "Copper ($/lb, COMEX fut.)"
+symbol = "HG=F"
+source = "yf"
+group = "industrial"
+unit = "price"
+
+[[instrument]]
+key = "gdx"
+label = "Gold miners (GDX)"
+symbol = "GDX"
+source = "yf"
+group = "gold_miners"
+unit = "price"
+
+[[instrument]]
+key = "gdxj"
+label = "Junior gold miners (GDXJ)"
+symbol = "GDXJ"
+source = "yf"
+group = "gold_miners"
+unit = "price"
+
+[[instrument]]
+key = "ust3m"
+label = "3-month"
+symbol = "DGS3MO"
+source = "fred"
+group = "rates"
+unit = "yield"
+tenor = 0.25
+
+[[instrument]]
+key = "ust2"
+label = "2-year"
+symbol = "DGS2"
+source = "fred"
+group = "rates"
+unit = "yield"
+tenor = 2
+
+[[instrument]]
+key = "ust10"
+label = "10-year"
+symbol = "DGS10"
+source = "fred"
+group = "rates"
+unit = "yield"
+tenor = 10
+
+[[instrument]]
+key = "ust30"
+label = "30-year"
+symbol = "DGS30"
+source = "fred"
+group = "rates"
+unit = "yield"
+tenor = 30
+
+[[instrument]]
+key = "real10"
+label = "10-year real (TIPS)"
+symbol = "DFII10"
+source = "fred"
+group = "rates"
+unit = "yield"
+
+[[instrument]]
+key = "be10"
+label = "10-year breakeven"
+symbol = "T10YIE"
+source = "fred"
+group = "rates"
+unit = "yield"
+
+[[instrument]]
+key = "effr"
+label = "Effective fed funds"
+symbol = "EFFR"
+source = "fred"
+group = "rates"
+unit = "yield"
+
+[[instrument]]
+key = "ig_oas"
+label = "US IG corporate OAS"
+symbol = "BAMLC0A0CM"
+source = "fred"
+group = "credit"
+unit = "spread"
+
+[[instrument]]
+key = "hy_oas"
+label = "US high-yield OAS"
+symbol = "BAMLH0A0HYM2"
+source = "fred"
+group = "credit"
+unit = "spread"
+
+[[instrument]]
+key = "ief"
+label = "7-10y Treasuries (IEF)"
+symbol = "IEF"
+source = "yf"
+group = "bond_etfs"
+unit = "price"
+
+[[instrument]]
+key = "hyg"
+label = "High yield (HYG)"
+symbol = "HYG"
+source = "yf"
+group = "bond_etfs"
+unit = "price"
+
+[[instrument]]
+key = "dxy"
+label = "US Dollar Index (DXY)"
+symbol = "DX-Y.NYB"
+source = "yf"
+group = "context"
+unit = "price"
+
+[[instrument]]
+key = "wti"
+label = "WTI crude ($/bbl, front fut.)"
+symbol = "CL=F"
+source = "yf"
+group = "context"
+unit = "price"
+
+[[instrument]]
+key = "usdinr"
+label = "USD/INR"
+symbol = "INR=X"
+source = "yf"
+group = "context"
+unit = "price"
+
+[[instrument]]
+key = "aapl"
+label = "Apple (AAPL)"
+symbol = "AAPL"
+source = "yf"
+group = "megacap_tech"
+unit = "price"
+
+[[instrument]]
+key = "msft"
+label = "Microsoft (MSFT)"
+symbol = "MSFT"
+source = "yf"
+group = "megacap_tech"
+unit = "price"
+
+[[instrument]]
+key = "nvda"
+label = "Nvidia (NVDA)"
+symbol = "NVDA"
+source = "yf"
+group = "megacap_tech"
+unit = "price"
+
+[[instrument]]
+key = "googl"
+label = "Alphabet (GOOGL)"
+symbol = "GOOGL"
+source = "yf"
+group = "megacap_tech"
+unit = "price"
+
+[[instrument]]
+key = "amzn"
+label = "Amazon (AMZN)"
+symbol = "AMZN"
+source = "yf"
+group = "megacap_tech"
+unit = "price"
+
+[[instrument]]
+key = "meta"
+label = "Meta (META)"
+symbol = "META"
+source = "yf"
+group = "megacap_tech"
+unit = "price"
+
+[[instrument]]
+key = "orcl"
+label = "Oracle (ORCL)"
+symbol = "ORCL"
+source = "yf"
+group = "megacap_tech"
+unit = "price"
+
+[[instrument]]
+key = "lly"
+label = "Eli Lilly (LLY)"
+symbol = "LLY"
+source = "yf"
+group = "pharma"
+unit = "price"
+
+[[instrument]]
+key = "nvo"
+label = "Novo Nordisk ADR (NVO)"
+symbol = "NVO"
+source = "yf"
+group = "pharma"
+unit = "price"
+
+[[instrument]]
+key = "rsp"
+label = "S&P 500 equal-weight (RSP)"
+symbol = "RSP"
+source = "yf"
+group = "breadth"
+unit = "price"
+
+[[instrument]]
+key = "spy"
+label = "S&P 500 ETF (SPY)"
+symbol = "SPY"
+source = "yf"
+group = "breadth"
+unit = "price"
+
+[watchlist]
+featured = ["gold", "gdx", "spx", "nifty", "googl"]
+rows = ["gold", "gld", "gdx", "spx", "nifty", "usdinr", "nvda", "msft", "aapl", "googl", "amzn", "meta", "orcl", "lly", "nvo"]
+
+[forecast]
+keys = ["spx", "ust10"]
+
+[diversification]
+base = ["spx", "nifty", "gold"]
+candidates = ["spx", "nifty", "gold", "sx5e", "n225", "kospi", "hsi", "eem", "rut", "ief", "gdx"]
+"""
 
 
 def _build_synthetic_daily(instruments: list[sources.Instrument], asof: pd.Timestamp) -> pd.DataFrame:
@@ -264,8 +747,10 @@ def sample_dirs(tmp_path_factory) -> tuple[Path, Path]:
     w48.mkdir(parents=True)
     bench.mkdir(parents=True)
 
-    cfg = sources.load_config(UNIVERSE)
-    instruments, groups = sources.load_universe(UNIVERSE)
+    universe_path = base / "universe.toml"
+    universe_path.write_text(FIXTURE_UNIVERSE_TOML, encoding="utf-8")
+    cfg = sources.load_config(universe_path)
+    instruments, groups = sources.load_universe(universe_path)
     asof = pd.Timestamp("2026-11-27")
     daily = _build_synthetic_daily(instruments, asof)
     snap, weekly = metrics.build_snapshot(daily, instruments, groups, asof, cfg=cfg)

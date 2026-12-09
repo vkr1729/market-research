@@ -6,6 +6,7 @@ import math
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 
 from .sources import Instrument
@@ -35,9 +36,27 @@ TIGHT_PCTILE = 35.0
 CURVE_SNAPSHOTS = {"Now": None, "1W ago": pd.DateOffset(weeks=1), "1M ago": pd.DateOffset(months=1), "1Y ago": pd.DateOffset(years=1)}
 
 
+DERIVED_DEPS = {
+    "gold_silver": ("gold", "silver"),
+    "copper_gold": ("copper", "gold"),
+    "us2s10s": ("ust10", "ust2"),
+    "us3m10y": ("ust10", "ust3m"),
+    "gdx_gold": ("gdx", "gold"),
+    "rsp_spy": ("rsp", "spy"),
+}
+US_EQUITY_GROUPS = {
+    "equities_us", "sectors", "industries", "megacap_tech", "gold_miners",
+    "pharma", "bond_etfs", "breadth", "regime_inputs",
+}
+NY_TZ = ZoneInfo("America/New_York")
+
+
 def default_asof(now: datetime | None = None) -> pd.Timestamp:
     """Most recent completed trading week's Friday (US close = 16:30 New York)."""
-    now = now or datetime.now(ZoneInfo("America/New_York"))
+    if now is None:
+        now = datetime.now(NY_TZ)
+    else:
+        now = now.astimezone(NY_TZ) if now.tzinfo else now.replace(tzinfo=NY_TZ)
     today = pd.Timestamp(now.date())
     days_back = (today.weekday() - 4) % 7  # Friday = 4
     friday = today - pd.Timedelta(days=days_back)
@@ -103,7 +122,8 @@ def add_derived(daily: pd.DataFrame) -> pd.DataFrame:
 
     def ratio(a: str, b: str, scale: float = 1.0) -> pd.Series:
         pair = daily[[a, b]].dropna()
-        return (pair[a] / pair[b] * scale).reindex(daily.index)
+        denom = pair[b].where(pair[b] != 0)
+        return (pair[a] / denom * scale).reindex(daily.index)
 
     def spread(a: str, b: str) -> pd.Series:
         pair = daily[[a, b]].dropna()
@@ -132,10 +152,12 @@ def rsi(s: pd.Series, period: int = 14) -> float:
     delta = s.diff()
     gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False).mean()
-    g, l = gain.iloc[-1], loss.iloc[-1]
-    if l == 0:
+    avg_gain, avg_loss = float(gain.iloc[-1]), float(loss.iloc[-1])
+    if avg_gain == 0 and avg_loss == 0:
+        return 50.0
+    if avg_loss == 0:
         return 100.0
-    return float(100 - 100 / (1 + g / l))
+    return float(100 - 100 / (1 + avg_gain / avg_loss))
 
 
 def technicals(daily: pd.Series, asof: pd.Timestamp) -> dict:
@@ -167,45 +189,55 @@ def setup_metrics(s: pd.Series, spx: pd.Series, asof: pd.Timestamp, window: int 
     """Consolidation / relative-strength read for one ETF on daily closes."""
     s = s.dropna()
     s = s[s.index <= asof]
-    if len(s) < window + 60:
+    spx_clean = spx.dropna()
+    spx_clean = spx_clean[spx_clean.index <= asof]
+    if len(s) < window + 60 or spx_clean.empty:
         return {}
     hi_roll, lo_roll = s.rolling(window).max(), s.rolling(window).min()
     width = ((hi_roll - lo_roll) / ((hi_roll + lo_roll) / 2) * 100).dropna().tail(SCREEN_HISTORY)
-    cur_width = float(width.iloc[-1])
+    coil = width.iloc[:-1] if len(width) >= 2 else width
+    coil_width = float(coil.iloc[-1])
     hi, lo, last = float(hi_roll.iloc[-1]), float(lo_roll.iloc[-1]), float(s.iloc[-1])
-    out = {
-        "range_pct": cur_width,
-        "range_pctile": float((width <= cur_width).mean() * 100),
+    common_end = min(s.index[-1], spx_clean.index[-1])
+    rs_13w = _ret(s, common_end, pd.DateOffset(weeks=13)) - _ret(spx_clean, common_end, pd.DateOffset(weeks=13))
+    rs_4w = _ret(s, common_end, pd.DateOffset(weeks=4)) - _ret(spx_clean, common_end, pd.DateOffset(weeks=4))
+    if pd.isna(rs_13w) or pd.isna(rs_4w):
+        quad = "n/a"
+    elif rs_13w >= 0:
+        quad = "Leading" if rs_4w >= 0 else "Weakening"
+    else:
+        quad = "Improving" if rs_4w >= 0 else "Lagging"
+    return {
+        "range_pct": coil_width,
+        "range_pctile": float((coil <= coil_width).mean() * 100),
         "range_pos": (last - lo) / (hi - lo) if hi > lo else math.nan,
         "range_hi": hi,
         "range_lo": lo,
-        "rs_13w": _ret(s, asof, pd.DateOffset(weeks=13)) - _ret(spx, asof, pd.DateOffset(weeks=13)),
-        "rs_4w": _ret(s, asof, pd.DateOffset(weeks=4)) - _ret(spx, asof, pd.DateOffset(weeks=4)),
+        "rs_13w": rs_13w,
+        "rs_4w": rs_4w,
+        "quadrant": quad,
     }
-    out["quadrant"] = (
-        ("Leading" if out["rs_4w"] >= 0 else "Weakening") if out["rs_13w"] >= 0
-        else ("Improving" if out["rs_4w"] >= 0 else "Lagging")
-    )
-    return out
 
 
 def classify_setup(m: dict) -> str:
     """Rules (first match wins); documented on the dashboard's Method section."""
     vs200, pct, pos = m.get("vs_200d", math.nan), m.get("range_pctile", math.nan), m.get("range_pos", math.nan)
+    rs4, rs13 = m.get("rs_4w", math.nan), m.get("rs_13w", math.nan)
     if any(pd.isna(v) for v in (pct, pos)):
         return "n/a"
     above200 = not pd.isna(vs200) and vs200 > 0
+    below200 = not pd.isna(vs200) and vs200 <= 0
     if pos >= 0.97 and pct <= 50 and above200:
         return "Breaking out"
     if pct <= TIGHT_PCTILE and pos >= 0.6 and above200:
         return "Coiled near highs"
-    if not pd.isna(vs200) and -8 <= vs200 <= 3 and m["rs_4w"] > 0 and m["rs_13w"] < 0:
+    if not pd.isna(vs200) and -8 <= vs200 <= 3 and not pd.isna(rs4) and not pd.isna(rs13) and rs4 > 0 and rs13 < 0:
         return "Basing, RS turning up"
     if pct <= TIGHT_PCTILE and pos <= 0.4:
         return "Coiled near lows"
-    if pos <= 0.03 and not above200:
+    if pos <= 0.03 and below200:
         return "Breaking down"
-    if above200 and m["rs_13w"] > 0:
+    if above200 and not pd.isna(rs13) and rs13 > 0:
         return "Uptrend"
     return "No setup"
 
@@ -273,21 +305,27 @@ def regime_signals(daily: pd.DataFrame, by_key: dict, asof: pd.Timestamp) -> dic
                          "When near-term fear exceeds 3-month fear the market is in acute stress; normal upward slope signals calm."))
     hy = by_key.get("hy_oas", {})
     if hy.get("last") is not None and not pd.isna(hy["last"]) and "hy_oas" in daily:
-        lvl, base = hy["last"] * 100, value_on_or_before(daily["hy_oas"], asof - pd.DateOffset(weeks=4))[0] * 100
-        d4 = lvl - base
-        sigs.append(_sig("Credit", f"HY OAS {lvl:.0f} bp ({d4:+.0f} bp over 4 weeks)",
-                         "supportive" if d4 < -15 else ("neutral" if d4 <= 25 else "caution"),
-                         f"Spreads tightening back below {base:.0f} bp" if d4 > -15 else "Widening more than 25 bp in 4 weeks",
-                         "Credit investors are senior to equity holders and often reprice risk first; equity rallies without credit confirmation are suspect."))
+        lvl = hy["last"] * 100
+        base = value_on_or_before(daily["hy_oas"], asof - pd.DateOffset(weeks=4))[0] * 100
+        if not pd.isna(base):
+            d4 = lvl - base
+            sigs.append(_sig("Credit", f"HY OAS {lvl:.0f} bp ({d4:+.0f} bp over 4 weeks)",
+                             "supportive" if d4 < -15 else ("neutral" if d4 <= 25 else "caution"),
+                             f"Spreads tightening below {base - 15:.0f} bp" if d4 >= -15
+                             else f"Widening >25 bp over 4 weeks (above {base + 25:.0f} bp)",
+                             "Credit investors are senior to equity holders and often reprice risk first; equity rallies without credit confirmation are suspect."))
     two = by_key.get("ust2", {})
     if two.get("chg_3m") is not None and not pd.isna(two["chg_3m"]):
         d = two["chg_3m"]
-        sigs.append(_sig("Monetary policy", f"2-year yield {two['last']:.2f}% ({d:+.0f} bp over 3 months); 10y real {by_key.get('real10', {}).get('last', float('nan')):.2f}%",
+        r10 = by_key.get("real10", {}).get("last")
+        r10_txt = f"; 10y real {r10:.2f}%" if r10 is not None and not pd.isna(r10) else ""
+        sigs.append(_sig("Monetary policy", f"2-year yield {two['last']:.2f}% ({d:+.0f} bp over 3 months){r10_txt}",
                          "supportive" if d < -25 else ("neutral" if d <= 25 else "caution"),
                          "2-year falling >25 bp in 3 months (easing priced)" if d >= -25 else "2-year rising >25 bp in 3 months",
                          "The 2-year tracks expected Fed policy; a rising 2-year means tightening is still being priced, which compresses valuations."))
     score = sum({"supportive": 1, "neutral": 0, "caution": -1}[s["status"]] for s in sigs)
-    label = "Risk-on" if score >= 3 else ("Risk-off" if score <= -3 else "Mixed / transitional")
+    cutoff = max(1, round(len(sigs) * 3 / 8)) if sigs else 3
+    label = "Risk-on" if score >= cutoff else ("Risk-off" if score <= -cutoff else "Mixed / transitional")
     return {"signals": sigs, "score": score, "max": len(sigs), "label": label}
 
 
@@ -334,7 +372,7 @@ def curve_snapshots(daily: pd.DataFrame, instruments: list[Instrument], asof: pd
 def correlation(weekly: pd.DataFrame, units: dict[str, str], asof: pd.Timestamp, weeks: int = CORR_WEEKS) -> dict:
     keys = [k for k in CORR_KEYS if k in weekly]
     chg = pd.DataFrame({k: weekly_changes(weekly[k], units[k]) for k in keys})
-    chg = chg[chg.index <= asof].tail(weeks)
+    chg = chg[chg.index <= week_end(asof)].tail(weeks)
     corr = chg.corr()
     return {"keys": keys, "weeks": weeks, "matrix": corr.round(2).values.tolist()}
 
@@ -351,9 +389,14 @@ def recent_daily(daily: pd.DataFrame, asof: pd.Timestamp, days: int = 30) -> dic
 
 
 def to_jsonable(obj):
-    """NaN -> None recursively so json.dump writes null."""
-    if isinstance(obj, float):
-        return None if math.isnan(obj) else round(obj, 4)
+    """Non-finite floats (NaN/Inf) -> None recursively so json.dump writes valid JSON null."""
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        v = float(obj)
+        return None if not math.isfinite(v) else round(v, 4)
     if isinstance(obj, dict):
         return {k: to_jsonable(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -379,28 +422,46 @@ def build_snapshot(
     universe = instruments + [d for d in DERIVED if d.key in daily]
     units = {i.key: i.unit for i in universe}
 
+    asof_str = asof.strftime("%Y-%m-%d")
+    spx_open_asof = "spx" in daily and value_on_or_before(daily["spx"], asof)[1] == asof
     rows, warnings = [], []
     for inst in universe:
         if inst.key not in daily or daily[inst.key].dropna().empty:
             warnings.append(f"No data for {inst.label} ({inst.symbol}).")
             continue
         m = instrument_metrics(daily[inst.key], weekly[inst.key], inst.unit, asof)
-        m["prelim"] = inst.key in patched
+        m["prelim"] = inst.key in patched or any(dep in patched for dep in DERIVED_DEPS.get(inst.key, ()))
         if inst.unit == "price" and inst.source != "derived":
             m |= technicals(daily[inst.key], asof)
         if inst.group in SCREEN_GROUPS and inst.source != "derived" and "spx" in daily:
             m |= setup_metrics(daily[inst.key], daily["spx"], asof)
             m["setup"] = classify_setup(m)
         if m.get("stale"):
-            warnings.append(f"{inst.label} ({inst.symbol}) last printed {m['last_date']} — stale vs as-of {asof:%Y-%m-%d}.")
+            warnings.append(f"{inst.label} ({inst.symbol}) last printed {m['last_date']} — stale vs as-of {asof_str}.")
+        elif (spx_open_asof and inst.source == "yf"
+              and (inst.group in US_EQUITY_GROUPS or inst.key == "gld")
+              and m.get("last_date") is not None and m["last_date"] < asof_str):
+            warnings.append(f"{inst.label} ({inst.symbol}) last printed {m['last_date']} — lagged vs open US session {asof_str}.")
         rows.append({"key": inst.key, "label": inst.label, "symbol": inst.symbol, "source": inst.source,
                      "group": inst.group, "unit": inst.unit} | m)
 
     by_key = {r["key"]: r for r in rows}
     sectors = [r for r in rows if r["group"] == "sectors" and not pd.isna(r["chg_1w"])]
-    decomp = {k: by_key.get(k, {}).get("chg_1w", math.nan) for k in ("ust10", "real10", "be10")}
+    if all(k in daily and not daily[k].dropna().loc[:asof].empty for k in ("ust10", "real10", "be10")):
+        common_10y = min(daily[k].dropna().loc[:asof].index[-1] for k in ("ust10", "real10", "be10"))
+        decomp = {
+            k: change(
+                value_on_or_before(daily[k], common_10y)[0],
+                value_on_or_before(daily[k], common_10y - pd.Timedelta(days=7))[0],
+                "yield",
+            )
+            for k in ("ust10", "real10", "be10")
+        }
+    else:
+        decomp = {k: by_key.get(k, {}).get("chg_1w", math.nan) for k in ("ust10", "real10", "be10")}
     screen = sorted((r for r in rows if r.get("setup")),
-                    key=lambda r: (SETUP_ORDER.index(r["setup"]), r.get("range_pctile", 100)))
+                    key=lambda r: (SETUP_ORDER.index(r["setup"]),
+                                   r.get("range_pctile") if r.get("range_pctile") is not None else 100))
     miners = {k: beta(weekly[k], weekly["gold"], asof) for k in ("gdx", "gdxj") if {k, "gold"} <= set(weekly)}
     history = analytics.regime_history(daily, asof)
 

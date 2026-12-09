@@ -70,9 +70,9 @@ All quantitative instruments and parameters are declared in [`config/universe.to
 
 | Source | Endpoint / Interface | Scope & Series Count | Cadence & History Window | Lag Handling & Fallbacks |
 | :--- | :--- | :--- | :--- | :--- |
-| **Yahoo Finance** | `yfinance.download(..., auto_adjust=True)` | **70 daily price series**: US indices (`^GSPC`, `^NDX`, `^DJI`, `^RUT`, `^VIX`, `^VIX3M`), 11 SPDR sectors, 13 industry ETFs, 8 global indices, 11 mega-cap tech stocks, 5 precious metals & GLD, 2 gold miners, 2 industrial metals, 2 pharma, 4 bond ETFs (total return), breadth (`RSP`, `SPY`), DXY, JPY/INR FX, WTI | Daily dividend/split-adjusted closes; **760-day** lookback (~2 years) | Uses `value_on_or_before(asof)` so timezone/holiday close differences never drop a series; prints >3 days old are flagged **stale** |
-| **CBOT Fed Funds Futures** | Yahoo Finance (`ZQ<M><YY>.CBT`) | **10 monthly contracts** (`0` to `9` months ahead from `asof`) | Daily closes over a **45-day** lookback | Implied policy rate computed as `100.0 - close`; optional add-on (failures emit a snapshot warning instead of crashing) |
-| **FRED API** | `api.stlouisfed.org/fred/series/observations` | **15 daily series**: 9 nominal Treasury tenors (`DGS3MO`–`DGS30`), 10Y TIPS real (`DFII10`), 10Y breakeven (`T10YIE`), `EFFR`, `SOFR`, ICE BofA `BAMLC0A0CM` (IG OAS) & `BAMLH0A0HYM2` (HY OAS) | Business-day observations; **760-day** lookback | Requires free `FRED_API_KEY`; 4-attempt exponential backoff on 429/5xx; URL/key never echoed in error logs |
+| **Yahoo Finance** | `yfinance.download(..., auto_adjust=True)` | **70 daily price series**: 5 US indices (`^GSPC`, `^NDX`, `^DJI`, `^RUT`, `^VIX`), 1 volatility regime input (`^VIX3M`), 11 SPDR sectors, 13 industry ETFs, 8 global indices, 11 mega-cap tech stocks, 4 precious metals & GLD (5 series), 2 gold miners, 2 industrial metals, 2 pharma, 4 bond ETFs (total return), breadth (`RSP`, `SPY`), DXY, JPY/INR FX, WTI | Daily dividend/split-adjusted closes; **760-day** lookback (~2 years) | Uses `value_on_or_before(asof)` so timezone/holiday close differences never drop a series; prints >3 days old are flagged **stale**, and US equity/ETF lags on an open SPX day emit a warning |
+| **CBOT Fed Funds Futures** | Yahoo Finance (`ZQ<M><YY>.CBT`) | **10 monthly contracts** (`0` to `9` months ahead from `asof`) | Daily closes over a **65-day** lookback | Implied policy rate computed as `100.0 - close`; optional add-on (failures emit a snapshot warning instead of crashing) |
+| **FRED API** | `api.stlouisfed.org/fred/series/observations` | **15 daily series**: 9 nominal Treasury tenors (`DGS3MO`–`DGS30`), 10Y TIPS real (`DFII10`), 10Y breakeven (`T10YIE`), `EFFR`, `SOFR`, ICE BofA `BAMLC0A0CM` (IG OAS) & `BAMLH0A0HYM2` (HY OAS) | Business-day observations; **760-day** lookback | Requires free `FRED_API_KEY`; 1 initial request + 4 exponential-backoff retries on 429/5xx; URL/key never echoed in error logs |
 | **FRED Macro Pulse** | `api.stlouisfed.org/fred/series/observations` | **8 macro & stress series**: Initial Claims (`ICSA`), Payrolls (`PAYEMS`), Unemployment (`UNRATE`), CPI (`CPIAUCSL`), Core CPI (`CPILFESL`), Core PCE (`PCEPILFE`), Chicago Fed `NFCI`, St. Louis Fed `STLFSI4` | Weekly / monthly releases; **4-year** lookback | Non-daily cadence detected automatically (`median gap > 20 days`); uses latest revised FRED series |
 | **U.S. Treasury** | `home.treasury.gov` daily curve CSVs | **10 yield series** (`3 Mo`–`30 Yr` nominal + `10 YR` real) plus derived `be10` (`ust10 - real10`) | Daily curve top-up for dates after FRED's last print up to `asof` | Compensates for FRED's ~1-day H.15 lag; patched prints marked **P** (preliminary). If Treasury.gov returns 404/error, skips gracefully with a warning |
 | **CFTC COT** | `publicreporting.cftc.gov/resource/{dataset}.json` | **4 positioning series**: Gold managed money (`72hh-3qpy`), 10y T-note leveraged funds, S&P 500 e-mini leveraged funds & asset managers (`gpe5-46if`) | Weekly Tuesday positions (released Fridays); **3-year + 2-week** lookback | Duplicate report dates summed safely; computes `net = long - short` and `% of open interest` (`net / oi * 100`) |
@@ -102,7 +102,7 @@ flowchart TD
 
     subgraph L2["Second-Layer Engines (analytics.py & metrics.py)"]
         REG["8-Signal Market Regime [-8 to +8]<br/>Trend, Breadth, VIX, Term Structure, Credit, 2Y Policy<br/>>= +3 Risk-on | <= -3 Risk-off | 52w weekly history"]:::engine
-        SETUP["50-Day Setup & Rotation Screen (26 ETFs)<br/>50d range width pctile over 504d + 4w/13w RS vs SPX<br/>Breaking out | Coiled | Basing | Breaking down"]:::engine
+        SETUP["50-Day Setup & Rotation Screen (26 ETFs)<br/>50d range width pctile over 504d + 4w/13w RS vs SPX<br/>Breaking out | Coiled | Basing | Uptrend | Breaking down"]:::engine
         MACRO["Macro, Fed Path & Positioning<br/>Macro level/diff/yoy | ZQ hikes vs EFFR<br/>CFTC net % OI + 3-year rolling percentile"]:::engine
         DIV["Diversification & Watch Scorecard<br/>52w weekly corr vs base | Ann. vol | 2Y max DD<br/>Evaluates prior week's watch.json triggers"]:::engine
     end
@@ -119,13 +119,13 @@ flowchart TD
 - **8-Signal Rules-Based Market Regime (`regime_signals`):** Each week (and recomputed historically across the prior 52 Fridays for regime flip tracking) scores eight non-optimized rules (`+1` supportive, `0` neutral, `-1` caution), yielding an aggregate score in `[-8, +8]` (`>= +3` **Risk-on**, `<= -3` **Risk-off**, otherwise **Mixed / transitional**):
   1. **Long-term trend:** S&P 500 vs 200-day SMA and 20-day slope of the 200-day SMA.
   2. **Short-term trend:** S&P 500 vs 50-day SMA (`±1%` neutral band).
-  3. **Drawdown:** S&P 500 vs 52-week high (`>-5%` supportive, `-5%` to `-10%` neutral, `<-10%` caution).
+  3. **Drawdown:** S&P 500 vs 52-week high (`>-5%` supportive, `-5%` to `>-10%` neutral, `<=-10%` caution).
   4. **Breadth:** Share of the **11** S&P 500 sector ETFs trading above their 200-day SMA (`>=70%` supportive, `<40%` caution).
   5. **Volatility:** VIX spot level (`<18` supportive, `18–25` neutral, `>25` caution).
   6. **Volatility term structure:** `VIX / VIX3M` ratio (`<0.90` contango/supportive, `>1.00` backwardation/caution).
   7. **Credit:** 4-week change in ICE BofA US High-Yield OAS (`<-15 bp` supportive, `>+25 bp` caution).
   8. **Monetary policy:** 3-month change in the 2-year Treasury yield (`<-25 bp` supportive, `>+25 bp` caution).
-- **50-Day Consolidation & Setup Screen (`setup_metrics` / `classify_setup`):** Screens **26** sector, industry, and gold-miner ETFs by computing their 50-trading-day rolling price range width (`(max - min) / midpoint`), ranking its tightness percentile over **504 trading days** (~2 years), measuring 4-week and 13-week relative strength vs the S&P 500 (`Leading`, `Weakening`, `Improving`, `Lagging`), and classifying setups deterministically (`Breaking out`, `Coiled near highs`, `Basing, RS turning up`, `Coiled near lows`, `Breaking down`, `Uptrend`).
+- **50-Day Consolidation & Setup Screen (`setup_metrics` / `classify_setup`):** Screens **26** sector, industry, and gold-miner ETFs by computing their 50-trading-day rolling price range width (`(max - min) / midpoint`), ranking pre-breakout tightness percentile over **504 trading days** (~2 years), measuring 4-week and 13-week relative strength vs the S&P 500 (`Leading`, `Weakening`, `Improving`, `Lagging`, `n/a`), and classifying setups deterministically (`Breaking out`, `Coiled near highs`, `Basing, RS turning up`, `Coiled near lows`, `Breaking down`, `Uptrend`, `No setup`, `n/a`).
 - **10-Year Yield Decomposition:** Breaks weekly nominal 10-year yield moves (`DGS10`) into real yield changes (`DFII10`) and breakeven inflation changes (`T10YIE`).
 
 ---
@@ -141,11 +141,11 @@ flowchart LR
     classDef pub fill:#e0e7ff,stroke:#4f46e5,color:#1e1b4b
 
     FACTS["mr facts<br/>Exports immutable numbers & regime flips"]:::data
-    PERM["Scoped Agent Runtime<br/>Allowed shell: uv run mr ...<br/>Denied: .env, arbitrary bash"]:::gov
-    WRITE["Agent Outputs (4 files only)<br/>narrative.md, watch.json,<br/>threads.json, map.json"]:::gov
-    GUARD["Guard / mr verify<br/>Snapshots src/, config/, prompts/, forecasts/<br/>Reverts any unauthorized edits after each call"]:::gov
-    CHECK["mr check Validator<br/>- 14 required H2 sections, <= 3,100 words<br/>- >= 10 resolved publisher URLs (0 redirects)<br/>- Covers all |z|>=2 moves, flips, big tech movers<br/>- Injects snapshot moves into map.json asset nodes"]:::gov
-    RENDER["mr render / mr publish<br/>Plotly + Mermaid static HTML<br/>Strips local refresh controls & /api/ tokens"]:::pub
+    PERM["Scoped Agent Runtime<br/>Allowed shell: safe uv run mr subcommands<br/>Denied: .env, privileged mr commands, arbitrary bash"]:::gov
+    WRITE["Agent Outputs (4 files + optional notes)<br/>narrative.md, watch.json,<br/>threads.json, map.json"]:::gov
+    GUARD["Guard / mr verify<br/>Snapshots code, configs, prompts, data inputs, forecasts<br/>Reverts unauthorized edits & blocks symlinks"]:::gov
+    CHECK["check.py & storymap.py (mr check)<br/>- 15 required H2 sections, <= 3,100 words<br/>- >= 10 resolved publisher URLs (0 redirects)<br/>- Covers all |z|>=2 moves, flips, big tech movers<br/>- Validates map.json schema (mr render fills moves)"]:::gov
+    RENDER["mr render / mr publish<br/>Sanitized Plotly + Mermaid static HTML<br/>Strips local refresh controls & /api/ tokens"]:::pub
 
     FACTS --> PERM --> WRITE --> GUARD --> CHECK
     CHECK -->|"0 errors"| RENDER
@@ -154,9 +154,9 @@ flowchart LR
 
 Key controls in [`jobs.py`](src/market_research/jobs.py), [`check.py`](src/market_research/check.py), [`storymap.py`](src/market_research/storymap.py), [`server.py`](src/market_research/server.py), and [`publish.py`](src/market_research/publish.py):
 
-- **Write-Path Isolation (`Guard` & `mr verify`):** Before an agent executes, `Guard` snapshots all code, configs, prompts, content templates, tests, and frozen forecasts. After each agent invocation (draft, editor pass, fix rounds, forecasting), any edit outside the active week's story files is automatically reverted and archived to `reports/.jobs/<id>/guard/`.
-- **Deterministic Number Injection (`storymap.py`):** In the causal graph (`map.json`), the agent specifies event nodes (with mandatory ISO dates and publisher URLs), channel nodes, and asset keys; Python code fills in the actual 1W/WTD moves from `snapshot.json` and enforces risk-on/risk-off coloring.
-- **Citation & Coverage Auditing (`check.py` & `cli.py`):** Google search grounding redirects (`vertexaisearch.cloud.google.com`) are rejected by `mr check`; agents resolve them solely via `uv run mr resolve`, which reads the HTTP `Location` header for that single host without executing arbitrary web requests. Every `|z| >= 2` move, regime signal flip, and `>= 5%` mega-cap tech move must be discussed.
+- **Write-Path Isolation (`Guard` & `mr verify`):** Before a headless agent executes, `Guard` snapshots `src/`, `prompts/`, `config/`, `content/`, `scripts/`, `tests/`, `benchmarks/`, `forecasts/`, `.agents/`, `.claude/`, root files, `snapshot.json`, `weekly_closes.csv`, and `forecast_inputs.json` (preserving permission modes and blocking symlinks). After each agent invocation, any unauthorized edit is reverted and archived to `reports/.jobs/<id>/guard/`. For interactive runs, `mr fetch` / `mr pulse-fetch` save pre-run SHA-256 baselines under `.cache/verify/` so `mr verify` detects edits across both git-tracked and gitignored paths with strict weekly vs pulse mode separation.
+- **Deterministic Number Injection (`storymap.py`):** In the causal graph (`map.json`), the agent specifies event nodes (with mandatory ISO dates and publisher URLs), channel nodes, and asset keys; `mr check` validates the schema via `storymap.validate()`, and `mr render` injects the actual 1W/WTD moves from `snapshot.json` into Mermaid source with risk-on/risk-off coloring.
+- **Citation & Coverage Auditing (`check.py` & `cli.py`):** Google search grounding redirects (`vertexaisearch.cloud.google.com`) are rejected by `mr check`; agents resolve them solely via `uv run mr resolve`, which reads the HTTP `Location` header for that single host (rejecting dot-segments, userinfo, and private IPs). Every `|z| >= 2` move, regime signal flip, and mega-cap tech move with `|1W| >= 5%` or `|z| >= 1.5` must be discussed.
 - **Local Server & Public Bundle Isolation (`server.py` & `publish.py`):** The local dashboard server binds exclusively to `127.0.0.1`, validates `Host` and `Origin` headers to block DNS rebinding/CSRF, and gates `/api/*` endpoints behind a per-process cryptographic token (`secrets.token_urlsafe(24)`). Public deployments via `mr publish` build a stripped static site (`render_public_site`) omitting local controls, mid-week pulses, and job logs, and emit `robots.txt` (`Disallow: /`).
 
 ---
@@ -193,22 +193,26 @@ Beyond weekly reporting, two secondary modules verify thesis durability and mode
 | [`config/refresh.toml`](config/refresh.toml) | Headless refresh settings (`agy` / `claude` model, effort floor, editor pass, forecast toggle) |
 | [`content/reader_profile.example.md`](content/reader_profile.example.md) | Template reader profile (copy to gitignored `content/reader_profile.md` to customize narrative focus) |
 | [`content/playbook.md`](content/playbook.md) | Educational regime interpretation and deployment framework |
+| [`src/market_research/cli.py`](src/market_research/cli.py) | `mr` CLI entrypoint, agent privilege gate (`MR_AGENT_RUN=1`), and safe grounding-redirect resolver (`mr resolve`) |
 | [`src/market_research/sources.py`](src/market_research/sources.py) | Data ingestion for Yahoo Finance, CBOT ZQ futures, FRED, Treasury.gov CSVs, and CFTC Socrata API |
 | [`src/market_research/metrics.py`](src/market_research/metrics.py) | Daily-to-weekly aggregation, derived series, Z-scores, technicals, 50d setup classification, 8-signal regime engine |
 | [`src/market_research/analytics.py`](src/market_research/analytics.py) | Macro pulse transforms, Fed path pricing, COT percentiles, 52w diversification, regime history/flips, watch scorecard |
 | [`src/market_research/facts.py`](src/market_research/facts.py) | Exports deterministic `mr facts` text sheet for agent grounding |
 | [`src/market_research/check.py`](src/market_research/check.py) | Story validator: structural checks, citation verification, coverage rules, readability limits |
+| [`src/market_research/score.py`](src/market_research/score.py) | `mr score` quantitative quality-proxy comparison against benchmark stories |
 | [`src/market_research/storymap.py`](src/market_research/storymap.py) | Validates `map.json` and compiles Mermaid mind maps and data-annotated causal flowcharts |
 | [`src/market_research/charts.py`](src/market_research/charts.py) | Builds interactive Plotly figures (rebased curves, rotation map, correlation heatmap, yield curve, COT) |
-| [`src/market_research/render.py`](src/market_research/render.py) | Renders local dashboards, artifact fragments, archive index, and stripped static public site |
+| [`src/market_research/render.py`](src/market_research/render.py) & [`templates/`](src/market_research/templates/) | Renders sanitized local dashboards, artifact fragments, archive index, and stripped static public site |
 | [`src/market_research/pulse.py`](src/market_research/pulse.py) | Mid-week pulse data fetch, session-scaled Z-scores, trap/divergence screens, validation, and rendering |
 | [`src/market_research/forecast.py`](src/market_research/forecast.py) | No-look-ahead 2008+ baselines, forecast freezing, Brier/skill scoring, and scorecard page |
 | [`src/market_research/jobs.py`](src/market_research/jobs.py) | Detached job runner, `Guard` snapshot write-lock, and scoped CLI permissions |
 | [`src/market_research/publish.py`](src/market_research/publish.py) | Guarded `auto-weekly` orchestrator, Vercel static deployment, and SMTP weekly email summary |
-| [`src/market_research/server.py`](src/market_research/server.py) | Localhost-only HTTP server (`127.0.0.1:8777`) with Host/Origin checks and per-process token auth |
-| [`src/market_research/verify.py`](src/market_research/verify.py) | `mr verify` git-status boundary check for interactive IDE/app workflow runs |
+| [`src/market_research/server.py`](src/market_research/server.py) | Localhost-only HTTP server (`127.0.0.1:8777`) with Host/Origin/frame checks and per-process token auth |
+| [`src/market_research/launcher.py`](src/market_research/launcher.py) | `mr open` server lifecycle manager (per-port pidfiles, stale-code restart, browser launch) |
+| [`src/market_research/verify.py`](src/market_research/verify.py) | `mr verify` git-status and `.cache/` SHA-256 baseline boundary check for interactive runs |
+| [`scripts/`](scripts/) & [`.claude/launch.json`](.claude/launch.json) | Desktop/app-grid launcher scripts and `mr-serve` IDE launch configuration |
 | [`prompts/`](prompts/) & [`.agents/workflows/`](.agents/workflows/) | Canonical prompts (`weekly_refresh.md`, `editor_review.md`, `pulse.md`, `forecast.md`) and Antigravity workflows |
-| [`tests/`](tests/) | Offline pytest suite covering metrics, analytics, validation, story maps, pulse traps, forecasting, publishing, and security |
+| [`tests/`](tests/) | Offline pytest suite covering metrics, ingestion, analytics, validation, story maps, pulse traps, forecasting, publishing, and security |
 
 ---
 
@@ -231,12 +235,20 @@ Optional environment variables in [`.env.example`](.env.example):
 ### Running & Testing
 
 ```bash
-# Launch local dashboard (starts 127.0.0.1:8777 if needed and opens latest week)
+# Launch local dashboard (starts 127.0.0.1:8777 if needed and opens latest week) or run server directly
 uv run mr open
+uv run mr serve --port 8777
 
-# Manual weekly data + facts + validation + render pipeline
+# Manual weekly data + facts + validation + render + quality score pipeline (`mr weekly` runs fetch + render)
 uv run mr fetch && uv run mr facts
 uv run mr check && uv run mr render
+uv run mr weekly
+uv run mr score
+
+# Interactive workflow helpers (filled prompts, grounding redirect resolution, and boundary verification)
+uv run mr prompt weekly
+uv run mr resolve https://vertexaisearch.cloud.google.com/grounding-api-redirect/...
+uv run mr verify
 
 # Mid-week pulse (Mon–Thu NY close)
 uv run mr pulse-fetch --asof 2026-11-25
@@ -247,9 +259,11 @@ uv run mr pulse-check --asof 2026-11-25 && uv run mr pulse-render --asof 2026-11
 uv run mr forecast-fetch && uv run mr forecast-facts
 uv run mr forecast-check && uv run mr forecast-issue && uv run mr forecast-score
 
-# Build & deploy stripped public static bundle to Vercel (and optionally send summary email)
+# Build & deploy stripped public static bundle to Vercel, send email summary, or run full headless Saturday flow
 uv run mr publish
 uv run mr publish --email
+uv run mr email
+uv run mr auto-weekly
 
 # Run full offline test suite
 uv run pytest

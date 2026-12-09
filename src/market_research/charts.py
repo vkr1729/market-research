@@ -67,7 +67,7 @@ SETUP_COLORS = {"Breaking out": GREEN, "Coiled near highs": TEAL, "Basing, RS tu
 def rotation(rows: list[dict], keys: list[str]) -> go.Figure:
     """Relative-rotation style map: 13-week vs 4-week return relative to the S&P 500."""
     by_key = {r["key"]: r for r in rows}
-    pts = [by_key[k] for k in keys if by_key[k].get("rs_13w") is not None and by_key[k].get("rs_4w") is not None]
+    pts = [r for k in keys if (r := by_key.get(k)) and r.get("rs_13w") is not None and r.get("rs_4w") is not None]
     fig = go.Figure()
     for setup in dict.fromkeys(r["setup"] for r in pts):
         grp = [r for r in pts if r["setup"] == setup]
@@ -75,7 +75,7 @@ def rotation(rows: list[dict], keys: list[str]) -> go.Figure:
             x=[r["rs_13w"] for r in grp], y=[r["rs_4w"] for r in grp], mode="markers+text", name=setup,
             text=[r["symbol"] for r in grp], textposition="top center", textfont=dict(size=10),
             marker=dict(size=10, color=SETUP_COLORS.get(setup, "#9ca3af")),
-            customdata=[[r["label"], r.get("range_pctile")] for r in grp],
+            customdata=[[r["label"], r.get("range_pctile") if r.get("range_pctile") is not None else float("nan")] for r in grp],
             hovertemplate="%{customdata[0]}<br>13w vs SPX %{x:+.1f} pts<br>4w vs SPX %{y:+.1f} pts"
                           "<br>50d range tightness pctile %{customdata[1]:.0f}<extra></extra>",
         )
@@ -130,7 +130,8 @@ def decomp_10y(decomp: dict) -> go.Figure:
     vals = [decomp.get("nominal_bp"), decomp.get("real_bp"), decomp.get("breakeven_bp")]
     fig = go.Figure(go.Bar(
         x=names, y=vals, marker_color=[BLUE, PURPLE, ORANGE],
-        text=[f"{v:+.0f} bp" if v is not None else "n/a" for v in vals], textposition="outside", cliponaxis=False,
+        text=[f"{v:+.0f} bp" if v is not None and not pd.isna(v) else "n/a" for v in vals],
+        textposition="outside", cliponaxis=False,
     ))
     return _base(fig, height=260, hovermode=False, showlegend=False, yaxis=dict(title="1-week change, bp", zeroline=True))
 
@@ -260,9 +261,17 @@ def dynamic(spec: str, snapshot: dict, weekly: pd.DataFrame) -> go.Figure | None
     keys = [k.strip() for k in parts[1].split(",") if k.strip() in weekly]
     if not keys:
         return None
-    weeks = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else (53 if parts[0] == "rebased" else 105)
+    if len(parts) > 2:
+        if not parts[2].isdigit() or int(parts[2]) <= 0:
+            return None
+        weeks = int(parts[2])
+    else:
+        weeks = 53 if parts[0] == "rebased" else 105
     if parts[0] == "rebased":
         return rebased(weekly, keys, labels, weeks)
+    unit_set = {units.get(k) for k in keys if k in units}
+    if len(unit_set) > 1:
+        return None
     scale = 100.0 if all(units.get(k) == "spread" for k in keys) else 1.0
     title = "bp" if scale == 100.0 else ("%" if all(units.get(k) == "yield" for k in keys) else "")
     return line_keys(weekly, keys, labels, weeks, scale, title)

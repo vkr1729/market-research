@@ -95,7 +95,7 @@ def test_build_snapshot_end_to_end():
         Instrument("ust2", "2-year", "DGS2", "fred", "rates", "yield", 2),
         Instrument("ust10", "10-year", "DGS10", "fred", "rates", "yield", 10),
     ]
-    snap, weekly = m.build_snapshot(daily, insts, {"order": [], "labels": {}}, pd.Timestamp("2026-11-27"))
+    snap, _ = m.build_snapshot(daily, insts, {"order": [], "labels": {}}, pd.Timestamp("2026-11-27"))
     keys = {r["key"] for r in snap["instruments"]}
     assert {"gold", "silver", "ust2", "ust10", "gold_silver", "us2s10s"} <= keys
     s2s10 = next(r for r in snap["instruments"] if r["key"] == "us2s10s")
@@ -184,3 +184,63 @@ def test_treasury_topup_failure_is_a_warning(monkeypatch):
     out, patched = sources.treasury_topup(fred, inst, pd.Timestamp("2026-12-03"), problems)
     assert patched == {} and out["ust10"].iloc[-1] == 4.2
     assert problems and "HTTP 404" in problems[0]
+
+
+def test_metrics_edge_cases_h8_h12_m12_m13_m14_m15():
+    # M-20: TZ conversion in default_asof
+    sg = ZoneInfo("Asia/Singapore")
+    assert m.default_asof(datetime(2026, 12, 5, 6, 0, tzinfo=sg)) == pd.Timestamp("2026-12-04")
+
+    # M-14: flat price series RSI = 50.0
+    assert m.rsi(pd.Series([100.0] * 30)) == pytest.approx(50.0)
+
+    # M-15: zero denominator in ratio() produces NaN instead of inf; H-12: to_jsonable handles inf
+    idx = bdays("2025-01-01", "2026-12-04")
+    zero_df = pd.DataFrame({"gold": 100.0, "silver": 0.0}, index=idx)
+    der = m.add_derived(zero_df)
+    assert der["gold_silver"].isna().all()
+    assert m.to_jsonable({"a": math.inf, "b": -math.inf, "c": math.nan, "d": 1.23456}) == {
+        "a": None, "b": None, "c": None, "d": 1.2346
+    }
+
+    # M-13: NaN vs_200d must not trigger Breaking down; NaN RS -> quadrant "n/a"; pre-breakout coil
+    assert m.classify_setup({"vs_200d": math.nan, "range_pctile": 50.0, "range_pos": 0.01, "rs_4w": 0.0, "rs_13w": 0.0}) == "No setup"
+    assert m.classify_setup({"vs_200d": -3.0, "range_pctile": 50.0, "range_pos": 0.01, "rs_4w": 0.0, "rs_13w": 0.0}) == "Breaking down"
+    n = len(idx)
+    coil = np.concatenate([np.linspace(100, 150, n - 55), 150 + np.sin(np.arange(54)) * 0.2, [170.0]])
+    s_break = pd.Series(coil, index=idx)
+    spx_s = pd.Series(np.linspace(100, 120, n), index=idx)
+    sm = m.setup_metrics(s_break, spx_s, idx[-1]) | {"vs_200d": 12.0}
+    assert m.classify_setup(sm) == "Breaking out"
+
+    # H-8 & M-15: lag warning on open SPX day, common-date decomp_10y, prelim on derived spreads
+    daily = pd.DataFrame({
+        "spx": np.linspace(5000, 5200, n),
+        "xlk": np.linspace(200, 220, n),
+        "ust10": np.linspace(4.0, 4.3, n),
+        "ust2": np.linspace(3.8, 4.0, n),
+        "real10": np.linspace(1.8, 2.0, n),
+        "be10": np.linspace(2.2, 2.3, n),
+    }, index=idx)
+    daily.loc[idx[-1], ["xlk", "ust10", "real10"]] = np.nan  # 1-day lag on xlk/ust10/real10 while spx & be10 printed
+    insts = [
+        Instrument("spx", "S&P 500", "^GSPC", "yf", "equities_us", "price"),
+        Instrument("xlk", "Tech", "XLK", "yf", "sectors", "price"),
+        Instrument("ust2", "2y", "DGS2", "fred", "rates", "yield", 2),
+        Instrument("ust10", "10y", "DGS10", "fred", "rates", "yield", 10),
+        Instrument("real10", "10y real", "DFII10", "fred", "rates", "yield"),
+        Instrument("be10", "10y be", "T10YIE", "fred", "rates", "yield"),
+    ]
+    snap, _ = m.build_snapshot(daily, insts, {"order": [], "labels": {}}, idx[-1], patched={"ust10": ["2026-12-03"]})
+    assert any("lagged vs open US session" in w for w in snap["warnings"])
+    us2s10s = next(r for r in snap["instruments"] if r["key"] == "us2s10s")
+    assert us2s10s["prelim"] is True
+    # decomp_10y aligned on common last date idx[-2] (2026-12-03) so nominal == real + breakeven
+    d10 = snap["decomp_10y"]
+    assert d10["nominal_bp"] == pytest.approx(d10["real_bp"] + d10["breakeven_bp"], abs=0.2)
+
+    # M-12: regime_signals skips missing Credit history and null real10 cleanly, scales threshold
+    short_daily = pd.DataFrame({"hy_oas": [3.0, 3.0]}, index=idx[-2:])
+    reg = m.regime_signals(short_daily, {"hy_oas": {"last": 3.0}, "ust2": {"last": 4.0, "chg_3m": -30.0}}, idx[-1])
+    assert [s["name"] for s in reg["signals"]] == ["Monetary policy"]
+    assert reg["label"] == "Risk-on"  # 1/1 scaled cutoff == 1

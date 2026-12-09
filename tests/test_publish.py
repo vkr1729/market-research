@@ -215,6 +215,72 @@ def test_build_email_bodies_rejects_unsafe_live_url_and_sanitizes_html():
     assert "javascript:alert(3)" not in plain
 
 
+def test_send_email_ssl_port_465_and_timeouts(tmp_path, monkeypatch, sample_w48):
+    reports = tmp_path / "reports"
+    shutil.copytree(sample_w48, reports / "2026-W48")
+    monkeypatch.setenv("SMTP_SERVER", "smtp.example.com")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USERNAME", "u")
+    monkeypatch.setenv("SMTP_PASSWORD", "p")
+    monkeypatch.setenv("SENDER_EMAIL", "u@example.com")
+    monkeypatch.setenv("RECIPIENT_EMAIL", "r@example.com")
+
+    used_ssl = []
+
+    class _FakeSSL:
+        def __init__(self, host, port, timeout=None, context=None):
+            used_ssl.append((host, port, timeout))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def login(self, u, p):
+            pass
+
+        def send_message(self, msg):
+            pass
+
+    monkeypatch.setattr(publish.smtplib, "SMTP_SSL", _FakeSSL)
+    publish.send_email(pd.Timestamp("2026-11-27"), reports_dir=reports, env_file=None)
+    assert used_ssl == [("smtp.example.com", 465, 30)]
+
+    # wait_for_network timeout
+    monkeypatch.setattr(publish.socket, "create_connection", lambda *a, **kw: (_ for _ in ()).throw(OSError("down")))
+    assert publish.wait_for_network(timeout_s=0, interval_s=0) is False
+
+    # deploy_vercel timeout
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("<html></html>")
+    monkeypatch.setenv("VERCEL_TOKEN", "tok")
+    monkeypatch.setattr(publish.time, "sleep", lambda _s: None)
+
+    class _PollSession:
+        def __init__(self):
+            self.headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, **kw):
+            if url.endswith("/v2/files"):
+                return _FakeResp(200, {})
+            return _FakeResp(200, {"id": "d1", "projectId": "p1", "url": "x.vercel.app", "readyState": "BUILDING"})
+
+        def get(self, url, **kw):
+            return _FakeResp(200, {"id": "d1", "readyState": "BUILDING"})
+
+    monkeypatch.setattr(publish.requests, "Session", _PollSession)
+    with pytest.raises(TimeoutError, match="Timed out"):
+        publish.deploy_vercel(site, project="custom", timeout_s=0, env_file=None)
+
+
 def test_send_email_formats_summary_and_sends_smtp(tmp_path, monkeypatch, sample_w48):
     reports = tmp_path / "reports"
     shutil.copytree(sample_w48, reports / "2026-W48")

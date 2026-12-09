@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -39,9 +40,14 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
     snap_path = week_dir / "snapshot.json"
     if not snap_path.exists():
         return [f"{week_dir.name}: snapshot.json missing — run `mr fetch` first"], []
-    s = json.loads(snap_path.read_text())
-    asof = pd.Timestamp(s["asof"])
-    by_key = {r["key"]: r for r in s["instruments"]}
+    try:
+        s = json.loads(snap_path.read_text(encoding="utf-8"))
+        if not isinstance(s, dict):
+            return [f"{week_dir.name}: snapshot.json must be a JSON object"], []
+        asof = pd.Timestamp(s["asof"])
+    except (json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
+        return [f"{week_dir.name}: invalid snapshot.json ({exc})"], []
+    by_key = {r["key"]: r for r in s.get("instruments", [])}
 
     # ---- narrative ----
     nar = week_dir / "narrative.md"
@@ -49,18 +55,22 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
         errors.append("narrative.md missing")
         text = ""
     else:
-        text = nar.read_text()
+        text = nar.read_text(encoding="utf-8")
     secs = split_sections(text)
     for sid in REQUIRED_SECTIONS:
         if sid not in secs:
-            errors.append(f"narrative.md: missing section for '{sid}' (see CLAUDE.md for the exact H2 headings)")
+            errors.append(f"narrative.md: missing section for '{sid}' (see prompts/weekly_refresh.md for the exact H2 headings)")
     if "thesis" in secs and word_count(secs["thesis"]["raw"]) > 60:
         warnings.append("Thesis is longer than 60 words — make it one or two sentences.")
     events = parse_timeline(secs.get("timeline", {}).get("raw", ""))
     if "timeline" in secs and len(events) < 3:
         errors.append("Timeline needs at least 3 bullets that start with an ISO date (**YYYY-MM-DD** — ...).")
     for e in events:
-        d = pd.Timestamp(e["date"])
+        try:
+            d = pd.Timestamp(e["date"])
+        except (ValueError, TypeError):
+            errors.append(f"Timeline has invalid ISO date '{e['date']}'.")
+            continue
         if d > asof + pd.Timedelta(days=3) or d < asof - pd.Timedelta(days=45):
             warnings.append(f"Timeline date {e['date']} is far from the as-of date {s['asof']}.")
     chains = parse_chains(secs.get("transmission", {}).get("raw", ""))
@@ -77,9 +87,16 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
             continue
         parts = spec.split(":")
         if parts[0] in ("rebased", "line") and len(parts) >= 2:
-            bad = [k for k in parts[1].split(",") if k.strip() not in by_key]
-            if bad:
-                errors.append(f"Shortcode {{{{chart:{spec}}}}} references unknown keys: {', '.join(bad)}")
+            keys_part = [k.strip() for k in parts[1].split(",") if k.strip()]
+            bad = [k for k in keys_part if k not in by_key]
+            if not keys_part or bad:
+                errors.append(f"Shortcode {{{{chart:{spec}}}}} references unknown keys: {', '.join(bad or ['(empty)'])}")
+            if len(parts) > 2 and (not parts[2].isdigit() or int(parts[2]) <= 0):
+                errors.append(f"Shortcode {{{{chart:{spec}}}}} has invalid week count '{parts[2]}' (must be > 0)")
+            if parts[0] == "line" and not bad and keys_part:
+                units = {by_key[k]["unit"] for k in keys_part}
+                if len(units) > 1:
+                    errors.append(f"Shortcode {{{{chart:{spec}}}}} mixes incompatible units ({', '.join(sorted(units))})")
         else:
             errors.append(f"Unknown chart shortcode {{{{chart:{spec}}}}}")
     links = re.findall(r"\]\((https?://[^)\s]+)\)", text)
@@ -93,7 +110,7 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
                       f"via `uv run mr resolve <url> ...`.")
     words = word_count(text)
     if words > 3100:
-        errors.append(f"Narrative is {words} words; cut to 2,000–2,800 (max 3,000) so the week stays a 60–90 minute read.")
+        errors.append(f"Narrative is {words} words; cut to 2,000–2,800 (max 3,100) so the week stays a 60–90 minute read.")
     elif text and words < 1200:
         warnings.append(f"Narrative is only {words} words; sections may be too thin.")
     known = _known_numbers(s)
@@ -111,11 +128,18 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
         errors.append("watch.json missing")
     else:
         try:
-            w = json.loads(watch.read_text())
-            items = w.get("items", [])
-            if not 5 <= len(items) <= 12:
+            w = json.loads(watch.read_text(encoding="utf-8"))
+            if not isinstance(w, dict) or not isinstance(w.get("items"), list):
+                errors.append("watch.json must be an object with an 'items' list")
+                items = []
+            else:
+                items = w["items"]
+            if isinstance(w, dict) and isinstance(w.get("items"), list) and not 5 <= len(items) <= 12:
                 warnings.append(f"watch.json has {len(items)} items; aim for 6–10.")
             for it in items:
+                if not isinstance(it, dict):
+                    errors.append("watch.json: each item must be an object")
+                    continue
                 key, op, lvl = it.get("key"), it.get("op"), it.get("level")
                 tag = it.get("label", key)
                 if key not in by_key:
@@ -123,8 +147,8 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
                     continue
                 if op not in WATCH_OPS:
                     errors.append(f"watch.json: op '{op}' must be one of {sorted(WATCH_OPS)} ({tag})")
-                if not isinstance(lvl, (int, float)):
-                    errors.append(f"watch.json: level must be a number ({tag})")
+                if not isinstance(lvl, (int, float)) or isinstance(lvl, bool) or not math.isfinite(lvl):
+                    errors.append(f"watch.json: level must be a finite number ({tag})")
                     continue
                 r, cur = by_key[key], by_key[key].get("last")
                 if cur is None:
@@ -136,7 +160,7 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
                 elif r["unit"] == "yield":
                     if abs(lvl - cur) > 1.5:
                         errors.append(f"watch.json: {tag} level {lvl} looks wrong — yields are written in % (current {cur:.2f})")
-                elif abs(lvl / cur - 1) > 0.35:
+                elif cur != 0 and abs(lvl / cur - 1) > 0.35:
                     errors.append(f"watch.json: {tag} level {lvl} is >35% from the current {cur:,.2f}")
                 if not it.get("why"):
                     warnings.append(f"watch.json: add a 'why' for {tag}")
@@ -149,7 +173,7 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
         errors.append("map.json missing — write the mind map and the cause-and-effect graph (see prompts/weekly_refresh.md)")
     else:
         try:
-            m = json.loads(mp.read_text())
+            m = json.loads(mp.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             errors.append(f"map.json is not valid JSON: {exc}")
         else:
@@ -165,18 +189,29 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
         errors.append("threads.json missing")
     else:
         try:
-            t = json.loads(th.read_text())
-            threads = t.get("threads", [])
-            if not 3 <= len(threads) <= 8:
+            t = json.loads(th.read_text(encoding="utf-8"))
+            if not isinstance(t, dict) or not isinstance(t.get("threads"), list):
+                errors.append("threads.json must be an object with a 'threads' list")
+                threads = []
+            else:
+                threads = t["threads"]
+            if isinstance(t, dict) and isinstance(t.get("threads"), list) and not 3 <= len(threads) <= 8:
                 warnings.append(f"threads.json has {len(threads)} threads; aim for 4–7.")
             for x in threads:
+                if not isinstance(x, dict):
+                    errors.append("threads.json: each thread must be an object")
+                    continue
                 for f in ("id", "title", "status", "since", "updates"):
                     if f not in x:
                         errors.append(f"threads.json: thread missing '{f}' ({x.get('title', x.get('id'))})")
                 if x.get("status") not in THREAD_STATUSES:
                     errors.append(f"threads.json: status '{x.get('status')}' must be one of {sorted(THREAD_STATUSES)}")
-                ups = x.get("updates") or []
-                if x.get("status") != "resolved" and (not ups or ups[-1].get("week") != s["week"]):
+                ups = x.get("updates")
+                if not isinstance(ups, list):
+                    errors.append(f"threads.json: '{x.get('title')}' 'updates' must be a list")
+                    continue
+                last_up = ups[-1] if ups and isinstance(ups[-1], dict) else {}
+                if x.get("status") != "resolved" and last_up.get("week") != s["week"]:
                     errors.append(f"threads.json: '{x.get('title')}' needs an update for {s['week']} as its last entry")
         except json.JSONDecodeError as exc:
             errors.append(f"threads.json is not valid JSON: {exc}")
@@ -259,7 +294,14 @@ def coverage_errors(s: dict, secs: dict, text: str, week_dir: Path, warnings: li
     # 5. Timeline anchors the week: at least 3 distinct dates inside Mon–Fri.
     days = {d["date"] for d in s.get("week_days", [])}
     from .render import parse_timeline
-    inweek = {e["date"] for e in parse_timeline(sec("timeline"))} & days
+    inweek: set[str] = set()
+    for e in parse_timeline(sec("timeline")):
+        try:
+            pd.Timestamp(e["date"])
+        except (ValueError, TypeError):
+            continue
+        if e["date"] in days:
+            inweek.add(e["date"])
     if sec("timeline") and len(inweek) < 3:
         errs.append(f"Timeline has events on only {len(inweek)} trading days of the week; cover at least 3.")
 
@@ -310,7 +352,7 @@ def coverage_errors(s: dict, secs: dict, text: str, week_dir: Path, warnings: li
         warnings.append(f"{text.count('{{chart:')} charts embedded in the story; keep it to the 3–6 that carry the argument.")
 
     # Softer signals.
-    if text.count("**Read.**") + text.count("Read.") < 4:
+    if text.count("Read.") < 4:
         warnings.append("Use a labelled **Read.** interpretation in at least 4 sections.")
     if s.get("watch_scorecard", {}).get("items") and "watch" not in (sec("brief") + sec("regime") + sec("calendar")).lower():
         warnings.append("Mention how last week's watch-list levels played out (brief, regime or next week).")

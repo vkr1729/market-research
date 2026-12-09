@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,12 +52,47 @@ def load_universe(path: Path) -> tuple[list[Instrument], dict]:
     return instruments, cfg["groups"]
 
 
-def fetch_yahoo(instruments: list[Instrument], start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-    """Daily closes (dividend/split adjusted) keyed by instrument key. `end` is inclusive."""
+def _yf_download(tickers: list[str], **kwargs) -> pd.DataFrame:
     import yfinance as yf
 
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            raw = yf.download(tickers, **kwargs)
+            if raw is not None and not raw.empty:
+                return raw
+        except Exception as exc:  # noqa: BLE001 — yfinance raises varied network/parse errors
+            last_exc = exc
+        if attempt < 2:
+            time.sleep(0.5 * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
+    return pd.DataFrame()
+
+
+def _normalize_yf_close(raw: pd.DataFrame, symbol_map: dict[str, str]) -> pd.DataFrame:
+    if raw is None or raw.empty:
+        return pd.DataFrame(index=pd.DatetimeIndex([]), columns=list(symbol_map.values()))
+    if isinstance(raw.columns, pd.MultiIndex):
+        close = raw["Close"].rename(columns=symbol_map)
+    elif "Close" in raw.columns:
+        only_sym = next(iter(symbol_map))
+        close = raw[["Close"]].rename(columns={"Close": symbol_map[only_sym]})
+    else:
+        return pd.DataFrame(index=pd.DatetimeIndex([]), columns=list(symbol_map.values()))
+    idx = pd.to_datetime(close.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert("America/New_York").tz_localize(None)
+    close.index = idx.normalize()
+    return close.reindex(columns=list(symbol_map.values()))
+
+
+def fetch_yahoo(instruments: list[Instrument], start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    """Daily closes (dividend/split adjusted) keyed by instrument key. `end` is inclusive."""
     symbols = {i.symbol: i.key for i in instruments if i.source == "yf"}
-    raw = yf.download(
+    if not symbols:
+        return pd.DataFrame(index=pd.DatetimeIndex([]))
+    raw = _yf_download(
         list(symbols),
         start=start.strftime("%Y-%m-%d"),
         end=(end + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
@@ -64,10 +100,7 @@ def fetch_yahoo(instruments: list[Instrument], start: pd.Timestamp, end: pd.Time
         progress=False,
         threads=True,
     )
-    close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]]
-    close = close.rename(columns=symbols)
-    close.index = pd.to_datetime(close.index).tz_localize(None).normalize()
-    return close.reindex(columns=list(symbols.values()))
+    return _normalize_yf_close(raw, symbols)
 
 
 def _session() -> requests.Session:
@@ -100,34 +133,48 @@ def fetch_fred_series(series_id: str, start: pd.Timestamp, api_key: str, session
     if resp.status_code != 200:
         # Never echo the request URL: it carries the API key.
         raise RuntimeError(f"FRED {series_id}: HTTP {resp.status_code}: {resp.text[:200]}")
-    obs = resp.json().get("observations", [])
-    s = pd.Series(
-        {pd.Timestamp(o["date"]): float(o["value"]) for o in obs if o["value"] not in (".", "")},
-        dtype="float64",
-    )
-    return s.sort_index()
+    try:
+        obs = resp.json().get("observations", [])
+    except ValueError:
+        raise RuntimeError(f"FRED {series_id}: invalid JSON response") from None
+    pts = {pd.Timestamp(o["date"]): float(o["value"]) for o in obs if o.get("value") not in (".", "", None)}
+    if not pts:
+        return pd.Series(dtype="float64", index=pd.DatetimeIndex([]))
+    return pd.Series(pts, dtype="float64").sort_index()
 
 
 def fetch_fred(instruments: list[Instrument], start: pd.Timestamp) -> pd.DataFrame:
     api_key = os.environ.get("FRED_API_KEY", "").strip()
     if not api_key:
         raise SystemExit("FRED_API_KEY is not set. Copy .env.example to .env and add your free FRED key.")
-    session = _session()
-    cols = {i.key: fetch_fred_series(i.symbol, start, api_key, session) for i in instruments if i.source == "fred"}
+    fred_insts = [i for i in instruments if i.source == "fred"]
+    if not fred_insts:
+        return pd.DataFrame(index=pd.DatetimeIndex([]))
+    with _session() as session:
+        cols = {i.key: fetch_fred_series(i.symbol, start, api_key, session) for i in fred_insts}
     return pd.DataFrame(cols)
 
 
 def fetch_treasury_curve(kind: str, years: list[int]) -> pd.DataFrame:
     frames = []
-    for year in years:
-        resp = requests.get(TREASURY_URL.format(year=year, kind=kind), timeout=30)
-        resp.raise_for_status()
-        if not resp.text.strip():
-            continue
-        df = pd.read_csv(io.StringIO(resp.text))
-        df.index = pd.to_datetime(df.pop("Date"), format="%m/%d/%Y")
-        frames.append(df)
+    last_exc: Exception | None = None
+    with _session() as session:
+        for year in years:
+            try:
+                resp = session.get(TREASURY_URL.format(year=year, kind=kind), timeout=30)
+                resp.raise_for_status()
+                if not resp.text.strip():
+                    continue
+                df = pd.read_csv(io.StringIO(resp.text))
+                df.index = pd.to_datetime(df.pop("Date"), format="%m/%d/%Y")
+                for col in df.columns:
+                    df[col] = pd.to_numeric(df[col], errors="coerce")
+                frames.append(df)
+            except (requests.RequestException, ValueError, KeyError, pd.errors.ParserError) as exc:
+                last_exc = exc
     if not frames:
+        if last_exc is not None:
+            raise last_exc
         return pd.DataFrame()
     return pd.concat(frames).sort_index()
 
@@ -160,7 +207,7 @@ def treasury_topup(
         if curve is None or curve.empty or column not in curve:
             continue
         last = fred[key].last_valid_index() if key in fred else None
-        extra = curve[column].dropna()
+        extra = pd.to_numeric(curve[column], errors="coerce").dropna()
         extra = extra[(extra.index <= asof) & ((last is None) | (extra.index > last))]
         for date, value in extra.items():
             fred.loc[date, key] = float(value)
@@ -185,13 +232,26 @@ def load_config(path: Path) -> dict:
         return tomllib.load(f)
 
 
-def fetch_fred_macro(specs: list[dict], start: pd.Timestamp) -> pd.DataFrame:
+def fetch_fred_macro(specs: list[dict], start: pd.Timestamp, problems: list[str] | None = None) -> pd.DataFrame:
     """Non-daily FRED series (claims, CPI, payrolls, financial-conditions indices), raw levels."""
     api_key = os.environ.get("FRED_API_KEY", "").strip()
     if not api_key:
         raise SystemExit("FRED_API_KEY is not set. Copy .env.example to .env and add your free FRED key.")
-    session = _session()
-    return pd.DataFrame({m["key"]: fetch_fred_series(m["symbol"], start, api_key, session) for m in specs})
+    if not specs:
+        return pd.DataFrame(index=pd.DatetimeIndex([]))
+    cols: dict[str, pd.Series] = {}
+    errors: list[str] = []
+    with _session() as session:
+        for m in specs:
+            try:
+                cols[m["key"]] = fetch_fred_series(m["symbol"], start, api_key, session)
+            except (RuntimeError, ValueError) as exc:
+                errors.append(str(exc))
+                if problems is not None:
+                    problems.append(str(exc))
+    if not cols and errors:
+        raise RuntimeError("; ".join(errors))
+    return pd.DataFrame(cols)
 
 
 # ---------------- Fed funds futures (CBOT ZQ, via Yahoo) ----------------
@@ -207,19 +267,22 @@ def fed_futures_symbols(asof: pd.Timestamp, months_ahead: int) -> dict[str, str]
     return out
 
 
-def fetch_fed_futures(asof: pd.Timestamp, months_ahead: int, lookback_days: int = 45) -> pd.DataFrame:
+def fetch_fed_futures(asof: pd.Timestamp, months_ahead: int, lookback_days: int = 65) -> pd.DataFrame:
     """Implied average fed funds rate (100 - price) per contract month, daily. Columns = 'YYYY-MM'."""
-    import yfinance as yf
-
     symbols = fed_futures_symbols(asof, months_ahead)
-    raw = yf.download(list(symbols.values()),
-                      start=(asof - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d"),
-                      end=(asof + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
-                      auto_adjust=False, progress=False, threads=True)
-    close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]]
-    close.index = pd.to_datetime(close.index).tz_localize(None).normalize()
+    if not symbols:
+        return pd.DataFrame(index=pd.DatetimeIndex([]))
     inv = {v: k for k, v in symbols.items()}
-    return (100.0 - close.rename(columns=inv)).reindex(columns=list(symbols))
+    raw = _yf_download(
+        list(symbols.values()),
+        start=(asof - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d"),
+        end=(asof + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+        auto_adjust=False,
+        progress=False,
+        threads=True,
+    )
+    close = _normalize_yf_close(raw, inv).reindex(columns=list(symbols))
+    return 100.0 - close
 
 
 # ---------------- CFTC Commitments of Traders ----------------
@@ -228,25 +291,26 @@ COT_URL = "https://publicreporting.cftc.gov/resource/{dataset}.json"
 
 def fetch_cot(specs: list[dict], start: pd.Timestamp) -> dict[str, pd.DataFrame]:
     """Weekly net positions per spec: DataFrame(index=report date, columns=[net, oi, net_pct_oi])."""
-    session = _session()
     out: dict[str, pd.DataFrame] = {}
-    for spec in specs:
-        params = {
-            "$where": f"cftc_contract_market_code='{spec['code']}' AND "
-                      f"report_date_as_yyyy_mm_dd >= '{start:%Y-%m-%d}T00:00:00'",
-            "$select": f"report_date_as_yyyy_mm_dd,{spec['long']},{spec['short']},{spec['oi']}",
-            "$order": "report_date_as_yyyy_mm_dd",
-            "$limit": 5000,
-        }
-        resp = session.get(COT_URL.format(dataset=spec["dataset"]), params=params, timeout=60)
-        resp.raise_for_status()
-        rows = resp.json()
-        if not rows:
-            continue
-        df = pd.DataFrame(rows)
-        df.index = pd.to_datetime(df.pop("report_date_as_yyyy_mm_dd")).dt.normalize()
-        df = df.apply(pd.to_numeric, errors="coerce")
-        df = df.groupby(level=0).sum()  # guard against duplicate rows per date
-        net = df[spec["long"]] - df[spec["short"]]
-        out[spec["key"]] = pd.DataFrame({"net": net, "oi": df[spec["oi"]], "net_pct_oi": net / df[spec["oi"]] * 100})
+    with _session() as session:
+        for spec in specs:
+            params = {
+                "$where": f"cftc_contract_market_code='{spec['code']}' AND "
+                          f"report_date_as_yyyy_mm_dd >= '{start:%Y-%m-%d}T00:00:00'",
+                "$select": f"report_date_as_yyyy_mm_dd,{spec['long']},{spec['short']},{spec['oi']}",
+                "$order": "report_date_as_yyyy_mm_dd",
+                "$limit": 5000,
+            }
+            resp = session.get(COT_URL.format(dataset=spec["dataset"]), params=params, timeout=60)
+            resp.raise_for_status()
+            rows = resp.json()
+            if not rows:
+                continue
+            df = pd.DataFrame(rows)
+            df.index = pd.to_datetime(df.pop("report_date_as_yyyy_mm_dd")).dt.normalize()
+            df = df.apply(pd.to_numeric, errors="coerce")
+            df = df.groupby(level=0).sum(min_count=1)  # preserve all-NaN rows instead of coercing to 0.0
+            oi = df[spec["oi"]].where(df[spec["oi"]] > 0)
+            net = df[spec["long"]] - df[spec["short"]]
+            out[spec["key"]] = pd.DataFrame({"net": net, "oi": oi, "net_pct_oi": net / oi * 100})
     return out

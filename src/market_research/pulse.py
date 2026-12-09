@@ -14,11 +14,12 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import requests
 
 from . import analytics, metrics, sources
 from .metrics import change, classify_setup, setup_metrics, technicals, value_on_or_before
@@ -62,14 +63,67 @@ FIGURE = re.compile(r"[+\-−]?\$?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+\-−]?\$?\d+\.
 MAX_FIGURES_PER_LINE = 10
 
 
+NY_TZ = ZoneInfo("America/New_York")
+
+
+def _observed(d: date) -> date:
+    if d.weekday() == 5:
+        return d - timedelta(days=1)
+    if d.weekday() == 6:
+        return d + timedelta(days=1)
+    return d
+
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + 7 * (n - 1))
+
+
+def _easter_sunday(year: int) -> date:
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    ell = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * ell) // 451
+    month, day = divmod(h + ell - 7 * m + 114, 31)
+    return date(year, month, day + 1)
+
+
+def _is_us_market_holiday(ts: pd.Timestamp) -> bool:
+    d = ts.date()
+    y = d.year
+    holidays = {
+        _observed(date(y, 1, 1)),
+        _observed(date(y + 1, 1, 1)),  # Jan 1 next year observed on Dec 31 if Sat
+        _nth_weekday(y, 1, 0, 3),      # MLK Day
+        _nth_weekday(y, 2, 0, 3),      # Presidents' Day
+        _easter_sunday(y) - timedelta(days=2),  # Good Friday
+        _nth_weekday(y, 5, 0, 5) if (_nth_weekday(y, 5, 0, 5)).month == 5 else _nth_weekday(y, 5, 0, 4),  # Memorial Day
+        _observed(date(y, 7, 4)),      # Independence Day
+        _nth_weekday(y, 9, 0, 1),      # Labor Day
+        _nth_weekday(y, 11, 3, 4),     # Thanksgiving
+        _observed(date(y, 6, 19)) if y >= 2021 else date(y, 12, 25),  # Juneteenth
+        _observed(date(y, 12, 25)),    # Christmas
+    }
+    return d in holidays
+
+
 # ---------------- dates ----------------
 def pulse_asof(now: datetime | None = None) -> pd.Timestamp:
-    """Date of the latest completed New York session (close + 30 min), ignoring holidays."""
-    now = now or datetime.now(ZoneInfo("America/New_York"))
+    """Date of the latest completed New York session (close + 30 min), skipping weekends and US holidays."""
+    if now is None:
+        now = datetime.now(NY_TZ)
+    else:
+        now = now.astimezone(NY_TZ) if now.tzinfo else now.replace(tzinfo=NY_TZ)
     d = pd.Timestamp(now.date())
     if now.time() < time(16, 30):
         d -= pd.Timedelta(days=1)
-    while d.weekday() >= 5:
+    while d.weekday() >= 5 or _is_us_market_holiday(d):
         d -= pd.Timedelta(days=1)
     return d
 
@@ -82,6 +136,8 @@ def unavailable(asof: pd.Timestamp) -> str | None:
     """Why a pulse can't be built for this date (None if it can)."""
     if asof.weekday() >= 4:
         return "the week is complete — use the weekly refresh"
+    if _is_us_market_holiday(asof):
+        return f"{asof:%Y-%m-%d} is a US market holiday"
     return None
 
 
@@ -143,10 +199,10 @@ def range_events(s: pd.Series, window: int, ref: int = REF_SESSIONS) -> list[dic
     hi, lo, last = float(base.max()), float(base.min()), float(s.iloc[-1])
     out = []
     if win.max() > hi:
-        out.append({"kind": "breakout_held" if last > hi else "failed_breakout", "level": hi,
+        out.append({"kind": "breakout_held" if last >= hi else "failed_breakout", "level": hi,
                     "extreme": float(win.max()), "date": win.idxmax().strftime("%Y-%m-%d"), "last": last})
     if win.min() < lo:
-        out.append({"kind": "breakdown_held" if last < lo else "failed_breakdown", "level": lo,
+        out.append({"kind": "breakdown_held" if last <= lo else "failed_breakdown", "level": lo,
                     "extreme": float(win.min()), "date": win.idxmin().strftime("%Y-%m-%d"), "last": last})
     return out
 
@@ -160,9 +216,9 @@ def ma_events(s: pd.Series, window: int, n: int = 200) -> list[dict]:
     ref, win, last = d.iloc[-window - 1], d.iloc[-window:], d.iloc[-1]
     above = win["c"] > win["ma"]
     if ref["c"] < ref["ma"] and above.any():
-        kind = "reclaim_held" if last["c"] > last["ma"] else "failed_reclaim"
+        kind = "reclaim_held" if last["c"] >= last["ma"] else "failed_reclaim"
     elif ref["c"] > ref["ma"] and (~above).any():
-        kind = "loss_held" if last["c"] < last["ma"] else "failed_loss"
+        kind = "loss_held" if last["c"] <= last["ma"] else "failed_loss"
     else:
         return []
     return [{"kind": kind, "ma": n, "level": float(last["ma"]), "last": float(last["c"])}]
@@ -203,11 +259,11 @@ def screen(daily: pd.DataFrame, rows: dict[str, dict], asof: pd.Timestamp, fri: 
     spx = daily["spx"] if "spx" in daily else None
     setups, held, traps = [], [], []
     for key, r in rows.items():
-        if r["group"] not in SCREEN_GROUPS or key in SCREEN_EXCLUDE or r["unit"] != "price" or key not in daily:
+        if r.get("source") == "derived" or r["group"] not in SCREEN_GROUPS or key in SCREEN_EXCLUDE or r["unit"] != "price" or key not in daily:
             continue
         s = daily[key].dropna()
         s = s[s.index <= asof]
-        if len(s) < 260:
+        if len(s) < 260 or s.index[-1] <= fri or (asof - s.index[-1]).days > metrics.STALE_DAYS:
             continue
         lbl = r["label"]
         if spx is not None:
@@ -251,8 +307,9 @@ def screen(daily: pd.DataFrame, rows: dict[str, dict], asof: pd.Timestamp, fri: 
     setups.sort(key=lambda x: (order.get(x["setup"], 99), x.get("range_pctile") or 100))
     seen, uniq = set(), []
     for h in held:
-        if (h["key"], h["rule"]) not in seen:
-            seen.add((h["key"], h["rule"]))
+        dedup_key = (h["key"], h["rule"], round(float(h["level"]), 4) if h.get("level") is not None else None)
+        if dedup_key not in seen:
+            seen.add(dedup_key)
             uniq.append(h)
     return setups, uniq, traps
 
@@ -370,11 +427,17 @@ def build_pulse(daily: pd.DataFrame, instruments, groups: dict, asof: pd.Timesta
         k = r["key"]
         if k not in d:
             continue
-        base, base_date = value_on_or_before(d[k], fri)
+        base, _ = value_on_or_before(d[k], fri)
         wtd = change(_f(r.get("last")), base, r["unit"])
-        z = wtd_z(weekly[k], r["unit"], wtd, week, sessions) if k in weekly else math.nan
-        keep = ("key", "label", "group", "unit", "last", "last_date", "prelim", "vs_50d", "vs_200d", "sma50", "sma200",
-                "rsi14", "hi_52w", "lo_52w", "from_hi", "setup", "range_hi", "range_lo", "range_pctile")
+        inst_s = d[k].dropna()
+        inst_sessions = int(((inst_s.index > fri) & (inst_s.index <= asof)).sum())
+        last_dt = inst_s.index[-1] if len(inst_s) else None
+        if last_dt is None or last_dt <= fri or inst_sessions == 0 or k not in weekly:
+            z = math.nan
+        else:
+            z = wtd_z(weekly[k], r["unit"], wtd, week, inst_sessions)
+        keep = ("key", "label", "source", "group", "unit", "last", "last_date", "prelim", "vs_50d", "vs_200d",
+                "sma50", "sma200", "rsi14", "hi_52w", "lo_52w", "from_hi", "setup", "range_hi", "range_lo", "range_pctile")
         rows[k] = {f: r.get(f) for f in keep} | {"base": base, "chg_wtd": wtd, "z_wtd": z,
                                                  "notable": bool(not pd.isna(z) and abs(z) >= NOTABLE_Z)}
 
@@ -390,9 +453,9 @@ def build_pulse(daily: pd.DataFrame, instruments, groups: dict, asof: pd.Timesta
     units = {k: r["unit"] for k, r in rows.items()}
     items = watch.get("items", [])
     scored = analytics.evaluate_watch(items, d, units, fri, asof)
-    dist = {w["key"] + w.get("op", "") + str(w.get("level")): w for w in analytics.watch_distance(items, rows, units)}
-    for w in scored:
-        w["distance"] = dist.get(w["key"] + (w.get("op") or "") + str(w.get("level")), {}).get("distance")
+    dists = analytics.watch_distance(items, rows, units)
+    for w, d_row in zip(scored, dists):
+        w["distance"] = d_row.get("distance")
 
     hist = snap.get("regime_history") or []
     fp = None
@@ -443,12 +506,12 @@ def fetch(asof: pd.Timestamp) -> Path:
     daily = yf_df.join(fred_df, how="outer").sort_index()
     try:
         fut = sources.fetch_fed_futures(asof, cfg.get("fed_path", {}).get("months_ahead", 9))
-    except Exception as exc:  # noqa: BLE001
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Fed path unavailable: {exc}")
     try:
         cot = sources.fetch_cot(cfg.get("cot", []), asof - pd.DateOffset(years=3, weeks=2))
         pos = analytics.positioning(cot, cfg.get("cot", []), asof)
-    except Exception as exc:  # noqa: BLE001
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Positioning (CFTC) unavailable: {exc}")
     bdir = baseline_dir(asof)
     p = build_pulse(daily, instruments, groups, asof, patched, cfg, bdir, fut, pos)
@@ -465,9 +528,15 @@ def fetch(asof: pd.Timestamp) -> Path:
 
 # ---------------- facts sheet ----------------
 def _chg(v, unit) -> str:
-    if v is None:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
         return "–"
     return f"{v:+.2f}%" if unit == "price" else f"{v:+.0f}bp"
+
+
+def _fn(v, fmt: str = "{:+.1f}") -> str:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "–"
+    return fmt.format(v)
 
 
 def facts_text(p: dict) -> str:
@@ -479,8 +548,9 @@ def facts_text(p: dict) -> str:
            "[keys] are for reference only — in the story write plain names, never keys or backticks.", ""]
     b = p.get("baseline") or {}
     if b:
-        out += [f"## Baseline: weekly story {b['week']} (week ending {b.get('asof')}) — regime then "
-                f"{b['regime'].get('label')} ({b['regime'].get('score')})",
+        reg_b = b.get("regime") or {}
+        out += [f"## Baseline: weekly story {b.get('week', '–')} (week ending {b.get('asof', '–')}) — regime then "
+                f"{reg_b.get('label', '–')} ({reg_b.get('score', '–')})",
                 "Thesis: " + re.sub(r"\s+", " ", b.get("thesis", "")).strip()]
         out += ["Scenario: " + s for s in b.get("scenarios", [])]
         out += [f"Thread [{t['id']}] {t['title']} ({t.get('status')}): {t['last']}" for t in b.get("threads", [])]
@@ -496,19 +566,20 @@ def facts_text(p: dict) -> str:
         if not dd.get("open"):
             out.append(f"- {dd['dow']} {dd['date']}: closed")
             continue
-        out.append(f"- {dd['dow']} {dd['date']}: S&P {dd.get('spx', 0):+.2f}%, NDX {dd.get('ndx', 0):+.2f}%, 10y "
-                   f"{dd.get('ust10', 0):+.0f}bp, gold {dd.get('gold', 0):+.2f}%, VIX {dd.get('vix', 0):.1f}")
+        out.append(f"- {dd['dow']} {dd['date']}: S&P {_fn(dd.get('spx'), '{:+.2f}%')}, NDX {_fn(dd.get('ndx'), '{:+.2f}%')}, 10y "
+                   f"{_fn(dd.get('ust10'), '{:+.0f}bp')}, gold {_fn(dd.get('gold'), '{:+.2f}%')}, VIX {_fn(dd.get('vix'), '{:.1f}')}")
     out.append("")
-    out.append("## Notable since Friday (|z| >= 2): " + (", ".join(f"{by[k]['label']} {_chg(by[k]['chg_wtd'], by[k]['unit'])} (z {by[k]['z_wtd']:+.1f})"
-                                                       for k in p["notable"]) or "none"))
+    out.append("## Notable since Friday (|z| >= 2): " + (", ".join(
+        f"{by[k]['label']} {_chg(by[k].get('chg_wtd'), by[k]['unit'])} (z {_fn(by[k].get('z_wtd'))})"
+        for k in p["notable"] if k in by) or "none"))
     out.append("")
     out.append(f"## Last week's watch levels ({b.get('week', '–')}), checked since Friday")
     for w in p.get("watch", []):
         dist = w.get("distance")
-        latest = w.get("close")
-        latest = f"{latest:,.2f}" if isinstance(latest, (int, float)) else "–"
-        out.append(f"- {w['label']}: {w['result']} (level {w['level']}, latest {latest}"
-                   + (f", distance {dist:+.1f}{'%' if w.get('unit', 'price') == 'price' else 'bp'}" if dist is not None else "") + ")")
+        latest = _fn(w.get("close"), "{:,.2f}")
+        out.append(f"- {w['label']}: {w['result']} (level {w.get('level')}, latest {latest}"
+                   + (f", distance {_fn(dist, '{:+.1f}')}{'%' if w.get('unit', 'price') == 'price' else 'bp'}"
+                      if dist is not None else "") + ")")
     out.append("")
     out.append("## TRAPS flagged by the screen (closing prices), ranked by relevance to the reader")
     out.append("MUST = address it in 'Traps forming' (confirm with news/flows, or say why it doesn't matter); others are context.")
@@ -529,18 +600,18 @@ def facts_text(p: dict) -> str:
         if s["setup"] not in NOTABLE_SETUPS:
             continue
         chg = f" (NEW — was {s['setup_prev']})" if s["changed"] else ""
-        out.append(f"- [{s['key']}] {s['label']}: {s['setup']}{chg} | range {_fmt(s['range_lo'])}–{_fmt(s['range_hi'])}"
-                   f" | tightness pctile {s['range_pctile']:.0f} | RS4w {s['rs_4w']:+.1f} RS13w {s['rs_13w']:+.1f}")
+        out.append(f"- [{s['key']}] {s['label']}: {s['setup']}{chg} | range {_fmt(s.get('range_lo'))}–{_fmt(s.get('range_hi'))}"
+                   f" | tightness pctile {_fn(s.get('range_pctile'), '{:.0f}')} | RS4w {_fn(s.get('rs_4w'))} RS13w {_fn(s.get('rs_13w'))}")
     out.append("")
     fp = p.get("fed_path")
     if fp:
-        out.append(f"## Fed path (futures; EFFR {fp['effr']:.2f}%): implied rate, change since Friday")
+        out.append(f"## Fed path (futures; EFFR {_fn(fp.get('effr'), '{:.2f}')}%): implied rate, change since Friday")
         out += [f"- {m}: {r:.3f}% ({c:+.1f}bp)" for m, r, c in zip(fp["labels"], fp["series"]["now"], fp["chg_wtd_bp"])
                 if r is not None and c is not None]
         out.append("")
     if p.get("positioning"):
         out.append("## Positioning (CFTC, Tuesday data)")
-        out += [f"- {x['label']}: {x['net_pct_oi']:+.1f}% of OI, 3y pctile {x['pctile_3y']:.0f}, as of {x['date']}"
+        out += [f"- {x['label']}: {_fn(x.get('net_pct_oi'))}% of OI, 3y pctile {_fn(x.get('pctile_3y'), '{:.0f}')}, as of {x['date']}"
                 for x in p["positioning"]]
         out.append("")
     order = p["groups"]["order"]
@@ -552,11 +623,15 @@ def facts_text(p: dict) -> str:
             continue
         out.append(f"### {labels.get(g, g)}")
         for r in rs:
-            bits = [f"{r['label']} [{r['key']}]", f"last {_fmt(r['last'], r['unit'])}{' P' if r.get('prelim') else ''}",
-                    f"WTD {_chg(r['chg_wtd'], r['unit'])}", f"z {r['z_wtd']:+.1f}" if r["z_wtd"] is not None else "z –"]
+            bits = [f"{r['label']} [{r['key']}]", f"last {_fmt(r.get('last'), r['unit'])}{' P' if r.get('prelim') else ''}",
+                    f"WTD {_chg(r.get('chg_wtd'), r['unit'])}", f"z {_fn(r.get('z_wtd'))}"]
+            if r.get("vs_50d") is not None:
+                bits.append(f"vs50d {_fn(r.get('vs_50d'), '{:+.1f}%')}")
             if r.get("vs_200d") is not None:
-                bits += [f"vs50d {r['vs_50d']:+.1f}%", f"vs200d {r['vs_200d']:+.1f}%", f"RSI {r['rsi14']:.0f}"]
-            if r["last_date"] != p["date"]:
+                bits.append(f"vs200d {_fn(r.get('vs_200d'), '{:+.1f}%')}")
+            if r.get("rsi14") is not None:
+                bits.append(f"RSI {_fn(r.get('rsi14'), '{:.0f}')}")
+            if r.get("last_date") and r["last_date"] != p["date"]:
                 bits.append(f"last print {r['last_date']}")
             out.append("- " + " | ".join(bits))
     if p.get("warnings"):
@@ -612,7 +687,7 @@ def check(pdir: Path) -> tuple[list[str], list[str]]:
     if "`" in text:
         errors.append("Backticks found; write plain names (no data keys or code formatting).")
     # Readability: a decision read, not analyst notes.
-    body = text.split("## Sources")[0]
+    body = re.split(r"(?im)^##\s+sources\b", text, maxsplit=1)[0]
     bolds = len(re.findall(r"\*\*[^*]*\d[^*]*\*\*", body))
     limit = max(30, int(words * 0.04))
     if bolds > limit:
@@ -709,12 +784,12 @@ def render(pdir: Path, template_dir: Path) -> Path:
                            xanchor="right", yanchor="bottom", font=dict(size=11))
         figs["context"] = charts.to_json(charts._base(fig, 320, yaxis=dict(title=dict(text="rebased to last Friday = 100"))))
     env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "j2"]))
-    env.filters.update(level=fmt_level, chg=fmt_chg, z=fmt_z, inline=md_inline, wlevel=fmt_watch_level)
+    env.filters.update(level=fmt_level, chg=fmt_chg, z=fmt_z, wlevel=fmt_watch_level)
     env.globals.update(zip=zip)
     others = [d for d in list_pulses(pdir.parent) if d != pdir.name]
     b = p.get("baseline") or {}
     html = env.get_template("pulse.html.j2").render(
-        p=p, story=story, secs=secs, by=by, strip=[by[k] for k in strip_keys], verdict=verdict(secs),
+        p=p, story=story, secs=secs, strip=[by[k] for k in strip_keys], verdict=verdict(secs),
         traps=p.get("traps", []), held=p.get("held", []),
         setups=[s for s in p.get("setups", []) if s["setup"] in NOTABLE_SETUPS],
         watch=p.get("watch", []), watchlist=[by[k] for k in wl.get("rows", []) if k in by],

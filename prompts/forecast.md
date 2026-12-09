@@ -40,10 +40,10 @@ You are the **forecaster** for a personal market dashboard. The week's story for
 ]}
 ```
 
-- **One call for every asset × horizon:** 10 assets × 4 horizons = 40 calls. `direction` is `up` or `down` (for the 10-year yield, up means the yield rises).
+- **One call for every eligible asset × horizon:** normally 10 assets × 4 horizons = 40 calls (any horizon omitted from `forecast-facts` due to insufficient history must also be omitted here). `direction` is `up` or `down` (for the 10-year yield, up means the yield rises), and `p` is `0.50–0.95`.
 - **`driver`** is one of `momentum`, `mean_reversion`, `macro`, `news`, `positioning` or `valuation`: the single main reason.
-- **`why`** is ≤ 220 characters. Say how you moved from the base rate and why.
-- **`invalidation`** is ≤ 140 characters: what would prove the call wrong.
+- **`why`** is 10–220 characters. Say how you moved from the base rate and why.
+- **`invalidation`** is 5–140 characters: what would prove the call wrong.
 
 6. Run `uv run mr forecast-check --asof {ASOF}` until it reports 0 errors. Take its warnings about overconfidence seriously.
 

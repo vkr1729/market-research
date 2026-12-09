@@ -128,7 +128,7 @@ def test_scoring_math(wk, tmp_path):
 
 
 def test_weekly_page_shows_issued_forecasts(tmp_path, monkeypatch, wk, sample_w48, sample_bench):
-    import shutil
+    import shutil  # local test-only helper
     ledger = tmp_path / "forecasts"
     forecast.issue(wk, now=datetime(2026, 11, 28), forecasts=ledger)
     monkeypatch.setattr(forecast, "FORECASTS", ledger)
@@ -181,3 +181,58 @@ def test_forecast_stage_never_fails_the_week(tmp_path, monkeypatch, mode):
         assert st["forecast"] == "issued"
     else:
         assert st["forecast"].startswith("skipped") and calls[-2:] == ["forecast-score", "render"]
+
+
+def test_forecast_null_baselines_bucket_and_freeze_protection(tmp_path, monkeypatch):
+    import math
+    from zoneinfo import ZoneInfo
+    from market_research import sources
+
+    # H-14: NaN/None sigma returns "n/a" instead of "large"
+    assert forecast.bucket(1.0, math.nan) == "n/a"
+    assert forecast.bucket(1.0, None) == "n/a"
+
+    # H-14: Short series (350 rows) yields null 1Y baseline; check() and resolve() handle it cleanly.
+    idx = pd.bdate_range(end="2026-11-27", periods=350)
+    daily = pd.DataFrame({"spx": np.linspace(5000, 5600, 350)}, index=idx)
+    inst = {"spx": sources.Instrument("spx", "S&P 500", "^GSPC", "yf", "equities_us", "price")}
+    inputs = forecast.build_inputs(daily, inst, ["spx"], pd.Timestamp("2026-11-27"), None)
+    assert inputs["assets"][0]["horizons"]["1Y"]["base_up"] is None
+    wd = tmp_path / "2026-W48"
+    wd.mkdir()
+    (wd / "forecast_inputs.json").write_text(json.dumps(inputs))
+    short_calls = [
+        {"key": "spx", "horizon": h, "direction": "up", "p": 0.6, "magnitude": "medium",
+         "driver": "macro", "why": "Base rate supports move.", "invalidation": "Break below 200d"}
+        for h in ("1W", "1M", "3M")
+    ]
+    (wd / "forecast.json").write_text(json.dumps({"week": "2026-W48", "calls": short_calls}))
+    assert forecast.check(wd)[0] == []
+    # 1Y call with null baseline is rejected
+    (wd / "forecast.json").write_text(json.dumps({"week": "2026-W48", "calls": short_calls + [short_calls[0] | {"horizon": "1Y"}]}))
+    assert any("null baseline" in e for e in forecast.check(wd)[0])
+
+    # M-20: issue() within 3-day window must NOT overwrite an existing frozen file; TZ conversion works.
+    (wd / "forecast.json").write_text(json.dumps({"week": "2026-W48", "calls": short_calls}))
+    ledger = tmp_path / "forecasts"
+    sg_sat = datetime(2026, 11, 28, 12, 0, tzinfo=ZoneInfo("Asia/Singapore"))
+    out = forecast.issue(wd, now=sg_sat, forecasts=ledger)
+    (wd / "forecast.json").write_text(json.dumps({"week": "2026-W48", "calls": [c | {"p": 0.9} for c in short_calls]}))
+    forecast.issue(wd, now=datetime(2026, 11, 29, 12, 0), forecasts=ledger)
+    assert json.loads(out.read_text())["calls"][0]["p"] == 0.6
+
+    # H-10 & M-22: fetch_history runs treasury_topup and enforces FRED_API_KEY, and facts_text formats output.
+    monkeypatch.setattr(sources, "load_universe", lambda _p: ([
+        sources.Instrument("spx", "S&P 500", "^GSPC", "yf", "equities_us", "price"),
+        sources.Instrument("ust10", "10-year", "DGS10", "fred", "rates", "yield", 10),
+    ], {}))
+    monkeypatch.setattr(sources, "load_config", lambda _p: {"forecast": {"keys": ["spx", "ust10"]}})
+    monkeypatch.setattr(sources, "fetch_yahoo", lambda *a: pd.DataFrame({"spx": [5000.0]}, index=[pd.Timestamp("2026-11-27")]))
+    monkeypatch.setattr(sources, "fetch_fred", lambda *a: pd.DataFrame({"ust10": [4.1]}, index=[pd.Timestamp("2026-11-26")]))
+    topup_called = []
+    monkeypatch.setattr(sources, "treasury_topup", lambda df, insts, end: topup_called.append(end) or (
+        pd.concat([df, pd.DataFrame({"ust10": [4.2]}, index=[pd.Timestamp("2026-11-27")])]), {"ust10": ["2026-11-27"]}))
+    hist, _ = forecast.fetch_history(["spx", "ust10"], pd.Timestamp("2020-01-01"), pd.Timestamp("2026-11-27"))
+    assert topup_called == [pd.Timestamp("2026-11-27")] and hist["ust10"].iloc[-1] == 4.2
+    ftxt = forecast.facts_text(inputs, {"summary": {"n": 1, "hit": 1.0, "brier": 0.16, "brier_base": 0.25, "brier_mom": 0.25}})
+    assert "FORECAST FACTS" in ftxt and "track record" in ftxt

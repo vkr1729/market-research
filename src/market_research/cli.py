@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pandas as pd
+import requests
 from dotenv import load_dotenv
 
 from . import analytics, metrics, render, sources, verify
@@ -59,20 +60,20 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
 
     # Each add-on source is optional: a failure becomes a warning, never a crash.
     try:
-        macro_df = sources.fetch_fred_macro(cfg.get("macro", []), asof - pd.DateOffset(years=4))
+        macro_df = sources.fetch_fred_macro(cfg.get("macro", []), asof - pd.DateOffset(years=4), warnings)
         extra["macro"] = analytics.macro_pulse(macro_df, cfg.get("macro", []), asof)
-    except Exception as exc:  # noqa: BLE001
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Macro pulse unavailable: {exc}")
     try:
         fut = sources.fetch_fed_futures(asof, cfg.get("fed_path", {}).get("months_ahead", 9))
         effr = by_key.get("effr", {}).get("last")
         extra["fed_path"] = analytics.fed_path(fut, effr if effr is not None else float("nan"), asof)
-    except Exception as exc:  # noqa: BLE001
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Fed path unavailable: {exc}")
     try:
         cot = sources.fetch_cot(cfg.get("cot", []), asof - pd.DateOffset(years=3, weeks=2))
         extra["positioning"] = analytics.positioning(cot, cfg.get("cot", []), asof)
-    except Exception as exc:  # noqa: BLE001
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Positioning (CFTC) unavailable: {exc}")
 
     prev = read_json(prev_week_dir(asof) / "watch.json", {}) or {}
@@ -179,7 +180,10 @@ def cmd_pulse(sub: str, value: str | None) -> int:
     if not (pdir / "snapshot.json").exists():
         raise SystemExit(f"No pulse snapshot for {asof:%Y-%m-%d}; run `mr pulse-fetch --asof {asof:%Y-%m-%d}` first.")
     if sub == "facts":
-        print(pulse.facts_text(read_json(pdir / "snapshot.json")))
+        snap = read_json(pdir / "snapshot.json")
+        if not isinstance(snap, dict):
+            raise SystemExit(f"Invalid pulse snapshot for {asof:%Y-%m-%d}; run `mr pulse-fetch --asof {asof:%Y-%m-%d}` again.")
+        print(pulse.facts_text(snap))
         return 0
     if sub == "check":
         errors, warnings = pulse.check(pdir)

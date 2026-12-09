@@ -82,7 +82,8 @@ class Handler(BaseHTTPRequestHandler):
         pa = pulse.pulse_asof()
         why = pulse.unavailable(pa)
         base = pulse.baseline_dir(pa, REPORTS) if not why else None
-        info = {"token": self.server.token, "target": target, "week": week, "rebuild": exists, "enabled": jobs.ENABLED,
+        info = {"token": self.server.token, "target": target, "week": week, "rebuild": exists,
+                "enabled": jobs.enabled_agents(),
                 "pulse": {"ok": why is None, "reason": why, "date": pa.strftime("%Y-%m-%d"),
                           "target": f"through {pa:%a %d %b}" + (f", checks {base.name}" if base else ""),
                           "latest": pulse.latest(REPORTS / "pulse")}}

@@ -6,7 +6,7 @@ The same hard rules apply as in `prompts/weekly_refresh.md`:
 - Take numbers from `uv run mr facts --asof {ASOF}`, and cite real publisher links.
 - No personal investment advice.
 
-Read `content/reader_profile.md` (or `content/reader_profile.example.md` if absent), then `prompts/weekly_refresh.md`, then the facts sheet, then the three draft files.
+Read `content/reader_profile.md` (or `content/reader_profile.example.md` if absent), then `prompts/weekly_refresh.md`, then the facts sheet, then the four draft files (`narrative.md`, `watch.json`, `threads.json`, `map.json`).
 
 ## Review checklist: fix everything you find
 
@@ -56,4 +56,4 @@ Read `content/reader_profile.md` (or `content/reader_profile.example.md` if abse
    - Short paragraphs and bullets. Total about 1,800–2,800 words.
    - Never vague time words ("recently", "this week" without a date in the Timeline).
 
-Finish by running `uv run mr check --asof {ASOF}` until it shows 0 errors, then `uv run mr render --asof {ASOF}`. Reply with a short list of what you changed.
+Finish by running `uv run mr check --asof {ASOF}` until it shows 0 errors (rendering runs once validation passes). Reply with a short list of what you changed.

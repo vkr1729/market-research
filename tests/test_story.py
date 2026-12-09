@@ -1,6 +1,7 @@
 """Tests for phase 1–3 additions: analytics, story parsing, validator, facts, and full render."""
 
 import json
+import math
 import re
 import shutil
 from pathlib import Path
@@ -212,3 +213,52 @@ def test_html_sanitization_sri_and_dom_xss_guards(week_copy):
     assert "Math.nan" not in render.fmt_level({"last": float("nan"), "unit": "price"})
     assert render.fmt_level({"last": float("nan"), "unit": "price"}) == "–"
     assert render.trend_tag({"vs_50d": float("nan"), "vs_200d": 1.0}) == "–"
+
+
+def test_analytics_and_facts_edge_cases():
+    # M-19: macro_pulse YoY uses DateOffset(years=1) so missing month does not shift to 13 months
+    idx_gap = pd.to_datetime(["2024-01-01", "2024-03-01", "2025-01-01", "2025-02-01", "2025-03-01"])
+    df_gap = pd.DataFrame({"cpi": [100.0, 102.0, 105.0, 106.0, 107.1]}, index=idx_gap)
+    mp = a.macro_pulse(df_gap, [{"key": "cpi", "label": "CPI", "transform": "yoy", "digits": 1}], pd.Timestamp("2025-03-01"))
+    assert mp and mp[0]["last"] == pytest.approx((107.1 / 102.0 - 1) * 100)
+    assert mp[0]["prev"] == pytest.approx((105.0 / 100.0 - 1) * 100)  # skipped 2025-02-01 because 2024-02-01 missing!
+
+    # L-9: positioning clamps CFTC rows on Mon-Thu pulses to prevent look-ahead
+    cot_idx = pd.to_datetime([f"2026-09-{d:02d}" for d in (1, 8, 15, 22, 29)]
+                             + [f"2026-10-{d:02d}" for d in (6, 13, 20, 27)]
+                             + ["2026-11-03", "2026-11-10", "2026-11-17", "2026-11-24"])
+    cot_df = pd.DataFrame({"net": np.arange(len(cot_idx), dtype=float), "oi": 100.0,
+                           "net_pct_oi": np.linspace(10, 22, len(cot_idx))}, index=cot_idx)
+    pos_wed = a.positioning({"gold_mm": cot_df}, [{"key": "gold_mm", "label": "Gold MM"}], pd.Timestamp("2026-11-25"))
+    assert pos_wed[0]["date"] == "2026-11-17"  # 2026-11-24 Tuesday excluded on Wednesday 2026-11-25
+
+    # M-18: diversification includes base keys missing from candidates & guards d2y.max() == 0
+    days = pd.bdate_range("2025-01-01", "2026-11-27")
+    daily_div = pd.DataFrame({"spx": np.linspace(100, 120, len(days)), "zero": 0.0}, index=days)
+    weekly_div = daily_div.resample("W-FRI").last()
+    dv = a.diversification(daily_div, weekly_div, ["spx"], ["zero"], days[-1], {"spx": "S&P", "zero": "Zero"})
+    assert math.isnan(dv["rows"][0]["from_peak_2y"])
+    assert math.isnan(dv["rows"][0]["max_dd_2y"])
+    dv2 = a.diversification(daily_div, weekly_div, ["spx"], ["spx", "zero"], days[-1], {})
+    assert not math.isnan(dv2["rows"][0]["corr"]["spx"])
+
+    # L-8: week_days carries Thanksgiving gold move into Friday's open card
+    wd_idx = pd.bdate_range("2026-11-20", "2026-11-27")
+    wd_daily = pd.DataFrame({"spx": [100, 101, 102, 103, np.nan, 105], "gold": [200, 200, 200, 200, 210, 220]}, index=wd_idx)
+    wd_out = {d["dow"]: d for d in a.week_days(wd_daily, pd.Timestamp("2026-11-27"))}
+    assert wd_out["Thu"]["open"] is False
+    assert wd_out["Fri"]["gold"] == pytest.approx((220 / 200 - 1) * 100)  # vs Wed 200, not Thu 210
+
+    # L-10: watch_distance cur_disp == 0 & facts_text formatting with setup="n/a" and scorecard
+    dist_zero = a.watch_distance([{"key": "spx", "level": 100}], {"spx": {"last": 0.0}}, {"spx": "price"})
+    assert dist_zero[0]["distance"] is None
+    ft = facts_text({
+        "week": "2026-W48", "asof": "2026-11-27",
+        "groups": {"order": ["sectors"], "labels": {"sectors": "Sectors"}},
+        "instruments": [{"key": "xlk", "label": "Tech", "group": "sectors", "unit": "price", "last": 100.0,
+                         "last_date": "2026-11-27", "setup": "n/a", "quadrant": "n/a"}],
+        "watch_scorecard": {"week": "2026-W47", "items": [
+            {"label": "HY", "result": "hit", "level": 350, "close": 340, "extreme": 335, "unit": "spread"}
+        ]},
+    })
+    assert " | \n" not in ft and "extreme 335bp" in ft

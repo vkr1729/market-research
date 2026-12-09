@@ -18,15 +18,16 @@ A personal weekly market refresher (60–90 min, read on desktop). The page is *
 ## Reading it / refreshing it
 - `uv run mr serve`, then open http://127.0.0.1:8777/. This always shows the latest week.
 - **One-click launcher:** `scripts/install-launcher.sh` puts *Market Dashboard* on the desktop and in the app grid. It runs `scripts/open-dashboard.sh` → `uv run mr open`, which reuses a running server, otherwise starts one in the background, then opens the browser. A server it started is restarted when `src/` or `config/refresh.toml` changed. The server log and pid live in `.cache/`.
-- The left rail has two buttons:
+- The left rail has three buttons:
   - **Refresh with Claude:** a headless Claude Code run on Opus. The effort comes from `config/refresh.toml`, and only `xhigh` or `max` are accepted. The user asked never to go lower.
   - **Refresh with Agy:** Antigravity, with Gemini 4 Hydrogen XHigh. It runs on the configured `agyN` account(s) in `config/refresh.toml`; retired accounts in `FORBIDDEN_AGY_ACCOUNTS` are refused even if listed.
+  - **Mid-week pulse (Agy):** builds `reports/pulse/<date>/` through the latest completed New York close (separate from the weekly story, never in the archive or the published page).
 - **Mid-week pulse** (separate from the weekly story, never in the archive or the published page):
   - **Mid-week pulse (Agy)** in the rail (or `uv run mr pulse-fetch|pulse-facts|pulse-check|pulse-render --asof <Mon–Thu>`) builds `reports/pulse/<date>/` through the latest New York close.
   - It checks the latest weekly story's thesis, scenarios, watch levels and threads, and answers: thesis holding / bending / breaking, what changed since Friday, consolidation and breakouts, traps forming.
   - The trap screen (`pulse.py`) is rules-based on closing prices: failed breakouts and breakdowns, failed 200-day (or 50-day) reclaims, relief rallies below the 50-day, RSI extremes, cross-asset non-confirmation, CFTC crowding.
   - Prompt: `prompts/pulse.md`. Validator: `mr pulse-check` (5+ links, a verdict, top-8 traps addressed, ≤1,400 words, ≤10 figures per line).
-  - Refused on Fri/Sat/Sun/Mon-before-close (the week is complete, so use the weekly refresh). The weekly button asks for a second click before rebuilding a week that already exists.
+  - Refused when the latest completed 16:30 ET New York session is a Friday (Friday post-close through Monday pre-close, or on US market holidays — use the weekly refresh after Friday close). The weekly button asks for a second click before rebuilding a week that already exists.
 - **Forecasts (experimental):** this measures how good the reasoning is. It is not a source of trade signals.
   - **When they're made:** after the weekly story, the same agent makes 40 calls: 10 assets (`[forecast] keys` in `config/universe.toml`) × 1W/1M/3M/1Y. Each call has a direction, a probability (0.50–0.95), a magnitude (small/medium/large, scaled to the asset's volatility) and a driver tag. The prompt is `prompts/forecast.md`.
   - **Steps:** `mr forecast-fetch` (inputs: volatility, base rate, momentum-rule probabilities since 2008, no look-ahead) → agent writes `reports/<week>/forecast.json` → `mr forecast-check` → `mr forecast-issue` → `mr forecast-score`.
@@ -34,7 +35,7 @@ A personal weekly market refresher (60–90 min, read on desktop). The page is *
   - **Scoring:** `mr forecast-score` scores matured calls into `forecasts/scores.json` and writes `reports/forecasts.html`. That page shows hit rate, Brier score, skill vs the base rate and the momentum rule, calibration, and results by driver, horizon and asset.
   - **Failure handling:** if the stage fails, it's skipped; the weekly job still succeeds. Turn it off with `[forecast] enabled = false` in `config/refresh.toml`.
   - **The weekly page:** "Forecasts (experimental)" shows the grid, each call's reasoning, and how last week's 1W calls did.
-- **Lock:** an agent job may write only its own story files. Everything else (code, config, prompts, content, tests, the `forecasts/` ledger, other weeks and pulses) is snapshotted before the agent runs and reverted after each agent call. The agent's version is kept in `reports/.jobs/<id>/guard/`. Don't edit those files while a refresh job is running, or your edits get reverted too (they're kept in the same folder).
+- **Lock:** an agent job may write only its own story files (`narrative.md`, `watch.json`, `threads.json`, `map.json`, and optional `.agent_notes.md`). Everything else (code, config, prompts, content, tests, `.claude/`, root files like `README.md` / `.python-version`, data inputs `snapshot.json` / `weekly_closes.csv` / `forecast_inputs.json`, the `forecasts/` ledger, other weeks and pulses) is snapshotted before the agent runs and reverted after each agent call (with symlinks blocked and permission modes restored). The agent's version is kept in `reports/.jobs/<id>/guard/`. Don't edit those files while a refresh job is running, or your edits get reverted too (they're kept in the same folder).
 - Agents resolve Google grounding-redirect links with `uv run mr resolve <url> …`, which only follows that one redirect host. `mr check` requires at least 10 real publisher links in the narrative.
 - **What a refresh does:**
   - It targets the last completed trading week. If that week already exists, it rebuilds it.
@@ -42,19 +43,19 @@ A personal weekly market refresher (60–90 min, read on desktop). The page is *
   - If the agent fails, the previous story files are restored.
 - **Job records:** each job's status and logs go in `reports/.jobs/<id>/`, including `runner.log` and `agent.log`.
 - **Agent permissions are scoped:**
-  - Shell is limited to `uv run mr …`.
+  - Shell is limited to read, check, render, and `resolve` `uv run mr` subcommands (`MR_AGENT_RUN=1` blocks `publish`, `email`, `auto-weekly`, `fetch`, `pulse-fetch`, `forecast-fetch`, `forecast-issue`, `forecast-score`, `serve`, and `open` at runtime).
   - Edits are limited to the project (accept-edits).
   - The web is reached through the agents' own search and fetch tools.
-  - Claude is additionally denied reading `.env`. There is no skip-permissions mode.
+  - Both Claude and Agy are denied reading `.env` files. There is no skip-permissions mode.
 
 ## Running it from the Antigravity app (no headless `agy -p`)
 - Open the project in Antigravity, pick the strongest Gemini model, and type:
   - `/weekly-refresh` on Saturday (story → editor pass → check/render → forecasts → verify);
-  - `/mid-week-pulse` Tuesday to Friday morning (Singapore time).
+  - `/mid-week-pulse` Tuesday morning through Friday afternoon (Singapore time, before the Friday 16:30 ET close).
 
   The workflows are in `.agents/workflows/`.
 - `uv run mr prompt weekly|editor|forecast|pulse [--asof]` prints the exact filled-in prompt the headless job uses, so the button and the app share one set of prompts.
-- `uv run mr verify [--asof]` replaces the job lock for interactive runs. It lists uncommitted changes outside the story outputs (code, config, prompts, docs, frozen forecasts) as errors. Start each run from a clean, committed tree, and commit after reviewing.
+- `uv run mr verify [--asof] [--mode weekly|pulse]` replaces the job lock for interactive runs. `mr fetch` and `mr pulse-fetch` save pre-run SHA-256 baselines of gitignored folders (`reports/`, `forecasts/`, `benchmarks/`, `content/reader_profile.md`) under `.cache/verify/`; `mr verify` checks both `git status -z` and those baselines with explicit weekly vs pulse mode separation. Start each run from a clean, committed tree, and commit after reviewing.
 - The headless buttons (`agy -p`) stay available.
 
 ## When the user asks Claude for "this week's report" in a session
@@ -85,17 +86,19 @@ Follow `prompts/weekly_refresh.md`. It is the single source of truth for both ag
 - **Running threads.**
 - **Next week:** if/then scenarios plus the watch levels with their distance to trigger.
 - **Data appendix:** collapsed full tables, correlations, method.
-- **Narrative charts:** `{{chart:<name>}}`, `{{chart:rebased:k1,k2:weeks}}` and `{{chart:line:k1:weeks}}` embed charts anywhere in the narrative.
+- **Narrative charts:** `{{chart:<name>}}`, `{{chart:rebased:k1,k2:weeks}}` and `{{chart:line:k1:weeks}}` embed charts anywhere in the narrative (with an optional `|Caption` suffix). Agents may also keep scratch notes in `reports/<week>/.agent_notes.md`.
 
 ## Code map
 - `config/universe.toml`: instruments (`unit` is price/yield/spread), plus `[watchlist]`, `[diversification]`, `[[macro]]`, `[fed_path]` and `[[cot]]`.
-- `src/market_research/sources.py`: Yahoo, FRED (+ macro), the Treasury.gov top-up, fed funds futures, CFTC.
+- `src/market_research/cli.py`: `mr` command-line entrypoint (`fetch`, `render`, `weekly`, `facts`, `check`, `score`, `serve`, `open`, `resolve`, `pulse-*`, `forecast-*`, `prompt`, `verify`, `publish`, `email`, `auto-weekly`).
+- `sources.py`: Yahoo, FRED (+ macro), the Treasury.gov top-up, fed funds futures, CFTC.
 - `metrics.py`: weekly closes, changes, z-scores, technicals, setups screen, regime signals, snapshot.
 - `analytics.py`: macro pulse, Fed path, positioning, diversification, regime history and flips, watch scorecard, day strip.
-- `render.py` and `templates/`: story parsing (sections, timeline, chains, shortcodes), the page in 3 variants, and the archive.
-- `facts.py` (`mr facts`), `check.py` (`mr check`), `jobs.py` (refresh runner), `server.py` (`mr serve`), `launcher.py` (`mr open`), `pulse.py` (mid-week pulse: data, screens, check, render), `storymap.py` (map.json → Mermaid), `forecast.py` (experimental forecasts: inputs, baselines, issue, score).
-- `prompts/weekly_refresh.md`: the agent prompt. `content/playbook.md`: the static deployment playbook.
-- Tests: `uv run pytest`.
+- `render.py` and `templates/`: story parsing (sections, timeline, chains, shortcodes), HTML sanitization (`nh3`), the page in 3 variants, and the archive.
+- `facts.py` (`mr facts`), `check.py` (`mr check`), `score.py` (`mr score`), `verify.py` (`mr verify`), `jobs.py` (refresh runner + `Guard`), `server.py` (`mr serve`), `launcher.py` (`mr open`), `publish.py` (`mr publish` / `mr email` / `mr auto-weekly`), `pulse.py` (mid-week pulse: data, screens, check, render), `storymap.py` (map.json → Mermaid), `forecast.py` (experimental forecasts: inputs, baselines, issue, score).
+- `scripts/install-launcher.sh` and `scripts/open-dashboard.sh`: desktop/app-grid launcher wrapper.
+- `prompts/` and `content/playbook.md`: agent prompts and static deployment playbook.
+- `tests/`: offline pytest suite (`uv run pytest`).
 
 ## Gotchas
 - FRED posts H.15 yields about one business day late. Saturday runs fill Friday from Treasury.gov and mark those values **P**.
@@ -104,5 +107,5 @@ Follow `prompts/weekly_refresh.md`. It is the single source of truth for both ag
 - The macro pulse uses the latest revised FRED data. Backfilled weeks can show data released after their as-of date.
 - Never give personalised allocation advice. The regime section and the playbook are educational.
 - **Antigravity in headless mode:**
-  - It auto-denies any shell command outside `command(uv run mr)`.
-  - `search_web` returns Google redirect links, so the prompt tells it to resolve them with `read_url_content`.
+  - It auto-denies `.env` reads and privileged `uv run mr` commands, allowing only safe `command(uv run mr ...)` subcommands.
+  - `search_web` returns Google redirect links, so the prompt tells it to resolve them with `uv run mr resolve <url> ...`.

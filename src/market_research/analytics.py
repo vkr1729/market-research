@@ -28,7 +28,15 @@ def macro_pulse(df: pd.DataFrame, specs: list[dict], asof: pd.Timestamp) -> list
             continue
         monthly = s.index.to_series().diff().dt.days.median() > 20
         if m["transform"] == "yoy":
-            v = s.pct_change(12 if monthly else 52, fill_method=None) * 100
+            tol = pd.Timedelta(days=10 if monthly else 4)
+            prior_idx = s.index.get_indexer(s.index - pd.DateOffset(years=1), method="nearest", tolerance=tol)
+            vals = {}
+            for cur_i, prev_i in enumerate(prior_idx):
+                if prev_i >= 0:
+                    base_val = float(s.iloc[prev_i])
+                    if base_val != 0:
+                        vals[s.index[cur_i]] = (float(s.iloc[cur_i]) / base_val - 1.0) * 100.0
+            v = pd.Series(vals, dtype="float64").sort_index()
         elif m["transform"] == "diff":
             v = s.diff() * m.get("scale", 1)
         else:
@@ -69,12 +77,14 @@ def fed_path(fut: pd.DataFrame, effr: float, asof: pd.Timestamp) -> dict:
 
 # ---------------- Positioning ----------------
 def positioning(cot: dict[str, pd.DataFrame], specs: list[dict], asof: pd.Timestamp, years: int = 3) -> list[dict]:
+    cutoff = asof - pd.Timedelta(days=3) if asof.weekday() < 4 else asof
     rows = []
     for spec in specs:
         df = cot.get(spec["key"])
         if df is None or df.empty:
             continue
-        df = df[df.index <= asof].dropna(subset=["net_pct_oi"])
+        df = df[df.index <= cutoff].dropna(subset=["net_pct_oi"])
+        df = df[np.isfinite(df["net_pct_oi"])]
         if len(df) < 10:
             continue
         hist = df[df.index > df.index[-1] - pd.DateOffset(years=years)]
@@ -93,6 +103,7 @@ def positioning(cot: dict[str, pd.DataFrame], specs: list[dict], asof: pd.Timest
 # ---------------- Diversification lens ----------------
 def max_drawdown(s: pd.Series) -> float:
     s = s.dropna()
+    s = s[s > 0]
     if s.empty:
         return math.nan
     return float((s / s.cummax() - 1).min() * 100)
@@ -103,7 +114,8 @@ def diversification(daily: pd.DataFrame, weekly: pd.DataFrame, base: list[str], 
     keys = [k for k in candidates if k in weekly]
     if not keys:
         return {"base": base, "base_labels": [labels.get(b, b) for b in base], "rows": [], "weeks": 0}
-    rets = pd.DataFrame({k: weekly_changes(weekly[k], "price") for k in keys})
+    all_keys = list(dict.fromkeys([k for k in (candidates + base) if k in weekly]))
+    rets = pd.DataFrame({k: weekly_changes(weekly[k], "price") for k in all_keys})
     rets = rets[rets.index <= week_end(asof)].tail(52)
     corr = rets.corr()
     rows = []
@@ -111,13 +123,14 @@ def diversification(daily: pd.DataFrame, weekly: pd.DataFrame, base: list[str], 
         d = daily[k].dropna()
         d2y = d[d.index > asof - pd.DateOffset(years=2)]
         last, _ = value_on_or_before(d, asof)
+        d2y_max = float(d2y.max()) if len(d2y) else math.nan
         rows.append({
             "key": k, "label": labels.get(k, k),
             "corr": {b: (float(corr.loc[k, b]) if b in corr and k in corr else math.nan) for b in base},
             "vol_ann": float(rets[k].std() * np.sqrt(52)) if k in rets else math.nan,
             "ret_1y": change(last, value_on_or_before(d, asof - pd.DateOffset(years=1))[0], "price"),
             "max_dd_2y": max_drawdown(d2y),
-            "from_peak_2y": (last / float(d2y.max()) - 1) * 100 if len(d2y) else math.nan,
+            "from_peak_2y": (last / d2y_max - 1) * 100 if (len(d2y) and d2y_max > 0) else math.nan,
         })
     return {"base": base, "base_labels": [labels.get(b, b) for b in base], "rows": rows, "weeks": len(rets)}
 
@@ -219,7 +232,10 @@ def watch_distance(items: list[dict], by_key: dict, units: dict[str, str]) -> li
         dist = None
         if cur_disp is not None and it.get("level") is not None and not pd.isna(cur_disp):
             lvl = float(it["level"])
-            dist = (lvl / cur_disp - 1) * 100 if unit == "price" else (lvl - cur_disp) * (100 if unit == "yield" else 1)
+            if unit == "price":
+                dist = (lvl / cur_disp - 1) * 100 if cur_disp != 0 else None
+            else:
+                dist = (lvl - cur_disp) * (100 if unit == "yield" else 1)
         out.append(it | {"current": cur_disp, "distance": dist, "unit": unit})
     return out
 
@@ -231,19 +247,21 @@ def week_days(daily: pd.DataFrame, asof: pd.Timestamp) -> list[dict]:
     cols = {"spx": "price", "ndx": "price", "gold": "price", "ust10": "yield", "dxy": "price", "vix": "level"}
     days = [d for d in pd.bdate_range(start, asof)]
     out = []
+    anchor = daily["spx"].dropna() if "spx" in daily else pd.Series(dtype=float)
     for d in days:
-        anchor = daily["spx"].dropna() if "spx" in daily else pd.Series(dtype=float)
         row = {"date": d.strftime("%Y-%m-%d"), "dow": d.strftime("%a"), "open": d in anchor.index}
         if not row["open"]:  # US equity holiday: other series may still print, but the day is closed
             out.append(row)
             continue
+        open_before = anchor.index[anchor.index < d]
+        prev_cutoff = open_before[-1] if len(open_before) else d - pd.Timedelta(days=1)
         for k, unit in cols.items():
             if k not in daily:
                 continue
             s = daily[k].dropna()
             if d not in s.index:
                 continue
-            prev = s[s.index < d]
+            prev = s[s.index <= prev_cutoff]
             if unit == "level":
                 row[k] = float(s.loc[d])
             elif len(prev):

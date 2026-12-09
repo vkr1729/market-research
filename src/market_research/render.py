@@ -78,8 +78,8 @@ NARRATIVE_SECTIONS = [
     ("calendar", ("next week",)),
     ("sources", ("source",)),
 ]
-REQUIRED_SECTIONS = ["thesis", "brief", "timeline", "transmission", "watchlist", "macro", "regime", "equities",
-                     "tech", "setups", "metals", "deepdive", "calendar", "sources"]
+REQUIRED_SECTIONS = ["thesis", "brief", "timeline", "transmission", "watchlist", "diversification",
+                     "macro", "regime", "equities", "tech", "setups", "metals", "deepdive", "calendar", "sources"]
 
 CHART_TITLES = {
     "week_context": "This week in context: last ~6 weeks, daily, with the story's events marked",
@@ -332,6 +332,7 @@ class Story:
         self.used: set[str] = set()
         self.html: dict[str, str] = {}
         self.chart_counts: dict[str, int] = {}
+        self.section_charts: dict[str, set[str]] = {}
         self.unknown_shortcodes: list[str] = []
         for sid, sec in self.sections.items():
             if sid in ("timeline", "transmission", "thesis"):
@@ -357,6 +358,7 @@ class Story:
                 self.unknown_shortcodes.append(spec)
                 continue
             self.used.add(fid)
+            self.section_charts.setdefault(sid, set()).add(fid)
             token = f"SCBLOCK{len(blocks)}X{sid}"
             blocks[token] = figure_html(fid, caption or CHART_TITLES.get(fid, ""), fid in ("corr", "rotation"))
             self.chart_counts[sid] = self.chart_counts.get(sid, 0) + 1
@@ -438,16 +440,23 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
 
     deep_heading = sections.get("deepdive", {}).get("heading", "Deep dive")
     deep_title = deep_heading.split(":", 1)[1].strip() if ":" in deep_heading else ""
+    macro_charts = len(({"fed_path", "curve", "credit"} & set(figs)) | story.section_charts.get("macro", set()))
+    regime_charts = len(({"regime_history"} & set(figs)) | story.section_charts.get("regime", set()))
+    eq_charts = len(({"equities", "breadth", "tech_1w", "tech_1y", "rotation"} & set(figs))
+                    | story.section_charts.get("equities", set())
+                    | story.section_charts.get("tech", set())
+                    | story.section_charts.get("setups", set()))
+    metals_charts = len(({"gold_real", "miners", "gdx_gold", "cot_gold_mm"} & set(figs))
+                        | story.section_charts.get("metals", set()))
     section_minutes = {
         "onepage": minutes(story.words("thesis") + story.words("brief") + story.words("timeline")
                            + story.words("transmission"), 1 + bool(mind_src) + bool(causal_src), 2),
         "watchlist": minutes(story.words("watchlist") + story.words("diversification"), 0, 2),
-        "macro": minutes(story.words("macro"), 4 + story.chart_counts.get("macro", 0), 2),
-        "regime": minutes(story.words("regime"), 1, 1),
-        "equities": minutes(story.words("equities") + story.words("tech") + story.words("setups"),
-                            5 + sum(story.chart_counts.get(s, 0) for s in ("equities", "tech", "setups")), 3),
-        "metals": minutes(story.words("metals"), 4 + story.chart_counts.get("metals", 0), 1),
-        "deepdive": minutes(story.words("deepdive"), story.chart_counts.get("deepdive", 0)),
+        "macro": minutes(story.words("macro"), macro_charts, 2),
+        "regime": minutes(story.words("regime"), regime_charts, 1),
+        "equities": minutes(story.words("equities") + story.words("tech") + story.words("setups"), eq_charts, 3),
+        "metals": minutes(story.words("metals"), metals_charts, 1),
+        "deepdive": minutes(story.words("deepdive"), len(story.section_charts.get("deepdive", set()))),
         "threads": minutes(sum(len((t.get("updates") or [{}])[-1].get("text", "").split())
                                for t in (threads or {}).get("threads", [])), 0, 0),
         "calendar": minutes(story.words("calendar"), 0, 1),
@@ -460,7 +469,7 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
     tpl = env.get_template("dashboard.html.j2")
 
     spark = {}
-    for k in set(wl.get("featured", [])) | set(SCORECARD):
+    for k in wl.get("featured", []):
         if k in weekly:
             spark[k] = sparkline(list(weekly[k].dropna().tail(26)))
     playbook_html = md_html(playbook.read_text()) if playbook and playbook.exists() else ""
@@ -531,7 +540,7 @@ def render_index(reports: Path, template_dir: Path) -> list[Path]:
     out = []
     for name, href in (("index.html", "{w}/dashboard.html"), ("archive_artifact.html", "weeks/{w}.html")):
         path = reports / name
-        path.write_text(tpl.render(weeks=weeks, href=href, mode=name))
+        path.write_text(tpl.render(weeks=weeks, href=href))
         out.append(path)
     return out
 
@@ -569,7 +578,7 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
 
     idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir)
     idx_dest = out_dir / "index.html"
-    idx_dest.write_text(idx_tpl.render(weeks=idx_weeks, href="{w}/dashboard.html", mode="index.html"))
+    idx_dest.write_text(idx_tpl.render(weeks=idx_weeks, href="{w}/dashboard.html"))
     written.append(idx_dest)
 
     fc_page = reports / "forecasts.html"

@@ -1,8 +1,8 @@
 ### How to use the regime signals
 
 The eight signals measure four things: **trend** (long-term, short-term, drawdown), **participation** (breadth), **stress** (VIX and its term structure, credit spreads) and **policy** (the 2-year yield). Each signal scores +1 supportive, 0 neutral or −1 caution.
-- *Above +3:* conditions have historically favoured staying invested.
-- *Below −3:* drawdowns have tended to deepen or persist more often.
+- *+3 or above:* conditions have historically favoured staying invested.
+- *−3 or below:* drawdowns have tended to deepen or persist more often.
 - *In between:* the market is transitioning. Watch which signals flip and in what order.
 
 Two patterns are worth knowing:
@@ -30,7 +30,7 @@ This is general education, not a recommendation for your money.
 
 - **Volatility differs enormously across holdings.** Single AI stocks can move 20% in a week. Gold miners move about twice as much as gold. Sizing that ignores this concentrates risk in the most volatile names.
 - **Diversify across drivers, not tickers.** The Diversification lens in the watchlist section shows which markets have actually moved differently from what you hold. It also shows the volatility and drawdowns you would have had to sit through to get that diversification.
-- **Currency is a return driver too.** For a reader whose spending currency is the rupee, US assets carry USD/INR exposure. That has historically cushioned US drawdowns, but it adds its own swings.
+- **Currency is a return driver too.** For an investor whose home spending currency is not the US dollar (for example, INR or EUR), unhedged US assets carry foreign-exchange exposure. That has historically cushioned US drawdowns during risk-off dollar rallies, but it adds its own swings.
 - **Your own details decide the right answer:**
   - investment horizon;
   - emergency reserves;

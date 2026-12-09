@@ -94,12 +94,12 @@ First read `content/reader_profile.md` (or `content/reader_profile.example.md` i
             "edges": [{"from": "pce", "to": "hikes", "label": "hot inflation"}, {"from": "hikes", "to": "gold"}]}}
 ```
 
-   - Use 5–10 nodes (labels ≤ 40 characters, edge labels ≤ 24):
-     - `event`: dated since Friday and sourced;
+   - Use 4–11 nodes (aim for 5–10; labels 2–40 characters) and 3–16 edges (edge labels ≤ 24 characters):
+     - `event`: at least 2 events dated since Friday and sourced;
      - `channel`: the mechanism, e.g. "hike odds rise", "credit wary", "short covering";
-     - `asset`: a `key` from the facts sheet. Never type the move; it is filled in from the data.
-   - Include at least one of the reader's holdings. It must agree with "What changed since Friday".
-   - Use lowercase ids, and every node needs an edge.
+     - `asset`: a `key` from the facts sheet (at least 2 assets, including ≥ 1 of the reader's holdings). Never type the move; it is filled in from the data.
+   - It must agree with "What changed since Friday".
+   - Use lowercase ids (no Mermaid keywords like `end` or `subgraph`), and every node needs an edge.
 
 6. Run `uv run mr pulse-check --asof {DATE}` and fix every ERROR until it reports 0 errors. Then run `uv run mr pulse-render --asof {DATE}`.
 

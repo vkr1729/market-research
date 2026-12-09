@@ -46,7 +46,9 @@ def facts_text(s: dict) -> str:
             if r.get("setup"):
                 bits += [f"setup {r['setup']}", f"range {_f(r.get('range_lo'), '{:,.2f}')}–{_f(r.get('range_hi'), '{:,.2f}')}",
                          f"tightness pctile {_f(r.get('range_pctile'), '{:.0f}')}", f"RS13w {_f(r.get('rs_13w'), '{:+.1f}')}",
-                         f"RS4w {_f(r.get('rs_4w'), '{:+.1f}')}", r.get("quadrant", "")]
+                         f"RS4w {_f(r.get('rs_4w'), '{:+.1f}')}"]
+                if r.get("quadrant") and r["quadrant"] != "n/a":
+                    bits.append(r["quadrant"])
             if r["last_date"] != s["asof"]:
                 bits.append(f"last print {r['last_date']}")
             out.append("- " + " | ".join(bits))
@@ -119,7 +121,11 @@ def facts_text(s: dict) -> str:
         out.append("")
         out.append(f"## Last week's watch-list ({s['watch_scorecard'].get('week')}) results")
         for w in sc:
-            out.append(f"- {w['label']}: {w['result']} (level {w['level']}, week close {_f(w.get('close'), '{:,.2f}')})")
+            unit = w.get("unit", "price")
+            fmt_lvl = "{:,.2f}" if unit == "price" else ("{:.2f}%" if unit == "yield" else "{:.0f}bp")
+            lvl_s = _f(w.get("level"), fmt_lvl) if isinstance(w.get("level"), (int, float)) else str(w.get("level"))
+            out.append(f"- {w['label']}: {w['result']} (level {lvl_s}, week close {_f(w.get('close'), fmt_lvl)}, "
+                       f"extreme {_f(w.get('extreme'), fmt_lvl)})")
     if s.get("warnings"):
         out.append("")
         out.append("## Data warnings")

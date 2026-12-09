@@ -18,6 +18,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import selectors
 import shutil
 import signal
@@ -49,11 +50,13 @@ HOME = Path.home()
 SETTINGS = ROOT / "config" / "refresh.toml"
 ALLOWED_CLAUDE_EFFORT = ("xhigh", "max")
 FORBIDDEN_AGY_ACCOUNTS = ("agy3",)  # retired account; refused even if listed
+AGY_ACCOUNT_RE = re.compile(r"^agy[1-9]\d*$")
 
 
-def load_settings(path: Path = SETTINGS) -> dict:
+def load_settings(path: Path | None = None) -> dict:
     import tomllib
-    cfg = tomllib.loads(path.read_text()) if path.exists() else {}
+    p = SETTINGS if path is None else path
+    cfg = tomllib.loads(p.read_text()) if p.exists() else {}
     claude = {"enabled": True, "model": "opus", "effort": "max", "editor_pass": False} | cfg.get("claude", {})
     agy = {"model": "gemini-4-hydrogen-xhigh", "accounts": ["agy1"], "editor_pass": True} | cfg.get("agy", {})
     agy.setdefault("editor_model", agy["model"])
@@ -62,21 +65,17 @@ def load_settings(path: Path = SETTINGS) -> dict:
     if claude["model"] != "opus":
         raise ValueError("claude.model must be 'opus' for the weekly refresh")
     accounts = [a for a in agy["accounts"] if a not in FORBIDDEN_AGY_ACCOUNTS]
-    if not accounts or any(not (a.startswith("agy") and a[3:].isdigit()) for a in accounts):
+    if not accounts or any(not isinstance(a, str) or not AGY_ACCOUNT_RE.match(a) for a in accounts):
         raise ValueError(f"agy.accounts must list agyN accounts (e.g. agy1), got {agy['accounts']!r}")
     fc = {"enabled": True} | cfg.get("forecast", {})
     return {"claude": claude, "agy": agy | {"accounts": accounts}, "forecast": fc}
 
 
-_S = load_settings()
-AGY_ACCOUNTS = tuple(_S["agy"]["accounts"])
-AGY_MODEL = _S["agy"]["model"]
-CLAUDE_MODEL = _S["claude"]["model"]
-CLAUDE_EFFORT = _S["claude"]["effort"]
-EDITOR_PASS = {"claude": bool(_S["claude"]["editor_pass"]), "agy": bool(_S["agy"]["editor_pass"])}
-ENABLED = {"claude": bool(_S["claude"]["enabled"]), "agy": bool(_S["agy"].get("enabled", True))}
-AGY_EDITOR_MODEL = _S["agy"]["editor_model"]
-FORECAST_ENABLED = bool(_S["forecast"]["enabled"])
+def enabled_agents(cfg: dict | None = None) -> dict[str, bool]:
+    cfg = cfg or load_settings()
+    return {"claude": bool(cfg["claude"]["enabled"]), "agy": bool(cfg["agy"].get("enabled", True))}
+
+
 EDITOR_PROMPT = ROOT / "prompts" / "editor_review.md"
 AGENT_TIMEOUT_S = 150 * 60
 PULSE_TIMEOUT_S = 45 * 60
@@ -209,10 +208,10 @@ def target_asof() -> pd.Timestamp:
 
 
 def _create_weekly_job_unlocked(asof: pd.Timestamp | None = None, agent: str = "agy",
-                               confirm_rebuild: bool = False) -> dict:
+                               confirm_rebuild: bool = False, cfg: dict | None = None) -> dict:
     if agent not in ("claude", "agy"):
         raise ValueError("agent must be 'claude' or 'agy'")
-    if not ENABLED.get(agent, False):
+    if not enabled_agents(cfg).get(agent, False):
         raise ValueError(f"the {agent} refresh is parked (enable it in config/refresh.toml)")
     if is_busy():
         raise RuntimeError("a refresh is already running")
@@ -242,8 +241,9 @@ def start(agent: str, asof: pd.Timestamp | None = None, kind: str = "weekly", co
     if agent not in ("claude", "agy"):
         raise ValueError("agent must be 'claude' or 'agy'")
     if kind not in ("weekly", "pulse"):
-        raise ValueError("kind must be 'claude' or 'agy'" if False else "kind must be 'weekly' or 'pulse'")
-    if not ENABLED.get(agent, False):
+        raise ValueError("kind must be 'weekly' or 'pulse'")
+    cfg = load_settings()
+    if not enabled_agents(cfg).get(agent, False):
         raise ValueError(f"the {agent} refresh is parked (enable it in config/refresh.toml)")
     JOBS.mkdir(parents=True, exist_ok=True)
     with open(JOBS / ".start.lock", "a+", encoding="utf-8") as lock_f:
@@ -262,7 +262,7 @@ def start(agent: str, asof: pd.Timestamp | None = None, kind: str = "weekly", co
                 write_status(job_id, id=job_id, agent=agent, kind="pulse", week=f"pulse {date}", date=date, asof=date,
                              state="queued", phase="queued", created=now(), created_ts=time.time())
             else:
-                job_id = _create_weekly_job_unlocked(asof=asof, agent=agent, confirm_rebuild=confirm_rebuild)["id"]
+                job_id = _create_weekly_job_unlocked(asof=asof, agent=agent, confirm_rebuild=confirm_rebuild, cfg=cfg)["id"]
             with open(job_dir(job_id) / "runner.log", "ab") as log:
                 proc = subprocess.Popen([sys.executable, "-m", "market_research.jobs", "run", job_id], cwd=ROOT,
                                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -455,20 +455,23 @@ def build_prompt(week: str, asof: str, prev_week: str, has_prev: bool) -> str:
 
 
 def agent_command(agent: str, prompt: str, account: str | None, model: str | None = None) -> tuple[list[str], dict]:
+    cfg = load_settings()
     env = dict(os.environ)
     env["MR_AGENT_RUN"] = "1"
     if agent == "claude":
-        cmd = ["claude", "-p", prompt, "--model", CLAUDE_MODEL, "--effort", CLAUDE_EFFORT,
+        cmd = ["claude", "-p", prompt, "--model", cfg["claude"]["model"], "--effort", cfg["claude"]["effort"],
                "--permission-mode", "acceptEdits", "--output-format", "stream-json", "--verbose",
                "--allowedTools", *CLAUDE_ALLOWED, "--disallowedTools", *CLAUDE_DENIED]
         return cmd, env
     if account in FORBIDDEN_AGY_ACCOUNTS:
         raise ValueError(f"{account} is reserved for personal use")
+    if not isinstance(account, str) or not AGY_ACCOUNT_RE.match(account):
+        raise ValueError(f"agy account must match agyN (e.g. agy1), got {account!r}")
     n = account[3:]
     env.update(HOME=str(HOME / f".agy_account_{n}"), DBUS_SESSION_BUS_ADDRESS="/nonexistent",
                UV_CACHE_DIR=str(HOME / ".cache" / "uv"), UV_PYTHON_INSTALL_DIR=str(HOME / ".local/share/uv/python"))
     agy = shutil.which("agy") or str(HOME / ".local/bin/agy")
-    cmd = [agy, "-p", prompt, "--model", model or AGY_MODEL, "--mode", "accept-edits",
+    cmd = [agy, "-p", prompt, "--model", model or cfg["agy"]["model"], "--mode", "accept-edits",
            "--settings", json.dumps(AGY_SETTINGS), "--output-format", "stream-json"]
     return cmd, env
 
@@ -635,6 +638,7 @@ def run(job_id: str) -> None:
         if st.get("kind") == "pulse":
             return run_pulse(job_id, st)
         agent, week, asof = st["agent"], st["week"], st["asof"]
+        cfg = load_settings()
         wdir = REPORTS / week
         prev_week = metrics.iso_week_label(pd.Timestamp(asof) - pd.Timedelta(days=7))
         backup = job_dir(job_id) / "backup"
@@ -648,7 +652,7 @@ def run(job_id: str) -> None:
             prompt = build_prompt(week, asof, prev_week, (REPORTS / prev_week / "narrative.md").exists())
             guard = Guard(job_id, {wdir / f for f in (*STORY_FILES, ".agent_notes.md")})
 
-            accounts = list(AGY_ACCOUNTS) if agent == "agy" else [None]
+            accounts = list(cfg["agy"]["accounts"]) if agent == "agy" else [None]
             used, reason = None, ""
             for acct in accounts:
                 write_status(job_id, account=acct, phase="researching & writing")
@@ -667,12 +671,12 @@ def run(job_id: str) -> None:
             else:
                 raise JobFailed(f"agent did not produce the story ({reason})")
 
-            if EDITOR_PASS.get(agent):
+            if cfg[agent].get("editor_pass"):
                 write_status(job_id, phase="editor review")
                 edit = (EDITOR_PROMPT.read_text().replace("{WEEK}", week).replace("{ASOF}", asof))
                 try:
                     ok, why = run_agent(job_id, agent, edit, used, "editor review",
-                                        AGY_EDITOR_MODEL if agent == "agy" else None)
+                                        cfg["agy"]["editor_model"] if agent == "agy" else None)
                 finally:
                     guard.enforce()
                 if not ok:
@@ -700,7 +704,7 @@ def run(job_id: str) -> None:
 
             write_status(job_id, phase="rendering")
             _mr(job_id, "render", "--asof", asof)
-            if FORECAST_ENABLED:
+            if cfg["forecast"]["enabled"]:
                 run_forecast_stage(job_id, agent, used, week, asof)
             write_status(job_id, state="done", phase="done", finished=now(), finished_ts=time.time(),
                          url=f"/{week}/dashboard.html")
@@ -769,6 +773,7 @@ def build_pulse_prompt(snap: dict) -> str:
 
 def run_pulse(job_id: str, st: dict) -> None:
     agent, date = st["agent"], st["date"]
+    cfg = load_settings()
     pdir = REPORTS / "pulse" / date
     story = pdir / "pulse.md"
     backup = job_dir(job_id) / "backup"
@@ -782,7 +787,7 @@ def run_pulse(job_id: str, st: dict) -> None:
         snap = json.loads((pdir / "snapshot.json").read_text())
         prompt = build_pulse_prompt(snap)
         guard = Guard(job_id, {story, pdir / "map.json"})
-        accounts = list(AGY_ACCOUNTS) if agent == "agy" else [None]
+        accounts = list(cfg["agy"]["accounts"]) if agent == "agy" else [None]
         used, reason = None, ""
         for acct in accounts:
             write_status(job_id, account=acct, phase="researching & writing")

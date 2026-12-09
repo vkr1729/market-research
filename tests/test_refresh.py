@@ -24,6 +24,11 @@ def reports(tmp_path, monkeypatch, sample_w48, sample_bench):
     shutil.copytree(sample_w48, rep / "2026-W48")
     for f in ("narrative.md", "watch.json", "threads.json", "map.json"):
         shutil.copyfile(sample_bench / f, rep / "2026-W48" / f)
+    cfg = tmp_path / "refresh.toml"
+    cfg.write_text('[claude]\nenabled = true\nmodel = "opus"\neffort = "max"\neditor_pass = false\n'
+                   '[agy]\naccounts = ["agy1"]\neditor_pass = true\n[forecast]\nenabled = true\n',
+                   encoding="utf-8")
+    monkeypatch.setattr(jobs, "SETTINGS", cfg)
     monkeypatch.setattr(jobs, "REPORTS", rep)
     monkeypatch.setattr(jobs, "JOBS", rep / ".jobs")
     monkeypatch.setattr(server, "REPORTS", rep)
@@ -154,7 +159,13 @@ def fake_runner(reports, monkeypatch, tmp_path, sample_bench):
 
     monkeypatch.setattr(jobs, "_mr", fake_mr)
     monkeypatch.setattr(jobs, "agent_command", fake_cmd)
-    monkeypatch.setattr(jobs, "FORECAST_ENABLED", False)  # the forecast stage has its own tests
+    calls["settings"] = reports.parent / "refresh.toml"
+    calls["settings"].write_text(
+        '[claude]\nenabled = true\nmodel = "opus"\neffort = "max"\neditor_pass = false\n'
+        '[agy]\naccounts = ["agy1"]\neditor_pass = true\n[forecast]\nenabled = false\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(jobs, "SETTINGS", calls["settings"])
     return calls
 
 
@@ -175,8 +186,12 @@ def test_job_success_claude(fake_runner):
     assert st["tool_calls"] == 1
 
 
-def test_job_agy_falls_back_to_second_account(fake_runner, monkeypatch):
-    monkeypatch.setattr(jobs, "AGY_ACCOUNTS", ("agy4", "agy1"))
+def test_job_agy_falls_back_to_second_account(fake_runner):
+    fake_runner["settings"].write_text(
+        '[claude]\nenabled = true\nmodel = "opus"\neffort = "max"\neditor_pass = false\n'
+        '[agy]\naccounts = ["agy4", "agy1"]\neditor_pass = true\n[forecast]\nenabled = false\n',
+        encoding="utf-8",
+    )
     fake_runner["fail_first"] = True
     jid = _new_job("agy")
     jobs.run(jid)
@@ -205,7 +220,10 @@ def test_busy_lock_and_stale_runner(reports):
     assert not jobs.is_busy()
 
 
-def test_agent_commands_are_scoped():
+def test_agent_commands_are_scoped(tmp_path, monkeypatch):
+    cfg = tmp_path / "refresh.toml"
+    cfg.write_text('[claude]\nmodel = "opus"\neffort = "max"\n[agy]\naccounts = ["agy1"]\n', encoding="utf-8")
+    monkeypatch.setattr(jobs, "SETTINGS", cfg)
     cmd, env = jobs.agent_command("claude", "PROMPT", None)
     assert env["MR_AGENT_RUN"] == "1"
     assert "--dangerously-skip-permissions" not in cmd
@@ -219,7 +237,9 @@ def test_agent_commands_are_scoped():
     assert "command(uv run mr facts)" in agy_cfg["permissions"]["allow"]
     assert "command(uv run mr)" not in agy_cfg["permissions"]["allow"]
     assert "read_file(.env)" in agy_cfg["permissions"]["deny"]
-    assert jobs.AGY_ACCOUNTS == ("agy1",)
+    assert jobs.load_settings(cfg)["agy"]["accounts"] == ["agy1"]
+    with pytest.raises(ValueError, match="agy account"):
+        jobs.agent_command("agy", "PROMPT", None)
 
 
 def test_agent_run_blocks_privileged_cli_commands(monkeypatch):
@@ -373,9 +393,10 @@ def test_pid_alive_rejects_non_runner_pid():
 
 
 def test_fallback_restores_backup_between_accounts(reports, monkeypatch, tmp_path, sample_bench):
-    monkeypatch.setattr(jobs, "AGY_ACCOUNTS", ("agy4", "agy1"))
-    monkeypatch.setattr(jobs, "FORECAST_ENABLED", False)
-    monkeypatch.setattr(jobs, "EDITOR_PASS", {"claude": False, "agy": False})
+    (reports.parent / "refresh.toml").write_text(
+        '[claude]\nenabled = true\n[agy]\naccounts = ["agy4", "agy1"]\neditor_pass = false\n[forecast]\nenabled = false\n',
+        encoding="utf-8",
+    )
     w48 = reports / "2026-W48"
     orig_watch = (w48 / "watch.json").read_text()
 
@@ -418,13 +439,58 @@ def test_forecast_cleanup_timeout_does_not_revert_weekly(reports, monkeypatch):
     assert jobs.read_status(jid)["forecast"].startswith("skipped:")
 
 
-def test_parked_agent_is_refused(monkeypatch, reports):
-    monkeypatch.setitem(jobs.ENABLED, "claude", False)
+def test_jobs_mr_and_main_entrypoint(reports, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        jobs.subprocess,
+        "run",
+        lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr=""),
+    )
+    jid = _new_job("agy")
+    res = jobs._mr(jid, "facts", "--asof", "2026-11-27")
+    assert res.returncode == 0 and calls == [["uv", "run", "mr", "facts", "--asof", "2026-11-27"]]
+
+    monkeypatch.setattr(
+        jobs.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout="", stderr="boom"),
+    )
+    with pytest.raises(jobs.JobFailed, match="exit 2"):
+        jobs._mr(jid, "check")
+
+    ran = []
+    monkeypatch.setattr(jobs, "run", lambda j: ran.append(j))
+    jobs.main(["run", "job-123"])
+    assert ran == ["job-123"]
+    with pytest.raises(SystemExit, match="usage"):
+        jobs.main(["bad"])
+
+
+def test_serve_stops_on_keyboard_interrupt(reports, monkeypatch):
+    closed = []
+
+    class _FakeServer:
+        def __init__(self, port):
+            self.port = port
+
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            closed.append(self.port)
+
+    monkeypatch.setattr(server, "DashboardServer", _FakeServer)
+    server.serve(8788)
+    assert closed == [8788]
+
+
+def test_parked_agent_is_refused(reports):
+    (reports.parent / "refresh.toml").write_text('[claude]\nenabled = false\n[agy]\naccounts = ["agy1"]\n', encoding="utf-8")
     with pytest.raises(ValueError, match="parked"):
         jobs.start("claude")
 
 
-def test_parked_flag_reaches_the_page(srv, monkeypatch):
-    monkeypatch.setitem(jobs.ENABLED, "claude", False)
+def test_parked_flag_reaches_the_page(srv, reports):
+    (reports.parent / "refresh.toml").write_text('[claude]\nenabled = false\n[agy]\naccounts = ["agy1"]\n', encoding="utf-8")
     _, _, body = req(srv, "GET", "/2026-W48/dashboard.html")
     assert '"enabled": {"claude": false, "agy": true}' in body.decode()

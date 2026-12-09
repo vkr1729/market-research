@@ -138,18 +138,18 @@ The reader skims the tables and reads the story, so the story must *read well*.
 ```
 
 - **Mind map:** the story at a glance, for a reader who has 30 seconds.
-  - `center` is the thesis in a few words.
-  - Use 4–5 `branches`: themes of the week (label ≤ 24 characters) with 2–4 `items` each. Items are glance-length, ≤ 44 characters, with no links.
+  - `center` is the thesis in a few words (3–48 characters).
+  - Use 3–5 `branches` (aim for 4–5 themes; label 2–24 characters) with 1–4 `items` each (aim for 2–4). Items are glance-length, 3–44 characters, with no links.
   - One branch must be **"Your holdings"**: what the week meant for gold/GLD, GDX, the S&P 500, Nifty and Alphabet.
   - It summarises the narrative. Make no new claims, and keep instrument figures out (the graph carries them).
 - **Cause-and-effect graph:** how the week's events affected each other and the markets.
-  - Use 8–12 nodes, with labels ≤ 40 characters:
+  - Use 7–13 nodes (aim for 8–12) and 6–18 edges, with node labels 2–40 characters:
     - `event`: a dated, sourced news item, data release or policy action;
     - `channel`: the mechanism, e.g. "hike odds rise", "real yields up", "dollar firms", "credit wary", "forced selling", "short covering";
     - `asset`: a market outcome, whose `key` comes from the facts sheet.
   - Never type an asset's move: it is filled in from the data and coloured up or down.
-  - Show convergence (several causes hitting one asset) and divergence (one event hitting several assets). It must agree with the Transmission chains and include at least 2 of the reader's holdings.
+  - Show convergence (several causes hitting one asset) and divergence (one event hitting several assets). It must agree with the Transmission chains and include ≥ 3 assets total, with at least 2 of the reader's holdings.
   - Edge `label`s are optional, ≤ 24 characters, and say *how* one thing drove the next.
-- **Rules:** use lowercase ids (`core_pce`), every node needs at least one edge, and give 3+ events, each with a publisher `source` URL. `mr check` validates all of this.
+- **Rules:** use lowercase ids (`core_pce`, never Mermaid keywords like `end` or `subgraph`), every node needs at least one edge, and give ≥ 3 events, each with a publisher `source` URL. `mr check` validates all of this.
 
 When you finish, reply with a 3-line summary: the thesis, the deep-dive title, and the `mr check` result.
