@@ -345,7 +345,7 @@ def test_send_email_missing_env_raises(tmp_path, monkeypatch):
         publish.send_email(pd.Timestamp("2026-11-27"), reports_dir=tmp_path, env_file=None)
 
 
-def test_auto_weekly_skips_before_saturday_9am_sgt(tmp_path, monkeypatch):
+def test_auto_weekly_skips_before_saturday_noon_sgt(tmp_path, monkeypatch):
     called = []
     monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: called.append("net") or True)
     monkeypatch.setattr(jobs, "is_busy", lambda: False)
@@ -355,7 +355,7 @@ def test_auto_weekly_skips_before_saturday_9am_sgt(tmp_path, monkeypatch):
     reports.mkdir()
     res = publish.auto_weekly(
         asof=pd.Timestamp("2026-12-04"),
-        now_sgt=datetime(2026, 12, 5, 8, 30, tzinfo=ZoneInfo("Asia/Singapore")),
+        now_sgt=datetime(2026, 12, 5, 11, 30, tzinfo=ZoneInfo("Asia/Singapore")),
         reports_dir=reports,
         site_dir=tmp_path / "site",
         state_path=tmp_path / "publish.json",
@@ -379,7 +379,7 @@ def test_auto_weekly_skips_when_already_published(tmp_path, monkeypatch):
 
     res = publish.auto_weekly(
         asof=pd.Timestamp("2026-12-04"),
-        now_sgt=datetime(2026, 12, 5, 9, 5, tzinfo=ZoneInfo("Asia/Singapore")),
+        now_sgt=datetime(2026, 12, 5, 12, 5, tzinfo=ZoneInfo("Asia/Singapore")),
         reports_dir=reports,
         site_dir=tmp_path / "site",
         state_path=state,
@@ -423,6 +423,7 @@ def test_auto_weekly_stops_before_publish_and_email_on_job_failure(tmp_path, mon
     called = []
     monkeypatch.setattr(jobs, "is_busy", lambda: False)
     monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: True)
+    monkeypatch.setattr(publish, "wait_for_fresh_closes", lambda asof: None)
     monkeypatch.setattr(jobs, "create_weekly_job", lambda **kw: {"id": "job-fail"})
     monkeypatch.setattr(jobs, "run", lambda jid: called.append(("run", jid)))
     monkeypatch.setattr(jobs, "read_status", lambda jid: {"id": jid, "state": "failed", "error": "agent timed out"})
@@ -433,7 +434,7 @@ def test_auto_weekly_stops_before_publish_and_email_on_job_failure(tmp_path, mon
     with pytest.raises(RuntimeError, match="agent timed out"):
         publish.auto_weekly(
             asof=pd.Timestamp("2026-12-04"),
-            now_sgt=datetime(2026, 12, 5, 9, 15, tzinfo=ZoneInfo("Asia/Singapore")),
+            now_sgt=datetime(2026, 12, 5, 12, 15, tzinfo=ZoneInfo("Asia/Singapore")),
             reports_dir=tmp_path / "reports",
             site_dir=tmp_path / "site",
             state_path=tmp_path / "publish.json",
@@ -445,6 +446,7 @@ def test_auto_weekly_happy_path_force_runs_job_publishes_and_emails(tmp_path, mo
     called = []
     monkeypatch.setattr(jobs, "is_busy", lambda: False)
     monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: called.append("net") or True)
+    monkeypatch.setattr(publish, "wait_for_fresh_closes", lambda asof: called.append(("fresh", str(asof.date()))))
     monkeypatch.setattr(jobs, "create_weekly_job", lambda **kw: called.append(("create", kw["agent"], kw["confirm_rebuild"])) or {"id": "job-ok"})
     monkeypatch.setattr(jobs, "run", lambda jid: called.append(("run", jid)))
     monkeypatch.setattr(jobs, "read_status", lambda jid: {"id": jid, "state": "done"})
@@ -471,9 +473,96 @@ def test_auto_weekly_happy_path_force_runs_job_publishes_and_emails(tmp_path, mo
     }
     assert called == [
         "net",
+        ("fresh", "2026-12-04"),
         ("create", "agy", True),
         ("run", "job-ok"),
         ("build", site_dir),
         ("deploy", "2026-W49"),
         ("email", "https://weekly-market-dashboard.vercel.app"),
     ]
+
+
+def _universe(tmp_path):
+    path = tmp_path / "universe.toml"
+    rows = [("spx", "^GSPC", "equities_us"), ("spy", "SPY", "breadth"), ("gld", "GLD", "metals"),
+            ("xlk", "XLK", "sectors"), ("dead", "DEAD", "sectors"), ("gold", "GC=F", "metals")]
+    path.write_text("[groups]\n" + "".join(
+        f'[[instrument]]\nkey = "{k}"\nlabel = "{k}"\nsymbol = "{sym}"\nsource = "yf"\ngroup = "{g}"\nunit = "price"\n'
+        for k, sym, g in rows))
+    return path
+
+
+def _closes(last: dict[str, str]) -> pd.DataFrame:
+    idx = pd.bdate_range("2026-11-25", "2026-12-11")
+    return pd.DataFrame({k: [1.0 if d <= pd.Timestamp(v) else float("nan") for d in idx] for k, v in last.items()},
+                        index=idx)
+
+
+def test_lagged_us_closes_flags_missing_last_bar_only(tmp_path, monkeypatch):
+    asof = pd.Timestamp("2026-12-11")
+    seen = {}
+    frame = _closes({"spx": "2026-12-11", "spy": "2026-12-10", "gld": "2026-12-10",
+                     "xlk": "2026-12-11", "dead": "2026-11-27"})
+    monkeypatch.setattr(publish.sources, "fetch_yahoo",
+                        lambda insts, start, end: seen.setdefault("keys", [i.key for i in insts]) and frame)
+    assert publish.lagged_us_closes(asof, universe=_universe(tmp_path)) == ["SPY", "GLD"]
+    assert "gold" not in seen["keys"]  # non-US futures aren't checked
+
+
+def test_lagged_us_closes_empty_when_index_has_no_session(tmp_path, monkeypatch):
+    frame = _closes({"spx": "2026-12-10", "spy": "2026-12-09", "gld": "2026-12-10",
+                     "xlk": "2026-12-10", "dead": "2026-12-10"})
+    monkeypatch.setattr(publish.sources, "fetch_yahoo", lambda *a: frame)
+    assert publish.lagged_us_closes(pd.Timestamp("2026-12-11"), universe=_universe(tmp_path)) == []
+
+
+def test_wait_for_fresh_closes_retries_then_passes(monkeypatch):
+    answers = iter([["SPY", "GLD"], ["SPY"], []])
+    sleeps = []
+    monkeypatch.setattr(publish, "lagged_us_closes", lambda asof: next(answers))
+    monkeypatch.setattr(publish.time, "sleep", sleeps.append)
+    publish.wait_for_fresh_closes(pd.Timestamp("2026-12-11"), checks=4, wait_s=60)
+    assert sleeps == [60, 60]
+
+
+def test_wait_for_fresh_closes_raises_after_last_check(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(publish, "lagged_us_closes", lambda asof: ["SPY"])
+    monkeypatch.setattr(publish.time, "sleep", sleeps.append)
+    with pytest.raises(RuntimeError, match="still missing on Yahoo after 3 checks"):
+        publish.wait_for_fresh_closes(pd.Timestamp("2026-12-11"), checks=3, wait_s=5)
+    assert sleeps == [5, 5]
+
+
+def test_wait_for_fresh_closes_proceeds_when_precheck_errors(monkeypatch):
+    def boom(asof):
+        raise ConnectionError("yahoo down")
+    monkeypatch.setattr(publish, "lagged_us_closes", boom)
+    publish.wait_for_fresh_closes(pd.Timestamp("2026-12-11"), checks=2, wait_s=0)
+
+
+def test_auto_weekly_publishes_nothing_while_closes_lagged(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(jobs, "is_busy", lambda: False)
+    monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: True)
+    monkeypatch.setattr(publish, "lagged_us_closes", lambda asof: ["SPY"])
+    monkeypatch.setattr(publish.time, "sleep", lambda s: None)
+    monkeypatch.setattr(jobs, "create_weekly_job", lambda **kw: called.append("job") or {"id": "j"})
+    with pytest.raises(RuntimeError, match="nothing refreshed or published"):
+        publish.auto_weekly(asof=pd.Timestamp("2026-12-11"), force=True, reports_dir=tmp_path / "reports",
+                            site_dir=tmp_path / "site", state_path=tmp_path / "publish.json")
+    assert called == []
+
+
+def test_wait_for_fresh_closes_keeps_holding_when_recheck_errors_after_lag(monkeypatch):
+    results = iter([["SPY"], ConnectionError("yahoo down")])
+
+    def lagged(asof):
+        r = next(results)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(publish, "lagged_us_closes", lagged)
+    monkeypatch.setattr(publish.time, "sleep", lambda s: None)
+    with pytest.raises(RuntimeError, match="still missing on Yahoo after 2 checks"):
+        publish.wait_for_fresh_closes(pd.Timestamp("2026-12-11"), checks=2, wait_s=0)

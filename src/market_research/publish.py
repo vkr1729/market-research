@@ -22,7 +22,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
-from . import forecast, jobs, metrics, render
+from . import forecast, jobs, metrics, render, sources
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = ROOT / ".env"
@@ -31,6 +31,7 @@ TEMPLATES = Path(__file__).resolve().parent / "templates"
 PLAYBOOK = ROOT / "content" / "playbook.md"
 SITE_DIR = ROOT / ".cache" / "site"
 STATE_FILE = ROOT / ".cache" / "publish.json"
+UNIVERSE = ROOT / "config" / "universe.toml"
 
 VERCEL_API = "https://api.vercel.com"
 DEFAULT_VERCEL_PROJECT = "weekly-market-dashboard"
@@ -370,10 +371,67 @@ def send_email(
     }
 
 
+SCHEDULE_TIME_SGT = dt_time(12, 0)  # keep in sync with weekly-market-refresh.timer
+FRESHNESS_CHECKS = 4                 # Yahoo checks before giving up (first one immediate)
+FRESHNESS_WAIT_S = 30 * 60           # wait between checks
+
+
 def schedule_window_start(asof: pd.Timestamp) -> datetime:
-    """Saturday 09:00 Asia/Singapore following the target week-ending Friday `asof`."""
+    """Saturday 12:00 Asia/Singapore following the target week-ending Friday `asof`."""
     sat_date = (asof.normalize() + pd.Timedelta(days=1)).date()
-    return datetime.combine(sat_date, dt_time(9, 0), tzinfo=SGT_TZ)
+    return datetime.combine(sat_date, SCHEDULE_TIME_SGT, tzinfo=SGT_TZ)
+
+
+def lagged_us_closes(asof: pd.Timestamp, universe: Path = UNIVERSE) -> list[str]:
+    """US stock/ETF symbols whose `asof` close Yahoo hasn't posted yet, though the S&P 500 index has.
+
+    Mirrors the "lagged vs open US session" warning in `metrics.build_snapshot`; series already
+    stale (> STALE_DAYS old) are left to that warning and don't count here.
+    """
+    instruments, _ = sources.load_universe(universe)
+    us = [i for i in instruments if i.source == "yf"
+          and (i.group in metrics.US_EQUITY_GROUPS or i.key == "gld")]
+    close = sources.fetch_yahoo(us, asof - pd.Timedelta(days=14), asof)
+    spx = close["spx"].dropna() if "spx" in close else pd.Series(dtype=float)
+    if spx.empty or spx.index[-1] != asof:
+        return []  # no US session on `asof` (or index itself missing): nothing to compare against
+    lagged = []
+    for inst in us:
+        s = close[inst.key].dropna() if inst.key in close else pd.Series(dtype=float)
+        if s.empty:
+            continue
+        last = s.index[-1]
+        if last < asof and (asof - last).days <= metrics.STALE_DAYS:
+            lagged.append(inst.symbol)
+    return lagged
+
+
+def wait_for_fresh_closes(asof: pd.Timestamp, checks: int = FRESHNESS_CHECKS,
+                          wait_s: float = FRESHNESS_WAIT_S) -> None:
+    """Re-check Yahoo until every US close for `asof` is posted; raise if still missing after `checks`."""
+    lagged: list[str] = []
+    for attempt in range(1, checks + 1):
+        try:
+            lagged = lagged_us_closes(asof)
+        except Exception as exc:  # noqa: BLE001 — yfinance raises varied network/parse errors
+            if not lagged:  # no lag seen yet: let the job's own fetch surface data-source errors
+                print(f"Freshness pre-check failed ({exc}); continuing to the refresh job.", flush=True)
+                return
+            print(f"Freshness re-check failed ({exc}) after a lagged result (check {attempt}/{checks}).",
+                  flush=True)
+        else:
+            if not lagged:
+                return
+            print(f"{len(lagged)} US close(s) for {asof:%Y-%m-%d} not posted yet "
+                  f"(check {attempt}/{checks}): {', '.join(lagged[:8])}{' …' if len(lagged) > 8 else ''}",
+                  flush=True)
+        if attempt < checks:
+            time.sleep(wait_s)
+    raise RuntimeError(
+        f"{len(lagged)} US close(s) for {asof:%Y-%m-%d} still missing on Yahoo after {checks} checks "
+        f"({', '.join(lagged[:8])}{' …' if len(lagged) > 8 else ''}); nothing refreshed or published. "
+        "Retry later with `uv run mr auto-weekly`."
+    )
 
 
 def wait_for_network(host: str = "api.vercel.com", port: int = 443, timeout_s: int = 45,
@@ -421,9 +479,10 @@ def auto_weekly(
 ) -> dict:
     """Run guarded headless weekly refresh (`jobs.py`), Vercel publish, and email notification.
 
-    Respects an exclusive file lock + `jobs.is_busy()`, enforces the Saturday 09:00 Asia/Singapore
+    Respects an exclusive file lock + `jobs.is_busy()`, enforces the Saturday 12:00 Asia/Singapore
     schedule window and per-week idempotency unless `force=True`, waits briefly for network
-    readiness after suspend/boot, and only publishes/emails when `jobs.run` completes cleanly.
+    readiness after suspend/boot, waits for Yahoo to post every US close for `asof` (no job runs
+    while any is missing), and only publishes/emails when `jobs.run` completes cleanly.
     """
     reports = reports_dir or jobs.REPORTS
     target = (asof or jobs.target_asof()).normalize()
@@ -458,6 +517,7 @@ def auto_weekly(
 
         if not wait_for_network():
             raise RuntimeError("Network unavailable after wake/startup readiness check")
+        wait_for_fresh_closes(target)
 
         job = jobs.create_weekly_job(asof=target, agent="agy", confirm_rebuild=True)
         jobs.run(job["id"])
