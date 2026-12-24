@@ -80,6 +80,12 @@ def test_cli_fetch_and_forecast_commands(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sources, "fetch_fred_macro", lambda *a: (_ for _ in ()).throw(RuntimeError("macro down")))
     monkeypatch.setattr(sources, "fetch_fed_futures", lambda *a: (_ for _ in ()).throw(RuntimeError("zq down")))
     monkeypatch.setattr(sources, "fetch_cot", lambda *a: (_ for _ in ()).throw(RuntimeError("cot down")))
+    monkeypatch.setattr(sources, "fetch_fred_liquidity", lambda *a, **kw: pd.DataFrame())
+    monkeypatch.setattr(sources, "fetch_nyfed_srf", lambda *a, **kw: pd.DataFrame(columns=["accepted_b"]))
+    monkeypatch.setattr(sources, "fetch_gold_macro_history", lambda *a, **kw: {
+        "gold": pd.Series(dtype="float64"), "dxy": pd.Series(dtype="float64"),
+        "real10": pd.Series(dtype="float64"), "cpi": pd.Series(dtype="float64"),
+    })
 
     out = cli.cmd_fetch(pd.Timestamp("2026-11-27"))
     assert (out / "snapshot.json").exists()

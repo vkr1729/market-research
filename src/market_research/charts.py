@@ -220,6 +220,140 @@ def line_keys(weekly: pd.DataFrame, keys: list[str], labels: dict[str, str], wee
     return _base(fig, yaxis=dict(title=title), showlegend=len(df.columns) > 1)
 
 
+def funding(liq: dict) -> go.Figure | None:
+    """Funding plumbing chart: SOFR − IORB (hollow turn markers) + SRF accepted $B (single-row if only one exists)."""
+    from plotly.subplots import make_subplots
+
+    ser = liq.get("series") or {}
+    si = ser.get("sofr_iorb") or {}
+    srf = ser.get("srf") or {}
+    has_si, has_srf = bool(si.get("dates")), bool(srf.get("dates"))
+    if not has_si and not has_srf:
+        return None
+    both = has_si and has_srf
+    fig = (
+        make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.10, row_heights=[0.60, 0.40])
+        if both else go.Figure()
+    )
+    if has_si:
+        dates, vals, turns = si["dates"], si["values"], si.get("turns") or [None] * len(si["dates"])
+        kw = {"row": 1, "col": 1} if both else {}
+        fig.add_scatter(x=dates, y=vals, name="SOFR − IORB (bp)", line=dict(color=BLUE, width=2), **kw)
+        turn_pts = [(d, v, t) for d, v, t in zip(dates, vals, turns) if t and v is not None]
+        if turn_pts:
+            fig.add_scatter(
+                x=[p[0] for p in turn_pts], y=[p[1] for p in turn_pts],
+                name="Turn / tax date", mode="markers",
+                marker=dict(symbol="circle-open", size=8, color=ORANGE, line=dict(width=2)),
+                text=[p[2] for p in turn_pts],
+                hovertemplate="%{x}<br>%{y:+.1f} bp (%{text})<extra></extra>",
+                **kw,
+            )
+        fig.add_hline(y=0, line=dict(color="#9ca3af", dash="dot", width=1), **kw)
+        fig.add_hline(y=5, line=dict(color="rgba(239,68,68,0.55)", dash="dash", width=1), **kw)
+    if has_srf:
+        sd, sv, st = srf["dates"], srf["accepted_b"], srf.get("turns") or [None] * len(srf["dates"])
+        kw = {"row": 2, "col": 1} if both else {}
+        fig.add_bar(
+            x=sd, y=sv, name="SRF accepted ($B)",
+            marker_color=[ORANGE if t else RED for t in st],
+            customdata=[t or "regular session" for t in st],
+            hovertemplate="%{x}<br>$%{y:.2f}B (%{customdata})<extra></extra>",
+            **kw,
+        )
+        fig.add_hline(y=10, line=dict(color="rgba(239,68,68,0.45)", dash="dash", width=1), **kw)
+    if both:
+        fig.update_yaxes(title_text="bp", row=1, col=1)
+        fig.update_yaxes(title_text="$B", row=2, col=1)
+        return _base(fig, height=380, margin=dict(l=48, r=24, t=52, b=36),
+                     legend=dict(orientation="h", y=1.12, x=0, bgcolor="rgba(0,0,0,0)"))
+    return _base(fig, height=280, margin=dict(l=48, r=24, t=48, b=36),
+                 legend=dict(orientation="h", y=1.15, x=0, bgcolor="rgba(0,0,0,0)"),
+                 yaxis=dict(title="bp" if has_si else "$B"))
+
+
+def reserves_gdp(liq: dict) -> go.Figure | None:
+    rg = (liq.get("series") or {}).get("reserves_gdp") or {}
+    if not rg.get("dates"):
+        return None
+    fig = go.Figure()
+    fig.add_scatter(x=rg["dates"], y=rg["values"], name="Reserves / GDP (%)", line=dict(color=TEAL, width=2))
+    fig.add_hline(y=10.0, line=dict(color="rgba(16,185,129,0.55)", dash="dash", width=1),
+                  annotation_text="10% ample", annotation_position="top left")
+    fig.add_hline(y=8.0, line=dict(color="rgba(239,68,68,0.55)", dash="dash", width=1),
+                  annotation_text="8% scarce zone", annotation_position="bottom left")
+    return _base(fig, height=380, showlegend=False, yaxis=dict(title="% of nominal GDP"))
+
+
+def net_liquidity(liq: dict) -> go.Figure | None:
+    nl = (liq.get("series") or {}).get("net_liquidity") or {}
+    if not nl.get("dates"):
+        return None
+    fig = go.Figure()
+    fig.add_scatter(x=nl["dates"], y=nl["values"], name="WALCL − WDTGAL − WLRRAL", line=dict(color=PURPLE, width=2))
+    return _base(fig, height=300, showlegend=False, yaxis=dict(title="Trillions USD ($T)"))
+
+
+def curve_2s10s(liq: dict) -> go.Figure | None:
+    cr = (liq.get("curve_regime") or {}).get("history") or {}
+    if not cr.get("dates"):
+        return None
+    fig = go.Figure()
+    fig.add_scatter(x=cr["dates"], y=cr["values"], name="2s10s spread (bp)", line=dict(color=BLUE, width=2))
+    fig.add_hline(y=0, line=dict(color="#9ca3af", dash="dash", width=1),
+                  annotation_text="0 bp (inversion)", annotation_position="bottom left")
+    return _base(fig, height=300, showlegend=False, yaxis=dict(title="2s10s spread, bp"))
+
+
+def gold_fv(gfv: dict) -> go.Figure | None:
+    ser = (gfv.get("chg26w_fit") or {}).get("series") or {}
+    if not ser.get("dates"):
+        return None
+    fig = go.Figure()
+    fig.add_scatter(x=ser["dates"], y=ser["actual_pct"], name="Actual Δ26w (%)", line=dict(color=ORANGE, width=2))
+    fig.add_scatter(x=ser["dates"], y=ser["pred_pct"], name="2010–21 model (%)", line=dict(color=BLUE, width=2, dash="dash"))
+    fig.add_hline(y=0, line=dict(color="#9ca3af", dash="dash", width=1))
+    end_dt = ser["dates"][-1]
+    if end_dt > "2021-12-31":
+        fig.add_vrect(x0="2022-01-01", x1=end_dt, fillcolor="rgba(156,163,175,0.12)", line_width=0,
+                      annotation_text="Out-of-sample (2022+)", annotation_position="top left")
+    return _base(fig, height=340, margin=dict(l=54, r=24, t=56, b=36), legend=dict(orientation="h", y=1.15, x=0, bgcolor="rgba(0,0,0,0)"),
+                 yaxis=dict(title="6-month real-gold move, %"))
+
+
+def gold_fv_level(gfv: dict) -> go.Figure | None:
+    ser = gfv.get("series") or {}
+    if not ser.get("dates"):
+        return None
+    fig = go.Figure()
+    fig.add_scatter(x=ser["dates"], y=ser["actual"], name="Gold (real $/oz)", line=dict(color=ORANGE, width=2))
+    fig.add_scatter(x=ser["dates"], y=ser["benchmark"], name="2010–21 benchmark", line=dict(color=BLUE, width=2, dash="dash"))
+    end_dt = ser["dates"][-1]
+    if end_dt > "2021-12-31":
+        fig.add_vrect(x0="2022-01-01", x1=end_dt, fillcolor="rgba(156,163,175,0.12)", line_width=0,
+                      annotation_text="Out-of-sample (2022+)", annotation_position="top left")
+    return _base(fig, height=340, margin=dict(l=54, r=24, t=56, b=36), legend=dict(orientation="h", y=1.15, x=0, bgcolor="rgba(0,0,0,0)"),
+                 yaxis=dict(title="Constant latest-$ per oz"))
+
+
+def gold_dxy(gfv: dict) -> go.Figure | None:
+    ser = gfv.get("series") or {}
+    if not ser.get("dates"):
+        return None
+    # Show trailing ~4 years (208 weeks) for clean comparison alongside gold_real (2 years)
+    dates = ser["dates"][-208:]
+    gold_v = ser["actual"][-208:]
+    dxy_v = ser["dxy"][-208:]
+    fig = go.Figure()
+    fig.add_scatter(x=dates, y=gold_v, name="Gold (CPI-adjusted $/oz)", line=dict(color=ORANGE, width=2))
+    fig.add_scatter(x=dates, y=dxy_v, name="US Dollar Index (inverted)", yaxis="y2", line=dict(color=BLUE, width=2))
+    return _base(
+        fig, height=300,
+        yaxis=dict(title="Constant latest-$ per oz"),
+        yaxis2=dict(title="DXY (inverted)", overlaying="y", side="right", showgrid=False, autorange="reversed"),
+    )
+
+
 def build_all(snapshot: dict, weekly: pd.DataFrame, events: list[dict] | None = None) -> dict[str, go.Figure]:
     labels = {r["key"]: r["label"] for r in snapshot["instruments"]}
     figs = {
@@ -248,6 +382,18 @@ def build_all(snapshot: dict, weekly: pd.DataFrame, events: list[dict] | None = 
         figs["regime_history"] = regime_history(snapshot["regime_history"])
     for pos in snapshot.get("positioning", []):
         figs["cot_" + pos["key"]] = cot_line(pos)
+    liq = snapshot.get("liquidity")
+    if isinstance(liq, dict):
+        for name, fn in (("funding", funding), ("reserves_gdp", reserves_gdp), ("net_liquidity", net_liquidity), ("curve_2s10s", curve_2s10s)):
+            f = fn(liq)
+            if f is not None:
+                figs[name] = f
+    gfv = snapshot.get("gold_fv")
+    if isinstance(gfv, dict):
+        for name, fn in (("gold_fv", gold_fv), ("gold_fv_level", gold_fv_level), ("gold_dxy", gold_dxy)):
+            f = fn(gfv)
+            if f is not None:
+                figs[name] = f
     return figs
 
 

@@ -15,7 +15,17 @@ from .render import REQUIRED_SECTIONS, SHORTCODE, parse_chains, parse_timeline, 
 THREAD_STATUSES = {"escalating", "building", "stable", "fading", "resolved"}
 STATIC_CHARTS = {"week_context", "equities", "breadth", "tech_1w", "tech_1y", "rotation", "miners", "gdx_gold",
                  "gold_real", "gold_silver", "copper_gold", "curve", "decomp", "credit", "corr", "fed_path",
-                 "regime_history", "cot_gold_mm", "cot_ust10_lev", "cot_es_lev", "cot_es_am"}
+                 "regime_history", "cot_gold_mm", "cot_ust10_lev", "cot_es_lev", "cot_es_am",
+                 "funding", "reserves_gdp", "net_liquidity", "curve_2s10s", "gold_fv", "gold_fv_level", "gold_dxy"}
+CHART_REQUIRES = {
+    "funding": "liquidity",
+    "reserves_gdp": "liquidity",
+    "net_liquidity": "liquidity",
+    "curve_2s10s": "liquidity",
+    "gold_fv": "gold_fv",
+    "gold_fv_level": "gold_fv",
+    "gold_dxy": "gold_fv",
+}
 MIN_LINKS = 10
 LIST_START = re.compile(r"^\s*([-*+]|\d+\.)\s")
 PCT = re.compile(r"(?<![\w.])([+\-−]\d+\.\d{2})%")
@@ -32,6 +42,10 @@ def _known_numbers(s: dict) -> set[str]:
         for k in ("spx", "ndx", "gold", "dxy"):
             if d.get(k) is not None:
                 vals.add(f"{d[k]:+.2f}")
+    for block in ("liquidity", "gold_fv"):
+        for p in (s.get(block) or {}).get("known_pcts", []):
+            if isinstance(p, str):
+                vals.add(p)
     return vals
 
 
@@ -84,6 +98,26 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
             continue
         spec = m.group(1).strip()
         if spec in STATIC_CHARTS:
+            req = CHART_REQUIRES.get(spec)
+            _has_dates = lambda d: isinstance(d, dict) and bool(d.get("dates"))  # noqa: E731
+            if req and not isinstance(s.get(req), dict):
+                errors.append(f"Shortcode {{{{chart:{spec}}}}} requires '{req}' data, which is missing from snapshot.json")
+            elif spec == "funding":
+                liq_ser = (s.get("liquidity") or {}).get("series") or {}
+                if not (_has_dates(liq_ser.get("sofr_iorb")) or _has_dates(liq_ser.get("srf"))):
+                    errors.append("Shortcode {{chart:funding}} has no funding series data in snapshot.json")
+            elif spec in ("reserves_gdp", "net_liquidity"):
+                if not _has_dates(((s.get("liquidity") or {}).get("series") or {}).get(spec)):
+                    errors.append(f"Shortcode {{{{chart:{spec}}}}} has no '{spec}' series data in snapshot.json")
+            elif spec == "curve_2s10s":
+                if not _has_dates(((s.get("liquidity") or {}).get("curve_regime") or {}).get("history")):
+                    errors.append("Shortcode {{chart:curve_2s10s}} has no curve history data in snapshot.json")
+            elif spec == "gold_fv":
+                if not _has_dates(((s.get("gold_fv") or {}).get("chg26w_fit") or {}).get("series")):
+                    errors.append("Shortcode {{chart:gold_fv}} has no 'chg26w_fit.series' data in snapshot.json")
+            elif spec in ("gold_fv_level", "gold_dxy"):
+                if not _has_dates((s.get("gold_fv") or {}).get("series")):
+                    errors.append(f"Shortcode {{{{chart:{spec}}}}} has no 'series' data in snapshot.json")
             continue
         parts = spec.split(":")
         if parts[0] in ("rebased", "line") and len(parts) >= 2:

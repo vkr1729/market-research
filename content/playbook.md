@@ -26,6 +26,14 @@ This is general education, not a recommendation for your money.
    - *Downside:* Signals lag, they can whipsaw, and they tend to miss V-shaped recoveries. In April 2025, much of the rebound happened before the S&P reclaimed its 50-day.
 4. **Hybrid.** Part now, and the rest by calendar or signal. This balances the two failure modes, missing a rally versus buying into a deeper decline.
 
+### Liquidity plumbing and gold's two-phase stress pattern
+
+Educational context, separate from the eight equity/credit regime signals above:
+
+- **Two phases around a cash crunch.** Gold has historically *not* been a reliable hedge during an acute dash for cash—leveraged holders sell liquid winners to meet margin calls (for example, gold fell sharply during the March 2020 COVID liquidation before rebounding once the Fed eased). Its historical tailwind tends to appear *after* central banks respond with liquidity or lower real yields. *(By contrast, gold rose during the March 2023 regional-bank scare and held steady through the September 2019 repo spike.)*
+- **Reserves & overnight funding.** `SOFR − IORB` and Standing Repo Facility (SRF) usage measure the same overnight Treasury repo curve from the price and quantity sides, while Reserves / GDP and Fed Net Liquidity (`WALCL − WDTGAL − WLRRAL`) measure balance-sheet quantity. Fed LCLoR research notes the true reserve floor shifts with bank assets and liquid deposits—treat 10% / 8% GDP lines as reference zones, not a cliff or countdown.
+- **Turn-spike noise.** Balance-sheet window dressing on the last and first business day of a month, quarter, or year—plus mid-month corporate tax/settlement dates—routinely pushes `SOFR − IORB` and SRF usage higher temporarily without signaling structural scarcity.
+
 ### Portfolio-construction points that apply in any regime
 
 - **Volatility differs enormously across holdings.** Single AI stocks can move 20% in a week. Gold miners move about twice as much as gold. Sizing that ignores this concentrates risk in the most volatile names.

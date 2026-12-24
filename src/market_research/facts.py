@@ -94,6 +94,47 @@ def facts_text(s: dict) -> str:
             out.append(f"- {p['label']}: {p['net_pct_oi']:+.1f}% of OI ({p['chg_1w_pct_oi']:+.1f} pts w/w), "
                        f"3y percentile {p['pctile_3y']:.0f}, as of {p['date']}")
         out.append("")
+    liq = s.get("liquidity")
+    if isinstance(liq, dict):
+        missing = liq.get("missing") or []
+        unavail_n = liq.get("unavailable") or len(missing)
+        miss_txt = (f"; {unavail_n} unavailable" + (f" ({', '.join(missing)})" if missing else "")) if unavail_n else ""
+        if liq.get("score") is not None:
+            sc_txt = f"score {liq['score']:+d} of ±{liq['max']}{miss_txt}"
+        else:
+            sc_txt = f"{liq.get('available', 0)}/4 available{miss_txt}"
+        cr = liq.get("curve_regime") or {}
+        cr_txt = f" | Curve: {cr['label']} ({_f(cr.get('spread_bp'), '{:.0f}')}bp, 3M {_f(cr.get('d3m_bp'), '{:+.0f}')}bp)" if cr else ""
+        out.append(f"## Liquidity & funding: {liq.get('label')} ({sc_txt}){cr_txt}")
+        out.append("(Non-instrument metrics — do NOT use these names as watch.json/map.json keys; only real [keys] above are valid.)")
+        for g in liq.get("signals", []):
+            turn_txt = f" ({g['turn']})" if g.get("turn") else ""
+            out.append(f"- {g['name']}: {g['status']} — {g['reading']}{turn_txt}")
+        h8 = liq.get("history_8w") or []
+        if any(h.get("score") is not None for h in h8):
+            out.append("- 8w score path: " + ", ".join(
+                f"{h['week_end'][5:]} {h['score']:+d}" if h.get("score") is not None else f"{h['week_end'][5:]} n/a" for h in h8))
+        out.append("")
+    gfv = s.get("gold_fv")
+    if isinstance(gfv, dict):
+        lf = gfv.get("level_fit") or {}
+        out.append(f"## Gold macro benchmark (2010–2021 real-price OLS, CPI through {gfv.get('cpi_date')})")
+        c26 = gfv.get("chg26w_fit")
+        if c26:
+            out.append(f"- Δ26w check (R² {_f(c26.get('r2'), '{:.2f}')}, OOS RMSE {_f(c26.get('oos_rmse_pct'), '{:.1f}')}%):"
+                       f" actual {_f(c26.get('actual_26w_pct'), '{:+.2f}')}%"
+                       f" vs model {_f(c26.get('pred_26w_pct'), '{:+.2f}')}% (residual {_f(c26.get('residual_26w_pct'), '{:+.2f}')}%)")
+        ood = (f" [OUT OF DOMAIN: real 10Y {_f(lf.get('current_real10'), '{:.2f}')}% outside 2010–2021 range "
+               f"{_f(lf.get('train_real10_min'), '{:.2f}')}%..{_f(lf.get('train_real10_max'), '{:.2f}')}%]"
+               if lf.get("out_of_domain") else "")
+        out.append(f"- Constant-$ gold ${_f(lf.get('current_actual_real'), '{:,.0f}')} vs benchmark ${_f(lf.get('current_benchmark'), '{:,.0f}')}"
+                   f" | residual {_f(lf.get('residual_pct'), '{:+.2f}')}% (R² {_f(lf.get('r2'), '{:.2f}')}, ρ₁ {_f(lf.get('rho1'), '{:.2f}')},"
+                   f" in-sample autocorr. SD {_f(lf.get('resid_sd_pct'), '{:.1f}')}%, OOS RMSE {_f(lf.get('oos_rmse_pct'), '{:.1f}')}%){ood}")
+        ginr = gfv.get("gold_inr")
+        if ginr:
+            out.append(f"- Gold in INR: 1W {_f(ginr.get('inr_1w'), '{:+.2f}')}% (USD {_f(ginr.get('usd_1w'), '{:+.2f}')}%)"
+                       f" | YTD {_f(ginr.get('inr_ytd'), '{:+.2f}')}% (USD {_f(ginr.get('usd_ytd'), '{:+.2f}')}%)")
+        out.append("")
     dv = s.get("diversification") or {}
     if dv.get("rows"):
         out.append("## Diversification lens (52w weekly corr vs " + ", ".join(dv["base_labels"]) + ")")

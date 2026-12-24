@@ -20,7 +20,7 @@ First read `content/reader_profile.md` (or `content/reader_profile.example.md` i
    - Week-to-date means since Friday's close.
    - News-sourced numbers need an inline link.
 4. **No look-ahead.** Use only news and data published up to the {DATE} New York close. Ignore anything later, even if your search returns it.
-5. **No personal advice.** Never say what to buy, sell or allocate. Describe what the evidence says, label interpretation as **Read.**, and state what would change it.
+5. **No personal advice.** Never say what to buy, sell or allocate — no market-timing, leverage, "go cash" or "fair value target" calls. Describe what the evidence says, label interpretation as **Read.**, and state what would change it.
 6. **Sources.** At least 5 distinct publisher links; aim for 8–15.
    - Prefer primary sources (central banks, BLS/BEA, filings, exchanges) and top-tier outlets (Reuters, Bloomberg, FT, WSJ, CNBC, AP, Nikkei, Economic Times / Mint).
    - Resolve `vertexaisearch.cloud.google.com/grounding-api-redirect/...` links with `uv run mr resolve <url> …` and cite the publisher URL. Never invent a URL.
@@ -32,13 +32,13 @@ First read `content/reader_profile.md` (or `content/reader_profile.example.md` i
    - day-by-day moves;
    - the notable moves (z-scores scaled to the sessions so far);
    - last week's watch levels checked since Friday;
-   - the **trap flags** (ranked; the MUST ones have to be addressed);
+   - the **trap flags** (ranked; `cash_crunch` is prioritized into `MUST_DISCUSS` — keep bullets tight to stay within 1,400 words);
    - breaks that are holding, setups now vs Friday, the Fed path change, positioning;
    - every instrument's week-to-date move.
 2. Research the sessions since Friday: what moved markets each day and why (Fed speakers, data, earnings, flows, geopolitics), and what is still scheduled before Friday's close. Run 10–25 searches and open the key articles.
 3. Judge each MUST trap flag against the news and flows.
-   - Is it a real trap forming, or noise (a roll, a thin holiday session, one print)?
-   - Is it supported by the cross-asset picture (credit, breadth, dollar, real yields)?
+   - Is it a real trap forming, or noise (a roll, a thin holiday session, a funding turn/tax date, one print)?
+   - Is it supported by the cross-asset picture (credit, breadth, dollar, real yields, and funding plumbing — remembering SOFR/IORB/HY lag T+1 vs same-day gold/VIX)?
 
    Say which, briefly.
 4. Write `reports/pulse/{DATE}/pulse.md` using exactly these H2 headings, in this order:

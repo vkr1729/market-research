@@ -7,7 +7,9 @@ A personal weekly market refresher (60–90 min, read on desktop). The page is *
   - FRED: rates, credit and macro;
   - Treasury.gov: same-day yields;
   - CBOT fed funds futures: the Fed path;
-  - CFTC: positioning.
+  - CFTC: positioning;
+  - NY Fed Markets API (free, unauthenticated): overnight Standing Repo Facility (SRF) usage, with FRED `RPONTTLD` fallback;
+  - FRED liquidity add-ons (`IORB`, `SOFR`, `WRESBAL`, `WALCL`, `WDTGAL`, `WLRRAL`, `GDP`, `CPIAUCSL`, `DFII10` cached under `.cache/liquidity/`).
 - **The story is researched and written each week** by Claude or Antigravity (agy).
 
 ## Setup (once)
@@ -17,7 +19,7 @@ A personal weekly market refresher (60–90 min, read on desktop). The page is *
 
 ## Reading it / refreshing it
 - `uv run mr serve`, then open http://127.0.0.1:8777/. This always shows the latest week.
-- **One-click launcher:** `scripts/install-launcher.sh` puts *Market Dashboard* on the desktop and in the app grid. It runs `scripts/open-dashboard.sh` → `uv run mr open`, which reuses a running server, otherwise starts one in the background, then opens the browser. A server it started is restarted when `src/` or `config/refresh.toml` changed. The server log and pid live in `.cache/`.
+- **One-click launcher:** `scripts/install-launcher.sh` puts *Market Dashboard* on the desktop and in the app grid. It runs `scripts/open-dashboard.sh` → `uv run mr open`, which reuses a running server, otherwise starts one in the background, then opens the browser. A server it started is restarted when `src/` or `config/refresh.toml` changed (not `prompts/` or `content/playbook.md` — run `uv run mr open` manually after editing those). The server log and pid live in `.cache/`.
 - The left rail has three buttons:
   - **Refresh with Claude:** a headless Claude Code run on Opus. The effort comes from `config/refresh.toml`, and only `xhigh` or `max` are accepted. The user asked never to go lower.
   - **Refresh with Agy:** Antigravity, with Gemini 4 Hydrogen XHigh. It runs on the configured `agyN` account(s) in `config/refresh.toml`; retired accounts in `FORBIDDEN_AGY_ACCOUNTS` are refused even if listed.

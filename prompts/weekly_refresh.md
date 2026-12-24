@@ -21,7 +21,7 @@ The project root is the current directory. The data for this week has **already 
 
    Do **not** edit code, config, other weeks' files, or anything else.
 3. **Numbers.** Every price, % or bp you quote about an instrument must come from `uv run mr facts --asof {ASOF}`, written exactly as shown there (% for prices, bp for yields and spreads). News-sourced numbers (data releases, company figures, flows) are fine, with an inline link to the source.
-4. **No personal investment advice.** Never tell the reader what to buy or sell, or how much to allocate. Describe what the data and news say, and label your interpretation as **Read.**
+4. **No personal investment advice.** Never tell the reader what to buy or sell, or how much to allocate. Never use market-timing, leverage, "go cash", or "fair value target" language. Describe what the data and news say, and label your interpretation as **Read.**
 5. **Source quality.** Prefer primary and top-tier sources:
    - *Primary:* central banks, statistical agencies (BLS, BEA), company filings and press releases, exchange or regulator notices.
    - *Top-tier outlets:* Reuters, Bloomberg, FT, WSJ, CNBC, AP, Nikkei, Economic Times / Business Standard / Mint for India.
@@ -34,7 +34,7 @@ The project root is the current directory. The data for this week has **already 
 ## Style: write for a human reader, not as analyst notes
 
 The reader skims the tables and reads the story, so the story must *read well*.
-- **Plain names, never data keys.** Write "the 2-year yield", "the 10-year real yield", "the Nasdaq 100" and "gold miners (GDX)". Never write `ust2`, `real10` or `ndx`, and never use backticks. Keys are only for `watch.json` and chart shortcodes. Write a z-score as "a 3σ move" and dates as "Nov 6".
+- **Plain names, never data keys.** Write "the 2-year yield", "the 10-year real yield", "the Nasdaq 100" and "gold miners (GDX)". Never write `ust2`, `real10` or `ndx`, and never use backticks. Keys are only for `watch.json` and chart shortcodes — and non-instrument plumbing/model metrics (`iorb`, `srf`, `sofr_iorb`, `reserves_gdp`, `net_liquidity`, `curve_2s10s`, `gold_fv`, `gold_fv_level`, `gold_dxy`) are NOT valid keys. Write a z-score as "a 3σ move" and dates as "Nov 6".
 - **Bold sparingly.** Bold the one or two numbers that carry each point, not every figure; the benchmark story bolds about 4% of its words. Over-bolding destroys emphasis, and `mr check` rejects it.
 - **Explain, don't list.** At most about 6 figures per bullet. Never enumerate every tenor, sector or stock with its stats, because the tables below the story already do that. Pick the 2–3 numbers that prove the point and say what they *mean*.
 - **Don't split a list across bullets to dodge the limit.** The rates story is 2–3 bullets: what moved the curve, what it means, and what credit did. It is not one bullet per tenor.
@@ -77,13 +77,15 @@ The reader skims the tables and reads the story, so the story must *read well*.
 ## Diversification lens      2–4 bullets reading the diversification table
                              (correlations vs S&P 500 / Nifty 50 / gold, volatility, drawdowns), educational only
 ## Macro & the Fed           data, Fed speakers, the futures-implied path (cite the facts), financial conditions,
-                             rates and credit
+                             rates and credit. Mention liquidity & funding plumbing in 1–2 sentences ONLY when status
+                             flips, a non-turn funding spike appears, or Reserves/GDP crosses 10%/8%.
 ## Regime: what changed      which signals flipped and why, the score path, and what would flip next
 ## Equities                  US and global indices, breadth (RSP/SPY), positioning
 ## Top tech stocks           full bullets ONLY for names with a real story this week;
                              one "Others:" line for the rest
 ## Sectors at an inflection  the setups screen: what is coiled or basing, levels that would confirm, the leadership read
-## Gold, miners & metals     gold vs real yields, GDX vs gold (beta, ratio), positioning, copper
+## Gold, miners & metals     gold vs real yields, GDX vs gold (beta, ratio), positioning, copper.
+                             Mention the Pre-2022 Macro Benchmark (never "fair value") or Gold in INR only briefly when notable.
 ## Deep dive: <title>        400–600 words on the single most important theme of the week, with 1–2 charts
 ## Next week                 calendar with dates, then 2–4 "If X → then Y; watch Z" scenarios
 ## Sources                   one short paragraph on where the numbers and the story come from
@@ -91,7 +93,7 @@ The reader skims the tables and reads the story, so the story must *read well*.
 
 - **Length:** about 2,000–2,800 words in total; never above 3,000. Bold the key numbers. Separate fact from interpretation (**Read.**).
 - **Chart shortcodes:** put one on its own line to embed a chart inside any section.
-  - Named charts: `{{chart:fed_path}}`, `{{chart:curve}}`, `{{chart:credit}}`, `{{chart:regime_history}}`, `{{chart:rotation}}`, `{{chart:gold_real}}`, `{{chart:miners}}`, `{{chart:gdx_gold}}`, `{{chart:breadth}}`, `{{chart:tech_1y}}`.
+  - Named charts: `{{chart:fed_path}}`, `{{chart:curve}}`, `{{chart:credit}}`, `{{chart:regime_history}}`, `{{chart:rotation}}`, `{{chart:gold_real}}`, `{{chart:miners}}`, `{{chart:gdx_gold}}`, `{{chart:breadth}}`, `{{chart:tech_1y}}`, `{{chart:funding}}`, `{{chart:reserves_gdp}}`, `{{chart:net_liquidity}}`, `{{chart:curve_2s10s}}`, `{{chart:gold_fv}}` (6-month Δ26w view), `{{chart:gold_fv_level}}`, `{{chart:gold_dxy}}`. (The new liquidity/gold charts already appear in their sections — keep prose shortcodes to the 3–6 that carry the argument.)
   - Any instruments rebased: `{{chart:rebased:orcl,googl,nvda:26}}` (instrument keys from the facts sheet, then the number of weeks).
   - A line chart: `{{chart:line:hy_oas,ig_oas:53}}`.
   - Optional caption: `{{chart:rebased:gdx,gold:52|GDX vs gold, 1 year}}`.

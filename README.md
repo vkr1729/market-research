@@ -20,28 +20,30 @@ flowchart LR
     classDef out fill:#f1f5f9,stroke:#475569,color:#0f172a
 
     subgraph EXT["1. External Data Feeds (Primary & Market APIs)"]
-        YF["Yahoo Finance (yfinance)<br/>70 daily series + 10 CBOT ZQ contracts"]:::feed
-        FRED["FRED API (St. Louis Fed)<br/>15 daily yields/OAS + 8 macro series"]:::feed
+        YF["Yahoo Finance (yfinance)<br/>70 daily series + 10 CBOT ZQ contracts<br/>+ cached 2010+ GC=F / DX-Y.NYB"]:::feed
+        FRED["FRED API (St. Louis Fed)<br/>15 daily yields/OAS + 8 macro series<br/>+ 7 liquidity/CPI series (RPONTTLD fallback)"]:::feed
+        NYFED["NY Fed Markets API<br/>Daily overnight SRF ($B, unauth.)"]:::feed
         TREAS["U.S. Treasury CSV<br/>Same-day yield curve top-up (10 tenors)"]:::feed
         CFTC["CFTC Socrata API<br/>4 Commitments of Traders contracts"]:::feed
         NEWS["Primary & Tier-1 Web<br/>BLS, BEA, SEC, Fed, Reuters, FT, WSJ"]:::feed
     end
 
     subgraph QUANT["2. Deterministic Quantitative Engine (src/market_research)"]
-        ING["sources.py<br/>Fetch, retry/backoff, Treasury top-up"]:::quant
+        ING["sources.py<br/>Fetch, retry/backoff, Treasury top-up,<br/>NY Fed filter & .cache/liquidity/"]:::quant
         MET["metrics.py<br/>Outer-join align, 6 derived series,<br/>W-FRI resample, Z-scores, SMA/RSI, 8-signal Regime"]:::quant
         ANA["analytics.py<br/>Macro pulse, Fed path, COT pctiles,<br/>52w Diversification, Watch scorecard"]:::quant
+        LIQ["liquidity.py<br/>4-signal plumbing, curve regime,<br/>Δ26w + level gold benchmark, INR gold"]:::quant
         FACTS["facts.py (mr facts)<br/>Canonical, citation-ready numeric sheet"]:::quant
     end
 
     subgraph AI["3. Controlled AI Synthesis & Governance"]
         AGENT["Research Agent (Agy / Claude)<br/>Reads facts sheet + news; writes 4 story files"]:::guard
         LOCK["Guard / mr verify<br/>Snapshots repo; reverts edits outside story files"]:::guard
-        CHK["check.py & storymap.py (mr check)<br/>Blocks unresolved redirects, missing |z|>=2 moves,<br/>unverified numbers, schema errors"]:::guard
+        CHK["check.py & storymap.py (mr check)<br/>Blocks unresolved redirects, missing |z|>=2 moves,<br/>missing chart backing data, schema errors"]:::guard
     end
 
     subgraph OUT["4. Outputs & Distribution"]
-        DASH["render.py<br/>Interactive HTML (Plotly + Mermaid)"]:::out
+        DASH["render.py<br/>Interactive HTML (Plotly + Mermaid)<br/>Lazy details for deep plumbing/level charts"]:::out
         LOCAL["mr serve (127.0.0.1:8777)<br/>Token-gated local review"]:::out
         PUB["publish.py (Vercel + SMTP)<br/>Stripped static public site (no local controls)"]:::out
         FC["forecast.py<br/>40 frozen calls scored vs 2008+ baselines"]:::out
@@ -49,9 +51,11 @@ flowchart LR
 
     YF --> ING
     FRED --> ING
+    NYFED --> ING
     TREAS --> ING
     CFTC --> ING
     ING --> MET --> ANA --> FACTS
+    ING --> LIQ --> FACTS
     FACTS --> AGENT
     NEWS --> AGENT
     AGENT --> LOCK --> CHK
@@ -76,6 +80,7 @@ All quantitative instruments and parameters are declared in [`config/universe.to
 | **FRED Macro Pulse** | `api.stlouisfed.org/fred/series/observations` | **8 macro & stress series**: Initial Claims (`ICSA`), Payrolls (`PAYEMS`), Unemployment (`UNRATE`), CPI (`CPIAUCSL`), Core CPI (`CPILFESL`), Core PCE (`PCEPILFE`), Chicago Fed `NFCI`, St. Louis Fed `STLFSI4` | Weekly / monthly releases; **4-year** lookback | Non-daily cadence detected automatically (`median gap > 20 days`); uses latest revised FRED series |
 | **U.S. Treasury** | `home.treasury.gov` daily curve CSVs | **10 yield series** (`3 Mo`–`30 Yr` nominal + `10 YR` real) plus derived `be10` (`ust10 - real10`) | Daily curve top-up for dates after FRED's last print up to `asof` | Compensates for FRED's ~1-day H.15 lag; patched prints marked **P** (preliminary). If Treasury.gov returns 404/error, skips gracefully with a warning |
 | **CFTC COT** | `publicreporting.cftc.gov/resource/{dataset}.json` | **4 positioning series**: Gold managed money (`72hh-3qpy`), 10y T-note leveraged funds, S&P 500 e-mini leveraged funds & asset managers (`gpe5-46if`) | Weekly Tuesday positions (released Fridays); **3-year + 2-week** lookback | Duplicate report dates summed safely; computes `net = long - short` and `% of open interest` (`net / oi * 100`) |
+| **NY Fed Markets API + FRED Liquidity** | `markets.newyorkfed.org/api/rp/` (unauthenticated) + FRED | **Funding plumbing & balance sheet**: `IORB` (starts `2021-07-29`), `SOFR` (reused from core fetch), `WRESBAL` (`$M` weekly avg), `WALCL`/`WDTGAL`/`WLRRAL` (`$M` H.4.1 Wed levels), `GDP` (`$B` SAAR quarterly), daily overnight SRF accepted (`$B`, AM+PM summed with collateral split & rate), plus 2010+ `GC=F`, `DX-Y.NYB`, `DFII10`, and `CPIAUCSL` atomically cached under `.cache/liquidity/` | Daily / weekly H.4.1 (Thu 16:30 ET) / quarterly `GDP` / monthly `CPI` | Strict release-lag gates (`H.4.1` incl. Thu holidays, `GDP` ≥125d, `CPI` ≥45d), `operationTypes=Repo` + client-side `Repo`/`Overnight`/SVE/`operationLimit` (fail-closed)/release-time filters, HTML note stripping, `2025-12-11` `minimumBidRate` ↔ `percentOfferingRate` coalesce, `allow_redirects=False` + 10 MB body cap, `$0` vs `NaN`, `RPONTTLD` fallback (`$B`, `2021-07-28+`), `ISO8601`-validated atomic CSV cache |
 | **Web Research** | Agent search + [`mr resolve`](src/market_research/cli.py) | Catalysts, central bank actions, SEC filings, BLS/BEA/RBI/Eurostat releases, earnings & consensus calendars | Weekly or mid-week event window | Must cite **>= 10** direct publisher URLs (weekly) or **>= 5** (pulse); `vertexaisearch` grounding redirects must be resolved and are blocked by `mr check` |
 
 ---
@@ -128,6 +133,24 @@ flowchart TD
 - **50-Day Consolidation & Setup Screen (`setup_metrics` / `classify_setup`):** Screens **26** sector, industry, and gold-miner ETFs by computing their 50-trading-day rolling price range width (`(max - min) / midpoint`), ranking pre-breakout tightness percentile over **504 trading days** (~2 years), measuring 4-week and 13-week relative strength vs the S&P 500 (`Leading`, `Weakening`, `Improving`, `Lagging`, `n/a`), and classifying setups deterministically (`Breaking out`, `Coiled near highs`, `Basing, RS turning up`, `Coiled near lows`, `Breaking down`, `Uptrend`, `No setup`, `n/a`).
 - **10-Year Yield Decomposition:** Breaks weekly nominal 10-year yield moves (`DGS10`) into real yield changes (`DFII10`) and breakeven inflation changes (`T10YIE`).
 
+### Liquidity Plumbing & Pre-2022 Gold Macro Benchmark (`liquidity.py`)
+
+Kept strictly separate from the 8-signal Market Regime (`±8`) so historical regime scores remain directly comparable, and presented as educational context (no timing, leverage, or "fair value target" guidance):
+
+- **4-Signal Liquidity & Funding Score (`−4…+4`):** Each signal scores `+1` supportive, `0` neutral, or `−1` caution (`cutoff = max(1, round(n × 2 / 4))` → **Ample / easy**, **Mixed / transitional**, or **Tight / stressed**; `n < 3` renders **Incomplete** rather than `Mixed (0)`):
+  1. **`SOFR − IORB` spread (bp):** Exact-date inner join only (no independent `ffill`), scored on trailing 5-day ex-turn median (`≤0 bp` supportive, `0 to +5 bp` neutral, `>+5 bp` caution), displayed alongside the raw latest print.
+  2. **SRF usage (`$B`):** NY Fed AM+PM accepted overnight repo ops (`$0B` preserved, never `ffill`), scored on the latest ex-turn day within the trailing 5 sessions (`<$1B` supportive, `$1B–$10B` neutral, `>$10B` caution).
+  3. **Reserves / GDP (`%`):** `WRESBAL / (GDP × 10)` (`≥10%` supportive, `8%–10%` neutral, `<8%` caution), showing both series' as-of dates and a coarse illustrative trailing 26-week pace (`< 6 mo`, `6–12 mo`, `> 12 mo`) only when declining above `8%`.
+  4. **Fed Net Liquidity (`$T`):** `(WALCL − WDTGAL − WLRRAL) / 1e6` (consistent H.4.1 Wednesday levels, no double-counting of foreign RRP), scored on 13-week change against a dynamic **`±0.5%` of lagged GDP** band (fallback `±$150B`).
+  *(Signals 1–2 track overnight repo price/quantity and signals 3–4 track Fed balance-sheet quantity; `NFCI` and `STLFSI4` remain cross-referenced from Macro pulse above.)*
+- **Descriptive Curve Regime (`2s10s`, unscored):** Classifies 3-month moves (`±5 bp` flat band) into **Bear flattening**, **Bull flattening**, **Bear steepening**, **Bull steepening**, **Twist flattening** / **Twist steepening** (opposite-sign `2Y` and `10Y` moves), or **Flat / sideways**, with strict **`Inverted · `** precedence whenever `2s10s < 0`.
+- **Turn-Spike Calendar:** Tags the **last and first bond business day** of each month, quarter, and year (catching T+1 spillover and bond-desk holidays Columbus/Veterans Day; Dec 31 remains active when Jan 1 falls on Saturday), plus mid-month corporate tax/settlement dates (Mar/Apr/Jun/Sep/Dec 15th shifted to business day).
+- **Pre-2022 Gold Macro Benchmark & Gold in INR:** Zero-look-ahead OLS trained exclusively on `2010–2021` CPI-deflated gold (`log(gold_real) ~ 1 + log(DXY) + real10`, with `cpi_ref` aligned to the latest merged row):
+  - **Primary visible chart (`gold_fv`):** Stationary **6-month (`Δ26w`)** real-gold change (`merged.asfreq("W-FRI").diff(26)`) vs model, with pure-OOS simple-`%` RMSE gated strictly past `2021-12-31 + 26 weeks`.
+  - **Collapsed `<details>` companion (`gold_fv_level` + `gold_dxy`):** CPI-adjusted level benchmark displaying `R²`, lag-1 residual autocorrelation (`ρ₁`), simple-`%` OOS RMSE, structural-break caveat, and an automatic **`out of domain`** badge whenever `real10` falls outside its `2010–2021` training range.
+  - **Gold in INR:** `1W` and `YTD` USD vs INR returns compounded via `USD/INR`.
+- **Dashboard & Size Hygiene:** Legacy weeks (`2026-W46`–`W51` without new fields) stay cleanly guarded with `{% if %}`; `net_liquidity`, `curve_2s10s`, `gold_fv_level`, and `gold_dxy` render lazily inside closed `<details>` blocks, and `check.py` enforces non-empty backing `dates` for all 7 liquidity/gold `STATIC_CHARTS` (while `facts.py` keeps non-instrument metrics unbracketed so agents never pass invalid keys to `watch.json` / `map.json`).
+
 ---
 
 ## 4. AI Governance, Validation & Guardrail Loop
@@ -171,6 +194,9 @@ Risk and governance reviewers should note the following structural data behavior
 4. **CFTC Reporting Cadence:** Commitments of Traders data reflects Tuesday open-interest snapshots released by the CFTC on Friday afternoons; late Friday or holiday schedules naturally show the prior Tuesday's positioning (`last_date` displayed alongside percentiles).
 5. **Local-Currency Diversification Calculations:** The 52-week Diversification Lens computes weekly return correlations, annualized volatility, and 2-year maximum drawdowns in each asset's native/quoted currency unless FX-adjusted externally (`USD/INR` is tracked separately for FX impact awareness).
 6. **Stale Print Flagging:** Any instrument whose latest observation precedes `asof` by more than `STALE_DAYS = 3` calendar days is flagged `stale` (`S`) in dashboard tables and surfaced in snapshot warnings.
+7. **H.4.1 / GDP / CPI Lag Gates & Revised Vintages:** H.4.1 series (`WRESBAL`, `WALCL`, `WDTGAL`, `WLRRAL`) are gated to the latest Wednesday released on/before `asof` (Thu 16:30 ET, shifting past Thursday bond holidays like Thanksgiving/Juneteenth). Quarterly `GDP` is gated `≥125 days` and monthly `CPIAUCSL` `≥45 days` to block unreleased stamps on `--asof` backfills, though historical runs still reflect latest revised FRED vintages rather than ALFRED point-in-time snapshots.
+8. **NY Fed SRF Schema Shift & `RPONTTLD` Proxy:** On `2025-12-11`, SRF moved from Multiple Price (`minimumBidRate`) to Full Allotment (`percentOfferingRate`); the parser coalesces both keys inside `details[]`. If the NY Fed API fails or returns empty on a weekday span, fallback `RPONTTLD` (`$B`, `2021-07-28+`) includes small-value exercises and non-SRF repos with no collateral/rate breakdown and is labeled explicitly.
+9. **Gold Macro Benchmark Domain & `SOFR` / Turn Nuances:** When `real10` sits outside its `2010–2021` training range, extrapolating the linear log-level fit triggers an `out of domain` warning (making the stationary `Δ26w` view the primary visual). `level_fit.resid_sd_pct` measures autocorrelated multi-year drift, not a statistical z-score. In mid-week pulses, `SOFR`, `IORB`, and `HY OAS` lag T+1 against same-day `GC=F`, `VIX`, and `DXY`. Crisis lending facilities (discount window, BTFP, SRF) sit inside `WALCL`, so stress spikes push Net Liquidity *up*.
 
 ---
 
@@ -178,7 +204,7 @@ Risk and governance reviewers should note the following structural data behavior
 
 Beyond weekly reporting, two secondary modules verify thesis durability and model calibration:
 
-- **Mid-Week Pulse ([`pulse.py`](src/market_research/pulse.py)):** Run Monday–Thursday against the latest completed New York close (`16:30 ET`), checking whether last week's thesis is **Holding**, **Bending**, or **Breaking**. Partial-week moves are normalized via random-walk session scaling (`z_wtd = (wtd - mean * f) / (std * sqrt(f))`, where `f = sessions / 5`), and a rules-based trap engine screens for failed 50-day range breakouts/breakdowns, failed 50/200-day moving-average reclaims, RSI extremes (`>=75` / `<=25`), relief rallies below the 50-day SMA, cross-asset non-confirmations (e.g., S&P 500 up while HY OAS widens `>=8 bp`), and 3-year CFTC positioning extremes (`>=90th` / `<=10th` percentile).
+- **Mid-Week Pulse ([`pulse.py`](src/market_research/pulse.py)):** Run Monday–Thursday against the latest completed New York close (`16:30 ET`), checking whether last week's thesis is **Holding**, **Bending**, or **Breaking**. Partial-week moves are normalized via random-walk session scaling (`z_wtd = (wtd - mean * f) / (std * sqrt(f))`, where `f = sessions / 5`), and a rules-based trap engine screens for failed 50-day range breakouts/breakdowns, failed 50/200-day moving-average reclaims, RSI extremes (`>=75` / `<=25`), relief rallies below the 50-day SMA, cross-asset non-confirmations (e.g., S&P 500 up while HY OAS widens `>=8 bp`; merged gold vs. real yields / DXY divergence), **cash-crunch selling** (`gold z_wtd <= -1.5` with `>=2` stress confirmations including optional `IORB` + NY Fed `lastTwoWeeks.json` funding stress — historical `--asof` uses `search.json` and `RPONTTLD` fallback — prioritized into `MUST_DISCUSS`), and 3-year CFTC positioning extremes (`>=90th` / `<=10th` percentile). The pulse template also themes secondary `yaxis2` axes properly in dark mode.
 - **Experimental Forecasts ([`forecast.py`](src/market_research/forecast.py)):** After the weekly story passes validation, the agent issues **40 structured calls** (**10 assets** × **1W / 1M / 3M / 1Y** = 5, 21, 63, and 252 trading days) with direction, probability (`0.50–0.95`), volatility-scaled magnitude (`small < 0.5σ`, `medium 0.5–1.5σ`, `large >= 1.5σ`), driver tag, and invalidation level.
   - **No Look-Ahead Freezing:** Calls are frozen in `forecasts/<asof>.json` with issue-close prices and refused if issued >3 days after `asof`. Rebuilding a week never overwrites an already-frozen forecast ledger.
   - **Empirical Scoring:** Matured calls are scored via hit rate, **Brier score**, calibration bins, and **skill score** (`1 - Brier / Brier_baseline`) against two strictly out-of-sample expanding baselines computed from 2008+ daily history: the historical **base rate** and a **momentum rule**.
@@ -197,6 +223,7 @@ Beyond weekly reporting, two secondary modules verify thesis durability and mode
 | [`src/market_research/sources.py`](src/market_research/sources.py) | Data ingestion for Yahoo Finance, CBOT ZQ futures, FRED, Treasury.gov CSVs, and CFTC Socrata API |
 | [`src/market_research/metrics.py`](src/market_research/metrics.py) | Daily-to-weekly aggregation, derived series, Z-scores, technicals, 50d setup classification, 8-signal regime engine |
 | [`src/market_research/analytics.py`](src/market_research/analytics.py) | Macro pulse transforms, Fed path pricing, COT percentiles, 52w diversification, regime history/flips, watch scorecard |
+| [`src/market_research/liquidity.py`](src/market_research/liquidity.py) | Separate 4-signal liquidity & funding engine, `2s10s` curve regime, bond turn-spike calendar, release-lag gates, deflated Pre-2022 Gold Macro Benchmark (`Δ26w` + level), and Gold in INR |
 | [`src/market_research/facts.py`](src/market_research/facts.py) | Exports deterministic `mr facts` text sheet for agent grounding |
 | [`src/market_research/check.py`](src/market_research/check.py) | Story validator: structural checks, citation verification, coverage rules, readability limits |
 | [`src/market_research/score.py`](src/market_research/score.py) | `mr score` quantitative quality-proxy comparison against benchmark stories |
@@ -212,7 +239,7 @@ Beyond weekly reporting, two secondary modules verify thesis durability and mode
 | [`src/market_research/verify.py`](src/market_research/verify.py) | `mr verify` git-status and `.cache/` SHA-256 baseline boundary check for interactive runs |
 | [`scripts/`](scripts/) & [`.claude/launch.json`](.claude/launch.json) | Desktop/app-grid launcher scripts and `mr-serve` IDE launch configuration |
 | [`prompts/`](prompts/) & [`.agents/workflows/`](.agents/workflows/) | Canonical prompts (`weekly_refresh.md`, `editor_review.md`, `pulse.md`, `forecast.md`) and Antigravity workflows |
-| [`tests/`](tests/) | Offline pytest suite covering metrics, ingestion, analytics, validation, story maps, pulse traps, forecasting, publishing, and security |
+| [`tests/`](tests/) | Offline pytest suite covering metrics, ingestion, liquidity/SRF/gold benchmark (`test_liquidity.py`), analytics, validation, story maps, pulse traps, forecasting, publishing, and security |
 
 ---
 

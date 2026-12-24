@@ -332,21 +332,24 @@ MUST_DISCUSS = 8  # the story must address the top-ranked trap flags; the rest a
 
 
 def prio(item: dict, watch_keys: set[str]) -> tuple:
+    if item.get("rule") == "cash_crunch":
+        return (-1, item.get("label", ""))
     k, g = item.get("key"), item.get("group")
     rank = (0 if k in watch_keys else 1 if k in INDEX_KEYS else 2 if g in ("cross-asset", "positioning")
             else 3 if g in ("sectors", "megacap_tech", "gold_miners", "precious", "context") else 4)
     return (rank, item.get("label", ""))
 
 
-def divergences(rows: dict[str, dict]) -> list[dict]:
+def divergences(rows: dict[str, dict], liquidity_ctx: dict | None = None) -> list[dict]:
     """Cross-asset non-confirmation: a move one market makes that the market that should confirm it doesn't."""
     w = {k: r.get("chg_wtd") for k, r in rows.items()}
     g = lambda k: (w.get(k) if w.get(k) is not None and not pd.isna(w.get(k)) else None)  # noqa: E731
+    z_of = lambda k: (rows.get(k, {}).get("z_wtd") if rows.get(k, {}).get("z_wtd") is not None and not pd.isna(rows.get(k, {}).get("z_wtd")) else None)  # noqa: E731
     out = []
 
-    def add(key, label, evidence, invalidation):
-        out.append({"key": key, "label": label, "group": "cross-asset", "type": "Non-confirmation",
-                    "rule": "divergence", "evidence": evidence, "invalidation": invalidation, "level": None, "last": None})
+    def add(key, label, evidence, invalidation, *, typ="Non-confirmation", rule="divergence"):
+        out.append({"key": key, "label": label, "group": "cross-asset", "type": typ,
+                    "rule": rule, "evidence": evidence, "invalidation": invalidation, "level": None, "last": None})
 
     spx, hy, rsp, vix, rut = g("spx"), g("hy_oas"), g("rsp_spy"), g("vix"), g("rut")
     if spx is not None and spx > 0.5 and hy is not None and hy >= 8:
@@ -364,13 +367,56 @@ def divergences(rows: dict[str, dict]) -> list[dict]:
     if spx is not None and spx < -0.5 and hy is not None and hy <= -8:
         add("hy_oas", "Credit vs S&P 500 (bearish)", f"S&P 500 {spx:+.2f}% but high-yield spreads tightened {hy:+.0f} bp — credit isn't buying the sell-off",
             "Spreads widening would validate the equity weakness")
-    gold, gdxg, real = g("gold"), g("gdx_gold"), g("real10")
+
+    gold, gdxg, real, dxy = g("gold"), g("gdx_gold"), g("real10"), g("dxy")
+    gold_z = z_of("gold")
     if gold is not None and gold > 1 and gdxg is not None and gdxg < -1.5:
         add("gdx_gold", "Miners vs gold", f"Gold {gold:+.2f}% but GDX lagged the metal by {gdxg:.2f}%",
             "Miners outpacing gold again would confirm the metal's move")
-    if gold is not None and gold > 1.5 and real is not None and real > 8:
+
+    # Bullish gold vs macro headwinds (merge DXY + real10 into one flag when both fire to avoid crowding MUST top-8).
+    real_div = gold is not None and gold > 1.5 and real is not None and real > 8
+    dxy_div = (gold_z is not None and gold_z >= 1.5) and dxy is not None and dxy > 1.0
+    if real_div and dxy_div:
+        add("real10", "Gold vs real yields & DXY",
+            f"Gold {gold:+.2f}% (z {gold_z:+.1f}) despite real 10Y {real:+.0f} bp and DXY {dxy:+.2f}% "
+            f"(note EUR/JPY ~71% of DXY) — flows or haven demand may be driving the move",
+            "Cooling real yields or dollar would validate the bid; fading flows can unwind fast")
+    elif real_div:
         add("real10", "Gold vs real yields", f"Gold {gold:+.2f}% even as the 10-year real yield rose {real:+.0f} bp",
             "Flows or haven demand are driving gold, which can reverse faster than a rates-driven move")
+    elif dxy_div:
+        add("dxy", "Gold vs DXY divergence",
+            f"Gold {gold:+.2f}% (z {gold_z:+.1f}) while DXY rose {dxy:+.2f}% (note EUR/JPY ~71% of DXY)",
+            "Dollar easing or falling real yields would confirm; a sudden unwind flags haven-flow exhaustion")
+
+    # Cash-crunch selling check: requires sharp session-scaled gold drop AND >= 2 independent stress confirmations.
+    if gold_z is not None and gold_z <= -1.5:
+        confirms: list[str] = []
+        if isinstance(liquidity_ctx, dict):
+            si_med = liquidity_ctx.get("sofr_iorb_median_bp")
+            srf_ex = liquidity_ctx.get("srf_ex_turn_b")
+            if (si_med is not None and si_med > 5) or (srf_ex is not None and srf_ex > 10):
+                parts = []
+                if si_med is not None and si_med > 5:
+                    parts.append(f"SOFR−IORB {si_med:+.1f} bp ex-turn")
+                if srf_ex is not None and srf_ex > 10:
+                    parts.append(f"SRF ${srf_ex:.1f}B ex-turn")
+                confirms.append("funding stress (" + ", ".join(parts) + ")")
+        vix_last, vix3m_last = rows.get("vix", {}).get("last"), rows.get("vix3m", {}).get("last")
+        if vix_last is not None and vix3m_last and vix3m_last > 0 and (vix_last / vix3m_last) > 1.0:
+            confirms.append(f"VIX/VIX3M {vix_last / vix3m_last:.2f} (backwardation)")
+        if spx is not None and spx < -2.0:
+            confirms.append(f"S&P 500 {spx:+.2f}%")
+        if hy is not None and hy >= 8:
+            confirms.append(f"HY OAS {hy:+.0f} bp")
+        if len(confirms) >= 2:
+            rate_note = f"; note real 10Y also {real:+.0f} bp (rate shock overlap)" if (real is not None and real > 10) else ""
+            add("gold_cash_crunch", "Gold cash-crunch selling",
+                f"Gold {gold:+.2f}% (z {gold_z:+.1f}) alongside {len(confirms)} stress checks: "
+                f"{', '.join(confirms)}{rate_note}. Note SOFR/IORB/HY lag T+1 vs same-day gold/VIX",
+                "Easing funding stress, VIX term structure back below 1.0, or stabilizing credit",
+                typ="Cash crunch", rule="cash_crunch")
     return out
 
 
@@ -413,7 +459,8 @@ def baseline_story(bdir: Path | None) -> dict:
 
 # ---------------- snapshot ----------------
 def build_pulse(daily: pd.DataFrame, instruments, groups: dict, asof: pd.Timestamp, patched: dict, cfg: dict,
-                bdir: Path | None, fut: pd.DataFrame | None = None, positioning: list[dict] | None = None) -> dict:
+                bdir: Path | None, fut: pd.DataFrame | None = None, positioning: list[dict] | None = None,
+                liquidity_ctx: dict | None = None) -> dict:
     snap, weekly = metrics.build_snapshot(daily, instruments, groups, asof, patched, cfg)
     d = metrics.add_derived(daily[daily.index <= asof])
     fri = prev_friday(asof)
@@ -442,7 +489,7 @@ def build_pulse(daily: pd.DataFrame, instruments, groups: dict, asof: pd.Timesta
                                                  "notable": bool(not pd.isna(z) and abs(z) >= NOTABLE_Z)}
 
     setups, held, traps = screen(d, rows, asof, fri, sessions)
-    traps += divergences(rows) + crowding(positioning or [])
+    traps += divergences(rows, liquidity_ctx) + crowding(positioning or [])
     wkeys = set((cfg.get("watchlist") or {}).get("rows", []))
     traps = merge_relief(traps, wkeys | set(INDEX_KEYS))
     traps.sort(key=lambda x: prio(x, wkeys))
@@ -481,7 +528,7 @@ def build_pulse(daily: pd.DataFrame, instruments, groups: dict, asof: pd.Timesta
         "regime_flips": snap.get("regime_flips", []),
         "week_days": snap.get("week_days", []),
         "watch": scored, "setups": setups, "held": held, "traps": traps,
-        "fed_path": fp, "positioning": positioning or [],
+        "fed_path": fp, "positioning": positioning or [], "liquidity_ctx": liquidity_ctx,
         "baseline": baseline_story(bdir), "watchlist": wl,
         "chart": {"dates": [x.strftime("%Y-%m-%d") for x in ctx.index],
                   **{k: [None if pd.isna(v) else round(float(v), 4) for v in ctx[k]] for k in chart_keys}},
@@ -513,8 +560,74 @@ def fetch(asof: pd.Timestamp) -> Path:
         pos = analytics.positioning(cot, cfg.get("cot", []), asof)
     except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Positioning (CFTC) unavailable: {exc}")
+    liq_ctx: dict | None = None
+    try:
+        from . import liquidity
+
+        ctx: dict = {}
+        try:
+            iorb = sources.fetch_iorb_optional(asof - pd.Timedelta(days=45), asof)
+            sofr = fred_df["sofr"].dropna() if "sofr" in fred_df else pd.Series(dtype="float64", index=pd.DatetimeIndex([]))
+            pair = pd.DataFrame({"sofr": sofr, "iorb": iorb}).dropna() if (not sofr.empty and not iorb.empty) else pd.DataFrame()
+            if not pair.empty:
+                pair = pair[pair.index <= asof]
+            if not pair.empty:
+                sp = (pair["sofr"] - pair["iorb"]) * 100.0
+                turns = pd.Series([liquidity.turn_tag(d) for d in sp.index], index=sp.index)
+                ex = sp[turns.isna()].tail(5)
+                ctx["sofr_iorb_bp"] = float(sp.iloc[-1])
+                ctx["sofr_iorb_median_bp"] = float(ex.median()) if not ex.empty else float(sp.iloc[-1])
+                ctx["sofr_iorb_date"] = sp.index[-1].strftime("%Y-%m-%d")
+                ctx["sofr_iorb_turn"] = turns.iloc[-1]
+        except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
+            warnings.append(f"IORB unavailable for pulse: {exc}")
+        srf_start = asof - pd.Timedelta(days=20)
+        srf, srf_src, fb_reason = pd.DataFrame(), "unavailable", None
+        try:
+            srf = sources.fetch_nyfed_srf(
+                srf_start,
+                asof,
+                last_two_weeks=(asof >= pulse_asof() - pd.Timedelta(days=10)),
+            )
+            srf_src = "nyfed"
+            srf = (
+                srf[srf.index <= asof].dropna(subset=["accepted_b"]).sort_index()
+                if (not srf.empty and "accepted_b" in srf)
+                else pd.DataFrame()
+            )
+            if srf.empty and len(pd.bdate_range(srf_start, asof)) > 0:
+                fb_reason = "NY Fed SRF returned empty"
+        except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
+            fb_reason = f"NY Fed SRF unavailable ({exc})"
+        if fb_reason is not None:
+            warnings.append(f"{fb_reason}; trying RPONTTLD fallback.")
+            try:
+                srf = sources.fetch_rponttld_fallback(srf_start, asof)
+                srf_src = "rponttld"
+            except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as fb_exc:
+                warnings.append(f"RPONTTLD fallback unavailable: {fb_exc}")
+                srf, srf_src = pd.DataFrame(), "unavailable"
+        if not srf.empty and "accepted_b" in srf:
+            srf = srf[srf.index <= asof].dropna(subset=["accepted_b"]).sort_index()
+            if not srf.empty:
+                turns = [liquidity.turn_tag(d) for d in srf.index]
+                ex_idx = [i for i, t in enumerate(turns) if t is None]
+                recent_ex_val = (
+                    float(srf["accepted_b"].iloc[ex_idx[-1]])
+                    if (ex_idx and (len(srf) - ex_idx[-1]) <= 5)
+                    else None
+                )
+                ctx["srf_b"] = float(srf["accepted_b"].iloc[-1])
+                ctx["srf_ex_turn_b"] = recent_ex_val if recent_ex_val is not None else float(srf["accepted_b"].iloc[-1])
+                ctx["srf_date"] = srf.index[-1].strftime("%Y-%m-%d")
+                ctx["srf_turn"] = turns[-1]
+                ctx["srf_source"] = srf_src
+        if ctx:
+            liq_ctx = ctx
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
+        warnings.append(f"Funding context unavailable: {exc}")
     bdir = baseline_dir(asof)
-    p = build_pulse(daily, instruments, groups, asof, patched, cfg, bdir, fut, pos)
+    p = build_pulse(daily, instruments, groups, asof, patched, cfg, bdir, fut, pos, liq_ctx)
     p["warnings"] += warnings + ([] if bdir else ["No earlier weekly story found to check against."])
     from . import verify
     verify.save_baseline("pulse", asof.strftime("%Y-%m-%d"), ROOT)
@@ -614,6 +727,21 @@ def facts_text(p: dict) -> str:
         out += [f"- {x['label']}: {_fn(x.get('net_pct_oi'))}% of OI, 3y pctile {_fn(x.get('pctile_3y'), '{:.0f}')}, as of {x['date']}"
                 for x in p["positioning"]]
         out.append("")
+    lc = p.get("liquidity_ctx")
+    if isinstance(lc, dict):
+        bits = []
+        if lc.get("sofr_iorb_bp") is not None:
+            tt = f" ({lc['sofr_iorb_turn']})" if lc.get("sofr_iorb_turn") else ""
+            bits.append(f"SOFR−IORB {_fn(lc.get('sofr_iorb_median_bp'))}bp 5d ex-turn / {_fn(lc.get('sofr_iorb_bp'))}bp latest {lc.get('sofr_iorb_date', '')}{tt}")
+        if lc.get("srf_b") is not None:
+            tt = f" ({lc['srf_turn']})" if lc.get("srf_turn") else ""
+            prx = " [RPONTTLD]" if lc.get("srf_source") == "rponttld" else ""
+            bits.append(
+                f"SRF ${_fn(lc.get('srf_ex_turn_b'), '{:.2f}')}B ex-turn / "
+                f"${_fn(lc.get('srf_b'), '{:.2f}')}B latest {lc.get('srf_date', '')}{tt}{prx}"
+            )
+        if bits:
+            out += ["## Funding plumbing (T+1 lag on SOFR/IORB vs same-day gold/VIX): " + " | ".join(bits), ""]
     order = p["groups"]["order"]
     labels = p["groups"]["labels"]
     out.append("## All instruments (WTD since Friday)")
@@ -704,6 +832,14 @@ def check(pdir: Path) -> tuple[list[str], list[str]]:
 
     def named(label: str, blob: str) -> bool:
         lab = label.lower()
+        if "gold cash-crunch" in lab:
+            return "gold" in blob and any(w in blob for w in ("cash crunch", "cash-crunch", "funding", "liquidat", "forced selling"))
+        if "gold vs real yields & dxy" in lab:
+            return "gold" in blob and "real" in blob and ("dxy" in blob or "dollar" in blob)
+        if "gold vs real yields" in lab:
+            return "gold" in blob and "real" in blob
+        if "gold vs dxy" in lab:
+            return "gold" in blob and ("dxy" in blob or "dollar" in blob)
         base = re.sub(r"\([^)]*\)", "", lab).strip()
         short = re.split(r"[\s(/,:]", base)[0]
         sig = next((w for w in re.findall(r"[a-z0-9&]+", base) if len(w) >= 4), "")

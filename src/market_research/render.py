@@ -103,6 +103,13 @@ CHART_TITLES = {
     "cot_ust10_lev": "10y T-note: leveraged-fund net position (% of OI), 3 years",
     "cot_es_lev": "S&P e-mini: leveraged-fund net position (% of OI), 3 years",
     "cot_es_am": "S&P e-mini: asset-manager net position (% of OI), 3 years",
+    "funding": "Overnight funding: SOFR − IORB (bp, hollow = turn/tax) & SRF accepted ($B)",
+    "reserves_gdp": "Bank reserves as % of nominal GDP (lagged BEA Advance)",
+    "net_liquidity": "Fed Net Liquidity (WALCL − WDTGAL − WLRRAL, Wednesday levels)",
+    "curve_2s10s": "2s10s Treasury curve spread (bp), 2 years",
+    "gold_fv": "Gold 6-month (Δ26w) real move vs 2010–2021 model (%)",
+    "gold_fv_level": "Gold vs Pre-2022 Macro Benchmark (DXY + real 10Y, CPI-adjusted 2010–2021 fit)",
+    "gold_dxy": "Gold (CPI-adjusted) vs US Dollar Index (inverted), ~4 years",
 }
 
 LIST_ITEM = re.compile(r"^\s*([-*+]|\d+\.)\s")
@@ -440,19 +447,20 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
 
     deep_heading = sections.get("deepdive", {}).get("heading", "Deep dive")
     deep_title = deep_heading.split(":", 1)[1].strip() if ":" in deep_heading else ""
-    macro_charts = len(({"fed_path", "curve", "credit"} & set(figs)) | story.section_charts.get("macro", set()))
+    macro_charts = len(({"fed_path", "curve", "credit", "funding", "reserves_gdp"} & set(figs)) | story.section_charts.get("macro", set()))
     regime_charts = len(({"regime_history"} & set(figs)) | story.section_charts.get("regime", set()))
     eq_charts = len(({"equities", "breadth", "tech_1w", "tech_1y", "rotation"} & set(figs))
                     | story.section_charts.get("equities", set())
                     | story.section_charts.get("tech", set())
                     | story.section_charts.get("setups", set()))
-    metals_charts = len(({"gold_real", "miners", "gdx_gold", "cot_gold_mm"} & set(figs))
+    metals_charts = len(({"gold_real", "miners", "gdx_gold", "cot_gold_mm", "gold_fv"} & set(figs))
                         | story.section_charts.get("metals", set()))
+    macro_tables = 3 if isinstance(snapshot.get("liquidity"), dict) else 2
     section_minutes = {
         "onepage": minutes(story.words("thesis") + story.words("brief") + story.words("timeline")
                            + story.words("transmission"), 1 + bool(mind_src) + bool(causal_src), 2),
         "watchlist": minutes(story.words("watchlist") + story.words("diversification"), 0, 2),
-        "macro": minutes(story.words("macro"), macro_charts, 2),
+        "macro": minutes(story.words("macro"), macro_charts, macro_tables),
         "regime": minutes(story.words("regime"), regime_charts, 1),
         "equities": minutes(story.words("equities") + story.words("tech") + story.words("setups"), eq_charts, 3),
         "metals": minutes(story.words("metals"), metals_charts, 1),
@@ -494,6 +502,7 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
         scorecard_prev=snapshot.get("watch_scorecard", {}),
         positioning={p["key"]: p for p in snapshot.get("positioning", [])},
         macro=snapshot.get("macro", []), fed=snapshot.get("fed_path"),
+        liquidity=snapshot.get("liquidity"), gold_fv=snapshot.get("gold_fv"),
         divers=snapshot.get("diversification", {}),
         minutes=section_minutes, total_minutes=sum(section_minutes.values()),
         prev_week=prev_week, next_week=next_week, playbook=playbook_html,

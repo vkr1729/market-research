@@ -140,6 +140,16 @@ sup.pre { color: var(--muted); font-size: 0.65em; margin-left: 3px; cursor: help
 .st-fading, .st-resolved { background: var(--ok-bg); color: var(--up); }
 .regime-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; border-radius: 10px; background: var(--tile); border: 1px solid var(--border); margin: 10px 0; }
 .regime-strip .label { font-weight: 750; font-size: 1.05rem; }
+.liq-pill { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 2px 9px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); font-size: 0.86rem; color: var(--muted); }
+.liq-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: 0.55; flex-shrink: 0; }
+.liq-pill.liq-ample::before { background: var(--up); opacity: 0.75; }
+.liq-pill.liq-mixed::before { background: #d97706; opacity: 0.75; }
+.liq-pill.liq-tight::before { background: var(--dn); opacity: 0.75; }
+.liq-pill b { color: var(--fg); font-weight: 650; }
+.turn-badge { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 0.76em; background: var(--warn-bg); color: var(--warn-fg); font-weight: 600; margin-left: 4px; }
+.ood-badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 0.8em; background: var(--tile); border: 1px solid var(--border); color: var(--muted); font-weight: 600; white-space: normal; margin-left: 0; }
+.curve-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--tile); border: 1px solid var(--border); font-size: 0.86rem; font-weight: 600; }
+.curve-badge.inv { background: var(--bad-bg); color: var(--dn); border-color: transparent; }
 .days { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
 .day { background: var(--tile); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-width: 0; font-size: 0.86rem; }
 .day .dh { font-weight: 700; display: flex; justify-content: space-between; }
@@ -272,8 +282,15 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
     <span>Regime</span><span class="label">{{ regime.label }}</span>
     <span class="muted">score {{ '%+d'|format(regime.score) }}{% if prev_regime %} (last week {{ '%+d'|format(prev_regime.score) }}){% endif %} on −{{ regime.max }}…+{{ regime.max }}</span>
     {% if flips %}<span>Flipped: {% for n, f in flips.items() %}<b>{{ n }}</b> {{ f['from'] }} → <span class="st st-{{ f['to'] }}">{{ f['to'] }}</span>{{ ', ' if not loop.last }}{% endfor %}</span>{% endif %}
+    {% if liquidity %}
+    {% set liq_cls = 'ample' if 'Ample' in liquidity.label else ('tight' if 'Tight' in liquidity.label else ('mixed' if 'Mixed' in liquidity.label else 'incomplete')) %}
+    <span class="liq-pill liq-{{ liq_cls }}" title="Regime = equity/credit trend &amp; stress; Liquidity = funding plumbing cushion underneath.{% if liquidity.missing %} Missing: {{ liquidity.missing|join(', ') }}.{% endif %}">Liquidity <b>{{ liquidity.label }}</b>
+      {% if liquidity.score is not none %}({{ '%+d'|format(liquidity.score) }} of ±{{ liquidity.max }}{% if liquidity.unavailable %}; {{ liquidity.unavailable }} unavail.{% endif %}){% else %}({{ liquidity.available }}/4){% endif %}
+      <a href="#macro">liquidity</a></span>
+    {% endif %}
     <a href="#regime">details</a>
   </div>
+  {% if liquidity %}<p class="muted" style="font-size:0.82rem;margin:-4px 0 10px">Regime = equity/credit trend &amp; stress today; Liquidity = funding plumbing cushion underneath (they can diverge).</p>{% endif %}
   {% endif %}
 
   <h3>Day by day</h3>
@@ -404,6 +421,39 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
     <span>= real <b>{{ s.decomp_10y.real_bp|chg('yield') }}</b></span><span>+ breakeven <b>{{ s.decomp_10y.breakeven_bp|chg('yield') }}</b></span></p>
   <div class="grid2">{{ fig('curve') }}{{ fig('credit') }}</div>
   {{ pos_line('ust10_lev') }}
+  {% if liquidity %}
+  <h3>Liquidity &amp; funding plumbing</h3>
+  <p class="sub"><b>{{ liquidity.label }}</b> ·
+    {% if liquidity.score is not none %}score {{ '%+d'|format(liquidity.score) }} of ±{{ liquidity.max }}{% else %}{{ liquidity.available }}/4 signals available (incomplete){% endif %}
+    {% if liquidity.unavailable %} · <span class="muted">{{ liquidity.unavailable }} unavailable{% if liquidity.missing %} ({{ liquidity.missing|join(', ') }}){% endif %}</span>{% endif %}<br>
+    {% if liquidity.curve_regime %}Curve: <span class="curve-badge{% if liquidity.curve_regime.inverted %} inv{% endif %}">{{ liquidity.curve_regime.label }}</span>
+      <span class="muted">({{ liquidity.curve_regime.spread_bp|num(0) }} bp{% if liquidity.curve_regime.d3m_bp is not none %}, 3M {{ '%+.0f'|format(liquidity.curve_regime.d3m_bp) }} bp{% endif %})</span> · {% endif %}
+    <span class="muted">Broad stress (NFCI/STLFSI4) in Macro pulse above.</span></p>
+  {% if liquidity.signals %}
+  <div class="scroll"><table class="textcells">
+    <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>What flips it</th><th>Why it matters</th></tr></thead>
+    <tbody>
+    {% for g in liquidity.signals %}
+      <tr><td><b>{{ g.name }}</b></td><td>{{ g.reading }}{% if g.turn %}<span class="turn-badge" title="Balance-sheet window dressing or corporate tax/settlement day">{{ g.turn }}</span>{% endif %}</td>
+        <td><span class="st st-{{ g.status }}">{{ g.status|capitalize }}</span></td>
+        <td>{{ g.flip }}</td><td class="why">{{ g.why }}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+  {% else %}
+  <p class="placeholder">No liquidity feeds available for this week.</p>
+  {% endif %}
+  {% if liquidity.history_8w and (liquidity.history_8w|rejectattr('score', 'none')|list) %}
+  <p class="muted" style="font-size:0.84rem;margin:8px 0 4px">8-week score path: {% for h in liquidity.history_8w %}{{ h.week_end[5:] }} {{ '%+d'|format(h.score) if h.score is not none else 'n/a' }}{{ ', ' if not loop.last }}{% endfor %}.</p>
+  {% endif %}
+  <p class="muted" style="font-size:0.84rem;margin:2px 0 10px"><span title="SOFR − IORB and SRF measure the overnight repo curve; Reserves/GDP and Net Liquidity measure Fed balance-sheet quantity.">Signals form ~2 independent dimensions (repo price/qty &amp; Fed balance sheet).</span> {{ liquidity.srf_note }}</p>
+  <div class="grid2">{{ fig('funding') }}{{ fig('reserves_gdp') }}</div>
+  {% if 'net_liquidity' in figs or 'curve_2s10s' in figs %}
+  <details class="data"><summary>Underlying liquidity &amp; curve history (Net Liquidity, 2s10s spread)</summary>
+    <div class="grid2">{{ fig('net_liquidity') }}{{ fig('curve_2s10s') }}</div>
+    <p class="muted" style="font-size:0.84rem">Net Liquidity = WALCL − WDTGAL − WLRRAL (all H.4.1 Wednesday levels, $M → $T). Crisis lending (discount window, BTFP, SRF) sits inside WALCL, so stress facilities push Net Liquidity up.</p>
+  </details>
+  {% endif %}
+  {% endif %}
 </section>
 
 {# ------------------------------ 4. Regime ------------------------------ #}
@@ -494,6 +544,35 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   {% endif %}
   {{ pos_line('gold_mm') }}
   {{ itable([by_key.get('gold'), by_key.get('silver'), by_key.get('gold_silver'), by_key.get('gdx'), by_key.get('gdxj'), by_key.get('gdx_gold'), by_key.get('copper'), by_key.get('copper_gold')]|select|list, ['last','1w','z','1m','ytd','hi','v200']) }}
+  {% if gold_fv %}
+  <h3>{{ gold_fv.model }}</h3>
+  {{ fig('gold_fv') }}
+  {% if gold_fv.chg26w_fit %}
+  <p class="kv">
+    <span>Δ26w actual: <b>{{ gold_fv.chg26w_fit.actual_26w_pct|pct(2) }}</b></span>
+    <span>Model: <b>{{ gold_fv.chg26w_fit.pred_26w_pct|pct(2) }}</b></span>
+    <span title="(1 + actual) / (1 + model) − 1 (multiplicative excess)">Residual: {{ gold_fv.chg26w_fit.residual_26w_pct|pct(2) }}</span>
+    <span class="muted">2010–2021 fit (n={{ gold_fv.chg26w_fit.n_train }}) · R² {{ gold_fv.chg26w_fit.r2|num(2) }} · 2022+ OOS RMSE {{ gold_fv.chg26w_fit.oos_rmse_pct|num(1) }}% · CPI through {{ gold_fv.cpi_date }}</span>
+  </p>
+  {% endif %}
+  {% if gold_fv.gold_inr %}
+  <p class="kv"><span>Gold in INR (via USD/INR):
+    1W <b>{{ gold_fv.gold_inr.inr_1w|pct(2) }}</b> <span class="muted">(USD {{ gold_fv.gold_inr.usd_1w|pct(2) }})</span> ·
+    YTD <b>{{ gold_fv.gold_inr.inr_ytd|pct(2) }}</b> <span class="muted">(USD {{ gold_fv.gold_inr.usd_ytd|pct(2) }})</span></span></p>
+  {% endif %}
+  <details class="data"><summary>Level benchmark (2010–2021 fit) &amp; dollar overlay</summary>
+    {{ fig('gold_fv_level') }}
+    <p class="kv">
+      <span>Constant-$ gold: <b>${{ gold_fv.level_fit.current_actual_real|num(0) }}</b></span>
+      <span>2010–2021 benchmark: <b>${{ gold_fv.level_fit.current_benchmark|num(0) }}</b></span>
+      <span>Residual vs 2010–2021 model: {{ gold_fv.level_fit.residual_pct|pct(2) }}</span>
+      {% if gold_fv.level_fit.out_of_domain %}<span class="ood-badge" title="Extrapolating a linear log-level fit outside its 2010–2021 training range can severely distort benchmark levels">out of domain: real 10Y {{ gold_fv.level_fit.current_real10|num(2) }}% outside 2010–2021 range {{ gold_fv.level_fit.train_real10_min|num(2) }}%..{{ gold_fv.level_fit.train_real10_max|num(2) }}%</span>{% endif %}
+      <span class="muted">Level R² {{ gold_fv.level_fit.r2|num(2) }} · ρ₁ {{ gold_fv.level_fit.rho1|num(2) }} · in-sample autocorr. SD {{ gold_fv.level_fit.resid_sd_pct|num(1) }}% · 2022+ OOS RMSE {{ gold_fv.level_fit.oos_rmse_pct|num(1) }}%</span>
+    </p>
+    <p class="muted" style="font-size:0.84rem">{{ gold_fv.caveat }} (CPI through {{ gold_fv.cpi_date }}.)</p>
+    {{ fig('gold_dxy') }}
+  </details>
+  {% endif %}
 </section>
 
 {# ------------------------------ 7. Deep dive ------------------------------ #}
@@ -610,7 +689,8 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
     Object.keys(layout).forEach(function (k) {
       if (/^[xy]axis\d*$/.test(k)) {
         Object.assign(layout[k], { gridcolor: grid, zerolinecolor: muted, linecolor: grid, automargin: true });
-        layout[k].title = Object.assign({}, layout[k].title, { font: { color: muted, size: 11 } });
+        var titleObj = typeof layout[k].title === "string" ? { text: layout[k].title } : layout[k].title;
+        layout[k].title = Object.assign({}, titleObj, { font: { color: muted, size: 11 } });
       }
     });
     (layout.annotations || []).forEach(function (a) { a.font = Object.assign({}, a.font, { color: fg }); });

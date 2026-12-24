@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import html
 import io
+import json
 import os
+import re
+import tempfile
 import time
 import tomllib
 from dataclasses import dataclass
@@ -13,6 +17,10 @@ import pandas as pd
 import requests
 
 FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
+NYFED_SEARCH_URL = "https://markets.newyorkfed.org/api/rp/results/search.json"
+NYFED_LAST2W_URL = "https://markets.newyorkfed.org/api/rp/repo/all/results/lastTwoWeeks.json"
+NYFED_MAX_BYTES = 10_000_000
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 TREASURY_URL = (
     "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
     "daily-treasury-rates.csv/{year}/all?type={kind}&field_tdr_date_value={year}&page&_format=csv"
@@ -103,30 +111,37 @@ def fetch_yahoo(instruments: list[Instrument], start: pd.Timestamp, end: pd.Time
     return _normalize_yf_close(raw, symbols)
 
 
-def _session() -> requests.Session:
+def _session(total: int = 4, backoff: float = 1.5) -> requests.Session:
     """Session that retries transient failures (timeouts, 429, 5xx) with backoff."""
     from requests.adapters import HTTPAdapter
     from urllib3.util.retry import Retry
 
-    retry = Retry(total=4, connect=4, read=4, backoff_factor=1.5, status_forcelist=(429, 500, 502, 503, 504))
+    retry = Retry(total=total, connect=total, read=total, backoff_factor=backoff, status_forcelist=(429, 500, 502, 503, 504))
     s = requests.Session()
     s.mount("https://", HTTPAdapter(max_retries=retry))
     # Keep requests' default User-Agent: FRED's edge drops connections from unrecognised UAs.
     return s
 
 
-def fetch_fred_series(series_id: str, start: pd.Timestamp, api_key: str, session: requests.Session) -> pd.Series:
+def fetch_fred_series(
+    series_id: str,
+    start: pd.Timestamp,
+    api_key: str,
+    session: requests.Session,
+    *,
+    end: pd.Timestamp | None = None,
+    timeout: int = 30,
+) -> pd.Series:
+    params = {
+        "series_id": series_id,
+        "api_key": api_key,
+        "file_type": "json",
+        "observation_start": start.strftime("%Y-%m-%d"),
+    }
+    if end is not None:
+        params["observation_end"] = end.strftime("%Y-%m-%d")
     try:
-        resp = session.get(
-            FRED_URL,
-            params={
-                "series_id": series_id,
-                "api_key": api_key,
-                "file_type": "json",
-                "observation_start": start.strftime("%Y-%m-%d"),
-            },
-            timeout=30,
-        )
+        resp = session.get(FRED_URL, params=params, timeout=timeout)
     except requests.RequestException as exc:
         # requests/urllib3 messages embed the full URL, which carries the API key; drop them.
         raise RuntimeError(f"FRED {series_id}: {type(exc).__name__} after retries") from None
@@ -313,4 +328,318 @@ def fetch_cot(specs: list[dict], start: pd.Timestamp) -> dict[str, pd.DataFrame]
             oi = df[spec["oi"]].where(df[spec["oi"]] > 0)
             net = df[spec["long"]] - df[spec["short"]]
             out[spec["key"]] = pd.DataFrame({"net": net, "oi": oi, "net_pct_oi": net / oi * 100})
+    return out
+
+
+# ---------------- Liquidity plumbing (FRED + NY Fed Markets API) ----------------
+LIQUIDITY_FRED = {
+    "iorb": "IORB",
+    "sofr": "SOFR",
+    "wresbal": "WRESBAL",
+    "walcl": "WALCL",
+    "wdtgal": "WDTGAL",
+    "wlrral": "WLRRAL",
+    "gdp": "GDP",
+}
+
+
+def _strip_html_note(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return re.sub(r"\s+", " ", html.unescape(_HTML_TAG_RE.sub(" ", str(raw)))).strip()
+
+
+def _stream_json(url: str, *, params: dict | None = None, max_bytes: int = NYFED_MAX_BYTES, timeout: int = 12) -> dict:
+    """GET JSON with no redirects and a strict streamed body-size cap."""
+    with _session(total=2, backoff=0.8) as session:
+        resp = session.get(url, params=params, timeout=timeout, allow_redirects=False, stream=True)
+        try:
+            if 300 <= resp.status_code < 400:
+                raise RuntimeError(f"NY Fed API unexpected redirect HTTP {resp.status_code}")
+            resp.raise_for_status()
+            buf = bytearray()
+            for chunk in resp.iter_content(chunk_size=65536):
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    raise RuntimeError(f"NY Fed API response exceeded {max_bytes} bytes")
+        finally:
+            resp.close()
+    try:
+        data = json.loads(buf.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise RuntimeError(f"NY Fed API invalid JSON: {exc}") from None
+    if not isinstance(data, dict):
+        raise RuntimeError("NY Fed API expected JSON object")
+    return data
+
+
+def _is_srf_op(op: dict) -> bool:
+    """Strict client-side filter isolating overnight Standing Repo Facility ops (excludes SVEs, Term, Reverse Repo)."""
+    if op.get("operationType") != "Repo" or op.get("term") != "Overnight":
+        return False
+    note = _strip_html_note(op.get("note")).lower()
+    if "small value" in note or re.search(r"\bsve\b", note):
+        return False
+    limit = op.get("operationLimit")
+    if limit is not None:
+        try:
+            if not (float(limit) >= 1e9):
+                return False
+        except (TypeError, ValueError):
+            return False
+    op_date = str(op.get("operationDate") or "")
+    rel = op.get("releaseTime")
+    if rel is None:
+        # Early SRF window (2021-07-28..2021-09-17) omitted releaseTime.
+        return op_date < "2021-09-20"
+    hour = str(rel)[:2]
+    return hour in ("08", "13", "14")
+
+
+def parse_nyfed_srf(payload: dict) -> pd.DataFrame:
+    """Aggregate NY Fed repo JSON into daily $B SRF accepted amounts (AM+PM summed, $0 preserved)."""
+    ops = ((payload.get("repo") or {}).get("operations")) or []
+    rows: dict[pd.Timestamp, dict] = {}
+    for op in ops:
+        if not isinstance(op, dict) or not _is_srf_op(op):
+            continue
+        dt_raw = op.get("operationDate")
+        if not dt_raw:
+            continue
+        dt = pd.Timestamp(dt_raw).normalize()
+        rec = rows.setdefault(dt, {
+            "accepted_usd": 0.0, "treasury_usd": 0.0, "agency_usd": 0.0, "mbs_usd": 0.0, "offering_rate": None,
+        })
+        acc = op.get("totalAmtAccepted")
+        if acc is not None:
+            rec["accepted_usd"] += float(acc)
+        for d in (op.get("details") or []):
+            if not isinstance(d, dict):
+                continue
+            sec = str(d.get("securityType") or "").lower()
+            d_acc = float(d.get("amtAccepted") or 0.0)
+            if "treasury" in sec:
+                rec["treasury_usd"] += d_acc
+            elif "mortgage" in sec or "mbs" in sec:
+                rec["mbs_usd"] += d_acc
+            elif "agency" in sec:
+                rec["agency_usd"] += d_acc
+            # Coalesce schema shift: minimumBidRate (<= 2025-12-10) -> percentOfferingRate (>= 2025-12-11)
+            rate = d.get("percentOfferingRate")
+            if rate is None:
+                rate = d.get("minimumBidRate")
+            if rate is not None:
+                rec["offering_rate"] = float(rate)
+    if not rows:
+        return pd.DataFrame(columns=["accepted_b", "treasury_b", "agency_b", "mbs_b", "offering_rate"], index=pd.DatetimeIndex([]))
+    out = []
+    for dt in sorted(rows):
+        r = rows[dt]
+        out.append({
+            "date": dt,
+            "accepted_b": r["accepted_usd"] / 1e9,
+            "treasury_b": r["treasury_usd"] / 1e9,
+            "agency_b": r["agency_usd"] / 1e9,
+            "mbs_b": r["mbs_usd"] / 1e9,
+            "offering_rate": r["offering_rate"],
+        })
+    return pd.DataFrame(out).set_index("date")
+
+
+def fetch_nyfed_srf(start: pd.Timestamp, end: pd.Timestamp, *, last_two_weeks: bool = False) -> pd.DataFrame:
+    """Fetch overnight SRF operations from NY Fed Markets API (free, unauthenticated)."""
+    if last_two_weeks:
+        payload = _stream_json(NYFED_LAST2W_URL)
+    else:
+        payload = _stream_json(
+            NYFED_SEARCH_URL,
+            params={
+                "startDate": start.strftime("%Y-%m-%d"),
+                "endDate": end.strftime("%Y-%m-%d"),
+                "operationTypes": "Repo",  # plural required; singular is a silent no-op
+            },
+        )
+    df = parse_nyfed_srf(payload)
+    if df.empty:
+        return df
+    return df[(df.index >= start.normalize()) & (df.index <= end.normalize())]
+
+
+def fetch_fred_liquidity(
+    start: pd.Timestamp,
+    asof: pd.Timestamp,
+    problems: list[str] | None = None,
+    *,
+    include_fallback_repo: bool = False,
+    existing_sofr: pd.Series | None = None,
+) -> pd.DataFrame:
+    """Fetch optional liquidity plumbing FRED series with tighter retry/timeout budget (never SystemExit)."""
+    api_key = os.environ.get("FRED_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("FRED_API_KEY is not set.")
+    specs = dict(LIQUIDITY_FRED)
+    if include_fallback_repo:
+        specs["rponttld"] = "RPONTTLD"
+    cols: dict[str, pd.Series] = {}
+    if existing_sofr is not None:
+        s = existing_sofr.dropna().sort_index()
+        s = s[s.index <= asof]
+        if not s.empty:
+            cols["sofr"] = s
+    errors: list[str] = []
+    with _session(total=2, backoff=0.8) as session:
+        for key, sid in specs.items():
+            if key in cols:
+                continue
+            try:
+                cols[key] = fetch_fred_series(sid, start, api_key, session, end=asof, timeout=12)
+            except (RuntimeError, ValueError) as exc:
+                errors.append(str(exc))
+                if problems is not None:
+                    problems.append(str(exc))
+    if not cols and errors:
+        raise RuntimeError("; ".join(errors))
+    return pd.DataFrame(cols)
+
+
+def fetch_rponttld_fallback(start: pd.Timestamp, asof: pd.Timestamp) -> pd.DataFrame:
+    """Fallback daily overnight repo proxy ($B, includes SVEs & non-SRF ops; 2021-07-28+ only)."""
+    api_key = os.environ.get("FRED_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("FRED_API_KEY is not set.")
+    eff_start = max(start.normalize(), pd.Timestamp("2021-07-28"))
+    with _session(total=2, backoff=0.8) as session:
+        s = fetch_fred_series("RPONTTLD", eff_start, api_key, session, end=asof, timeout=12)
+    if s.empty:
+        return pd.DataFrame(columns=["accepted_b"], index=pd.DatetimeIndex([]))
+    return pd.DataFrame({"accepted_b": s.values}, index=s.index)
+
+
+def fetch_iorb_optional(start: pd.Timestamp, asof: pd.Timestamp) -> pd.Series:
+    """Fetch IORB safely for optional callers (raises RuntimeError rather than SystemExit)."""
+    api_key = os.environ.get("FRED_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("FRED_API_KEY is not set.")
+    with _session(total=2, backoff=0.8) as session:
+        return fetch_fred_series("IORB", start, api_key, session, end=asof, timeout=12)
+
+
+# ---------------- Long-history cache for Gold Macro Benchmark ----------------
+def _read_cached_series(path: Path) -> pd.Series | None:
+    if not path.exists():
+        return None
+    try:
+        df = pd.read_csv(path, index_col=0)
+        if df.empty:
+            return None
+        s = pd.to_numeric(df.iloc[:, 0], errors="coerce")
+        s.index = pd.to_datetime(df.index, format="ISO8601", errors="coerce")
+        s = s[s.index.notna()].dropna()
+        if s.empty:
+            return None
+        s = s.groupby(level=0).last().sort_index()
+        return s if not s.empty else None
+    except (OSError, ValueError, pd.errors.ParserError):
+        return None
+
+
+def _write_cached_series(path: Path, s: pd.Series) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+            encoding="utf-8",
+        ) as fh:
+            tmp_path = Path(fh.name)
+            s.dropna().sort_index().to_frame("value").to_csv(fh, index_label="date")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def fetch_gold_macro_history(
+    asof: pd.Timestamp,
+    cache_dir: Path,
+    recent_real10: pd.Series | None = None,
+    problems: list[str] | None = None,
+) -> dict[str, pd.Series]:
+    """Fetch 2010+ GC=F, DX-Y.NYB, DFII10, CPIAUCSL, caching immutable completed prior years under .cache/liquidity/."""
+    start = pd.Timestamp("2010-01-01")
+    hist_end = pd.Timestamp(year=asof.year - 1, month=12, day=31)
+    out: dict[str, pd.Series] = {}
+
+    # 1. Yahoo Finance: GC=F & DX-Y.NYB (split immutable history through prior Dec 31 + live tail)
+    for key, sym in (("gold", "GC=F"), ("dxy", "DX-Y.NYB")):
+        cpath = cache_dir / f"yf_{key}_{hist_end.year}.csv"
+        cached = _read_cached_series(cpath)
+        if cached is not None and cached.index.min() <= pd.Timestamp("2010-01-10") and cached.index.max() >= hist_end - pd.Timedelta(days=10):
+            tail_start = min(hist_end + pd.Timedelta(days=1), cached.index.max() - pd.Timedelta(days=7))
+            tail_df = fetch_yahoo([Instrument(key, key, sym, "yf", "context", "price")], tail_start, asof)
+            tail = tail_df[key].dropna() if key in tail_df else pd.Series(dtype="float64")
+            s = pd.concat([cached, tail]).groupby(level=0).last().sort_index()
+        else:
+            full_df = fetch_yahoo([Instrument(key, key, sym, "yf", "context", "price")], start, asof)
+            s = full_df[key].dropna() if key in full_df else pd.Series(dtype="float64")
+            past = s[s.index <= hist_end]
+            if not past.empty and asof.year > 2010:
+                _write_cached_series(cpath, past)
+        out[key] = s[s.index <= asof]
+
+    # 2. FRED: DFII10 & CPIAUCSL (reuse recent_real10 tail when passed to avoid duplicate live fetch / top-up drift)
+    api_key = os.environ.get("FRED_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("FRED_API_KEY is not set.")
+    with _session(total=2, backoff=0.8) as session:
+        # DFII10
+        r_path = cache_dir / f"fred_dfii10_{hist_end.year}.csv"
+        r_cached = _read_cached_series(r_path)
+        if r_cached is None or r_cached.index.min() > pd.Timestamp("2010-01-15") or r_cached.index.max() < hist_end - pd.Timedelta(days=10):
+            r_hist = fetch_fred_series("DFII10", start, api_key, session, end=hist_end, timeout=12)
+            if not r_hist.empty:
+                _write_cached_series(r_path, r_hist)
+        else:
+            r_hist = r_cached
+        r_tail = recent_real10.dropna() if recent_real10 is not None else pd.Series(dtype="float64")
+        r_tail = r_tail[r_tail.index <= asof] if not r_tail.empty else r_tail
+        if not r_tail.empty:
+            out["real10"] = pd.concat([r_hist[r_hist.index < r_tail.index.min()], r_tail]).groupby(level=0).last().sort_index()
+        else:
+            r_tail_start = min(hist_end + pd.Timedelta(days=1), r_hist.index.max() - pd.Timedelta(days=7)) if not r_hist.empty else start
+            r_tail = fetch_fred_series("DFII10", r_tail_start, api_key, session, end=asof, timeout=12)
+            out["real10"] = pd.concat([r_hist, r_tail]).groupby(level=0).last().sort_index()
+
+        # CPIAUCSL
+        c_path = cache_dir / f"fred_cpiaucsl_{hist_end.year}.csv"
+        c_cached = _read_cached_series(c_path)
+        if (
+            c_cached is None
+            or c_cached.index.min() > pd.Timestamp("2010-02-01")
+            or c_cached.index.max() < hist_end - pd.Timedelta(days=60)
+        ):
+            try:
+                c_all = fetch_fred_series("CPIAUCSL", start, api_key, session, end=asof, timeout=12)
+                if not c_all.empty:
+                    _write_cached_series(c_path, c_all[c_all.index <= hist_end])
+                out["cpi"] = c_all
+            except (RuntimeError, ValueError) as exc:
+                if problems is not None:
+                    problems.append(str(exc))
+                out["cpi"] = pd.Series(dtype="float64", index=pd.DatetimeIndex([]))
+        else:
+            try:
+                c_tail = fetch_fred_series("CPIAUCSL", hist_end - pd.Timedelta(days=60), api_key, session, end=asof, timeout=12)
+                out["cpi"] = pd.concat([c_cached, c_tail]).groupby(level=0).last().sort_index()
+            except (RuntimeError, ValueError) as exc:
+                if problems is not None:
+                    problems.append(str(exc))
+                out["cpi"] = c_cached
     return out

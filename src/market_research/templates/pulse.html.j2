@@ -260,24 +260,45 @@ footer, .disclaimer { color: var(--muted); font-size: 0.82rem; margin-top: 18px;
   var nodes = document.querySelectorAll("[data-fig]");
   if (!window.Plotly) { nodes.forEach(function (el) { el.textContent = "Charts need an internet connection to load plotly.js."; }); return; }
   function tok(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
-  function themed(l) {
+  function themed(l, width) {
     l.font = Object.assign({}, l.font, { color: tok("--fg") });
-    ["xaxis", "yaxis"].forEach(function (k) {
-      l[k] = Object.assign({}, l[k], { gridcolor: tok("--grid"), zerolinecolor: tok("--muted"), linecolor: tok("--grid"), automargin: true });
+    l.xaxis = l.xaxis || {}; l.yaxis = l.yaxis || {};
+    Object.keys(l).forEach(function (k) {
+      if (/^[xy]axis\d*$/.test(k)) {
+        l[k] = Object.assign({}, l[k], { gridcolor: tok("--grid"), zerolinecolor: tok("--muted"), linecolor: tok("--grid"), automargin: true });
+        if (l[k].title) {
+          var titleObj = typeof l[k].title === "string" ? { text: l[k].title } : l[k].title;
+          l[k].title = Object.assign({}, titleObj, { font: { color: tok("--muted"), size: 11 } });
+        }
+      }
     });
     (l.annotations || []).forEach(function (a) { a.font = Object.assign({}, a.font, { color: tok("--muted") }); });
+    if (width && width < 520 && l.margin) {
+      l.margin.l = Math.min(l.margin.l, 40);
+      l.margin.r = Math.min(l.margin.r, 40);
+    }
     return l;
+  }
+  function shortLabels(fig, width) {
+    if (width >= 520) return;
+    fig.data.forEach(function (t) {
+      if (t.type === "bar" && t.orientation === "h" && t.y) {
+        t.y = t.y.map(function (s) { var m = /\(([^)]+)\)$/.exec(s); return m ? m[1] : s; });
+      }
+    });
   }
   var drawn = [];
   nodes.forEach(function (el) {
     var scriptEl = document.getElementById("fig-" + el.dataset.fig);
     if (!scriptEl) return;
     var fig = JSON.parse(scriptEl.textContent);
+    var width = el.clientWidth;
     el.style.height = ((fig.layout && fig.layout.height) || 320) + "px";
-    Plotly.newPlot(el, fig.data, themed(fig.layout || {}), { responsive: true, displayModeBar: false });
+    shortLabels(fig, width);
+    Plotly.newPlot(el, fig.data, themed(fig.layout || {}, width), { responsive: true, displayModeBar: false });
     drawn.push(el);
   });
-  function retheme() { drawn.forEach(function (el) { Plotly.react(el, el.data, themed(el.layout)); }); }
+  function retheme() { drawn.forEach(function (el) { Plotly.react(el, el.data, themed(el.layout, el.clientWidth)); }); }
   if (window.matchMedia) { var mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", retheme); }
   new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 })();

@@ -379,3 +379,92 @@ def test_pulse_check_error_branches_and_case_insensitive_sources(tmp_path):
     d = _pdir(tmp_path / "dense", GOOD.replace("Treasuries broke out", "+1.1% +2.2% +3.3% +4.4% +5.5% +6.6% +7.7% +8.8% +9.9% +10.1% +11.2%") + ("word " * 450))
     errs, _ = pulse.check(d)
     assert any("more than 10 figures" in e for e in errs)
+
+
+def test_cash_crunch_prio_and_facts_null_srf_ex_turn():
+    cc = {"rule": "cash_crunch", "key": "gold_cash_crunch", "group": "cross-asset", "label": "Zzz cash crunch"}
+    wk = {"rule": "failed_breakout", "key": "spx", "group": "equities_us", "label": "AAA watch"}
+    assert pulse.prio(cc, {"spx"})[0] == -1
+    assert pulse.prio(cc, {"spx"}) < pulse.prio(wk, {"spx"})
+
+    snap_null = dict(SNAP) | {
+        "liquidity_ctx": {"srf_b": 5.0, "srf_ex_turn_b": None, "srf_date": "2026-11-25", "srf_source": "nyfed"},
+    }
+    txt = pulse.facts_text(snap_null)
+    assert "SRF $–B ex-turn / $5.00B latest 2026-11-25" in txt
+
+    snap_nan = dict(SNAP) | {
+        "liquidity_ctx": {"srf_b": 5.0, "srf_ex_turn_b": float("nan"), "srf_date": "2026-11-25", "srf_source": "nyfed"},
+    }
+    assert "SRF $–B ex-turn / $5.00B latest 2026-11-25" in pulse.facts_text(snap_nan)
+
+
+def test_pulse_fetch_srf_historical_empty_fallback_and_5session_cap(tmp_path, monkeypatch):
+    from market_research import liquidity, sources, verify
+
+    monkeypatch.setattr(pulse, "ROOT", tmp_path)
+    monkeypatch.setattr(pulse, "REPORTS", tmp_path / "reports")
+    monkeypatch.setattr(pulse, "PULSES", tmp_path / "reports" / "pulse")
+    monkeypatch.setattr(pulse, "UNIVERSE", tmp_path / "universe.toml")
+    monkeypatch.setattr(verify, "save_baseline", lambda *a, **kw: None)
+    monkeypatch.setattr(pulse, "baseline_dir", lambda asof: None)
+    monkeypatch.setattr(pulse, "pulse_asof", lambda: pd.Timestamp("2026-12-16"))
+
+    idx = pd.bdate_range("2024-09-01", "2026-12-16")
+    insts = [sources.Instrument("spx", "S&P 500", "^GSPC", "yf", "equities_us", "price")]
+    monkeypatch.setattr(sources, "load_config", lambda _p: {"cot": [], "fed_path": {}, "watchlist": {"featured": ["spx"], "rows": ["spx"]}})
+    monkeypatch.setattr(sources, "load_universe", lambda _p: (insts, {"order": ["equities_us"], "labels": {"equities_us": "US"}}))
+    monkeypatch.setattr(sources, "fetch_yahoo", lambda *a: pd.DataFrame({"spx": 5000.0}, index=idx))
+    monkeypatch.setattr(sources, "fetch_fred", lambda *a: pd.DataFrame(index=idx))
+    monkeypatch.setattr(sources, "treasury_topup", lambda df, i, a, p=None: (df, {}))
+    monkeypatch.setattr(sources, "fetch_fed_futures", lambda *a: pd.DataFrame())
+    monkeypatch.setattr(sources, "fetch_cot", lambda *a: {})
+    monkeypatch.setattr(sources, "fetch_iorb_optional", lambda *a: pd.Series(dtype="float64"))
+
+    calls: list[dict] = []
+    fb_calls: list[tuple[pd.Timestamp, pd.Timestamp]] = []
+
+    def fake_srf_empty(start, end, *, last_two_weeks=False):
+        calls.append({"start": start, "end": end, "last_two_weeks": last_two_weeks})
+        return pd.DataFrame(columns=["accepted_b"], index=pd.DatetimeIndex([]))
+
+    def fake_fb(start, end):
+        fb_calls.append((start, end))
+        dates = pd.bdate_range(end=end, periods=6)
+        return pd.DataFrame({"accepted_b": [1.0, 10.0, 11.0, 12.0, 13.0, 14.0]}, index=dates)
+
+    # First session non-turn, trailing 5 sessions turn -> non-turn is 6 sessions back (> 5), so raw latest 14.0 used.
+    monkeypatch.setattr(sources, "fetch_nyfed_srf", fake_srf_empty)
+    monkeypatch.setattr(sources, "fetch_rponttld_fallback", fake_fb)
+    hist_asof = pd.Timestamp("2026-12-01")  # > 10 days before 2026-12-16
+    six_dates = pd.bdate_range(end=hist_asof, periods=6)
+    monkeypatch.setattr(liquidity, "turn_tag", lambda d: None if d == six_dates[0] else "turn")
+
+    out_hist = pulse.fetch(hist_asof)
+    snap_hist = json.loads((out_hist / "snapshot.json").read_text())
+    assert calls[-1]["last_two_weeks"] is False
+    assert len(fb_calls) == 1
+    assert any("returned empty" in w for w in snap_hist["warnings"])
+    assert snap_hist["liquidity_ctx"]["srf_source"] == "rponttld"
+    assert snap_hist["liquidity_ctx"]["srf_ex_turn_b"] == 14.0
+
+    # Recent asof passes last_two_weeks=True; non-turn at exactly 5th session back (len 5) IS reused.
+    five_dates = pd.bdate_range(end=pd.Timestamp("2026-12-16"), periods=5)
+    monkeypatch.setattr(liquidity, "turn_tag", lambda d: None if d == five_dates[0] else "turn")
+
+    def fake_srf_recent(start, end, *, last_two_weeks=False):
+        calls.append({"start": start, "end": end, "last_two_weeks": last_two_weeks})
+        return pd.DataFrame({"accepted_b": [2.5, 10.0, 11.0, 12.0, 13.0]}, index=five_dates)
+
+    monkeypatch.setattr(sources, "fetch_nyfed_srf", fake_srf_recent)
+    out_recent = pulse.fetch(pd.Timestamp("2026-12-16"))
+    snap_recent = json.loads((out_recent / "snapshot.json").read_text())
+    assert calls[-1]["last_two_weeks"] is True
+    assert snap_recent["liquidity_ctx"]["srf_source"] == "nyfed"
+    assert snap_recent["liquidity_ctx"]["srf_ex_turn_b"] == 2.5
+
+
+def test_pulse_template_guards_string_axis_titles(tmp_path):
+    pdir = _pdir(tmp_path, GOOD)
+    out = pulse.render(pdir, ROOT / "src" / "market_research" / "templates")
+    assert 'typeof l[k].title === "string" ? { text: l[k].title } : l[k].title' in out.read_text()

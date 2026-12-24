@@ -76,6 +76,48 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
     except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Positioning (CFTC) unavailable: {exc}")
 
+    # Liquidity plumbing (FRED + NY Fed Markets API, with RPONTTLD fallback)
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from . import liquidity
+
+        liq_start = asof - pd.DateOffset(years=4)
+        existing_sofr = fred_df["sofr"] if "sofr" in fred_df else None
+        fred_liq = sources.fetch_fred_liquidity(liq_start, asof, warnings, existing_sofr=existing_sofr)
+        srf_df = None
+        srf_source = "unavailable"
+        try:
+            srf_df = sources.fetch_nyfed_srf(asof - pd.DateOffset(years=2), asof)
+            srf_source = "nyfed"
+            ny_now = datetime.now(ZoneInfo("America/New_York"))
+            if asof.date() == ny_now.date() and ny_now.hour < 14:
+                warnings.append("Afternoon SRF operation typically posts after 13:45 ET; today's SRF print may be incomplete.")
+        except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
+            warnings.append(f"NY Fed SRF API unavailable ({exc}); trying FRED RPONTTLD fallback.")
+            try:
+                srf_df = sources.fetch_rponttld_fallback(asof - pd.DateOffset(years=2), asof)
+                srf_source = "rponttld"
+            except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as fb_exc:
+                warnings.append(f"FRED RPONTTLD fallback unavailable: {fb_exc}")
+        extra["liquidity"] = liquidity.build_liquidity(fred_liq, srf_df, daily, asof, srf_source=srf_source)
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
+        warnings.append(f"Liquidity & funding unavailable: {exc}")
+
+    # Pre-2022 Gold Macro Benchmark (cached 2010+ slices under .cache/liquidity/)
+    try:
+        from . import liquidity
+
+        recent_r10 = fred_df["real10"] if "real10" in fred_df else None
+        hist = sources.fetch_gold_macro_history(asof, ROOT / ".cache" / "liquidity", recent_real10=recent_r10, problems=warnings)
+        usdinr_s = daily["usdinr"] if "usdinr" in daily else None
+        gfv = liquidity.build_gold_benchmark(hist["gold"], hist["dxy"], hist["real10"], hist["cpi"], asof, usdinr_daily=usdinr_s)
+        if gfv is not None:
+            extra["gold_fv"] = gfv
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
+        warnings.append(f"Gold macro benchmark unavailable: {exc}")
+
     prev = read_json(prev_week_dir(asof) / "watch.json", {}) or {}
     daily_d = metrics.add_derived(daily[daily.index <= asof])
     extra["watch_scorecard"] = {

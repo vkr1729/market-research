@@ -21,7 +21,7 @@ You are the **forecaster** for a personal market dashboard. The week's story for
    - **Move away only for a reason you can name:**
      - momentum or trend;
      - mean reversion (stretched readings, extreme z-scores or RSI);
-     - macro (Fed path, real yields, growth data);
+     - macro (Fed path, real yields, growth data, liquidity plumbing & Pre-2022 Gold Macro Benchmark residual for gold/ust10);
      - news (a specific catalyst);
      - positioning (crowding);
      - valuation.
