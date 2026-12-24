@@ -40,6 +40,73 @@ def read_json(path: Path, default=None):
         return default
 
 
+def _summarize_sofr_rates(df: pd.DataFrame, asof: pd.Timestamp, *, max_rows: int = 180) -> dict | None:
+    """Compact summary + trailing series (<= max_rows) for NY Fed SOFR dispersion & TGCR spread."""
+    if df is None or df.empty:
+        return None
+    sr = df.loc[df.index <= asof].sort_index().dropna(how="all")
+    if sr.empty:
+        return None
+    last_dt = sr.index[-1]
+    last_row = sr.iloc[-1]
+    p25, p75 = last_row.get("sofr_p25"), last_row.get("sofr_p75")
+    iqr_bp = (float(p75) - float(p25)) * 100.0 if pd.notna(p25) and pd.notna(p75) else None
+    disp_s = sr["sofr_disp_bp"].dropna() if "sofr_disp_bp" in sr else pd.Series(dtype="float64")
+    disp_pctile_1y = None
+    disp_chg_1w_bp = None
+    if not disp_s.empty and pd.notna(last_row.get("sofr_disp_bp")):
+        cur_disp = float(last_row["sofr_disp_bp"])
+        disp_pctile_1y = float((disp_s <= cur_disp).mean() * 100.0)
+        base_disp, _ = metrics.value_on_or_before(disp_s, last_dt - pd.Timedelta(days=7))
+        if pd.notna(base_disp):
+            disp_chg_1w_bp = cur_disp - float(base_disp)
+
+    # Keep full daily resolution for the recent tail and weekly samples for older history (<= max_rows).
+    tail_n = min(120, max_rows)
+    if len(sr) > max_rows:
+        tail = sr.tail(tail_n)
+        older = sr.iloc[:-tail_n].resample(metrics.WEEK_RULE).last().dropna(how="all")
+        compact = pd.concat([older.tail(max(0, max_rows - len(tail))), tail])
+        compact = compact[~compact.index.duplicated(keep="last")].sort_index()
+    else:
+        compact = sr
+
+    from . import liquidity
+
+    turn = liquidity.turn_tag(last_dt)
+    cols = [c for c in ("sofr", "sofr_p1", "sofr_p25", "sofr_p75", "sofr_p99", "sofr_vol_b", "tgcr", "sofr_disp_bp", "sofr_tgcr_bp") if c in compact]
+    latest = {c: last_row.get(c) for c in cols} | {
+        "iqr_bp": iqr_bp,
+        "disp_pctile_1y": disp_pctile_1y,
+        "disp_chg_1w_bp": disp_chg_1w_bp,
+        "is_turn": bool(turn),
+        "turn_tag": turn,
+    }
+    return {
+        "latest_date": last_dt.strftime("%Y-%m-%d"),
+        "latest": latest,
+        "series": {
+            "dates": [d.strftime("%Y-%m-%d") for d in compact.index],
+            **{c: [None if pd.isna(v) else float(v) for v in compact[c]] for c in cols},
+        },
+    }
+
+
+def _prev_week_summary(prev_snap: dict) -> dict:
+    reg = prev_snap.get("regime") or {}
+    liq = prev_snap.get("liquidity") or {}
+    return {
+        "week": prev_snap.get("week"),
+        "asof": prev_snap.get("asof"),
+        "regime_score": reg.get("score"),
+        "regime_max": reg.get("max"),
+        "regime_label": reg.get("label"),
+        "liq_score": liq.get("score"),
+        "liq_label": liq.get("label"),
+        "curve_regime": liq.get("curve_regime"),
+    }
+
+
 def cmd_fetch(asof: pd.Timestamp) -> Path:
     load_dotenv(ROOT / ".env")
     cfg = sources.load_config(UNIVERSE)
@@ -71,10 +138,19 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
     except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Fed path unavailable: {exc}")
     try:
-        cot = sources.fetch_cot(cfg.get("cot", []), asof - pd.DateOffset(years=3, weeks=2))
-        extra["positioning"] = analytics.positioning(cot, cfg.get("cot", []), asof)
+        cot = sources.fetch_cot(cfg.get("cot", []), asof - pd.DateOffset(years=3, weeks=2), warnings)
+        extra["positioning"] = analytics.positioning(cot, cfg.get("cot", []), asof, daily=daily[daily.index <= asof])
     except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Positioning (CFTC) unavailable: {exc}")
+
+    # NY Fed SOFR percentiles/volume & TGCR bilateral spread (free, unauthenticated)
+    try:
+        sofr_df = sources.fetch_nyfed_sofr_rates(asof - pd.DateOffset(years=1), asof, problems=warnings)
+        sofr_summary = _summarize_sofr_rates(sofr_df, asof)
+        if sofr_summary is not None:
+            extra["sofr_rates"] = sofr_summary
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
+        warnings.append(f"NY Fed SOFR dispersion unavailable: {exc}")
 
     # Liquidity plumbing (FRED + NY Fed Markets API, with RPONTTLD fallback)
     try:
@@ -118,6 +194,10 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
     except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Gold macro benchmark unavailable: {exc}")
 
+    prev_snap = read_json(prev_week_dir(asof) / "snapshot.json")
+    if isinstance(prev_snap, dict):
+        extra["prev_week"] = _prev_week_summary(prev_snap)
+
     prev = read_json(prev_week_dir(asof) / "watch.json", {}) or {}
     daily_d = metrics.add_derived(daily[daily.index <= asof])
     extra["watch_scorecard"] = {
@@ -126,6 +206,12 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
                                           asof - pd.Timedelta(days=7), asof),
     }
     snapshot = snapshot | metrics.to_jsonable(extra)
+    if hasattr(analytics, "contradictions"):
+        snapshot["contradictions"] = metrics.to_jsonable(analytics.contradictions(snapshot))
+    if hasattr(analytics, "wow_ledger"):
+        snapshot["wow_ledger"] = metrics.to_jsonable(
+            analytics.wow_ledger(snapshot, prev_snap if isinstance(prev_snap, dict) else None)
+        )
     snapshot["warnings"] += warnings
 
     out = week_dir(asof)

@@ -291,7 +291,7 @@ def _score_at(
             status,
             "5d ex-turn median > +5 bp (stress) or ≤ 0 bp (ample)" if status == "neutral"
             else ("5d ex-turn median rising above 0 bp" if status == "supportive" else "5d ex-turn median easing back ≤ +5 bp"),
-            "Measures whether private overnight cash clears above the Fed's floor rate; sustained premiums signal scarce cash.",
+            "Repo spread over IORB floor; persistent positive ex-turn readings signal scarce reserves.",
             raw_bp=raw_bp, scored_bp=scored_bp, raw_date=raw_dt.strftime("%Y-%m-%d"), turn=raw_turn,
         ))
         meta["sofr_iorb_latest"] = {"date": raw_dt.strftime("%Y-%m-%d"), "bp": raw_bp, "median_5d_bp": scored_bp, "turn": raw_turn}
@@ -309,14 +309,14 @@ def _score_at(
             recent_ex = ex.tail(1) if (not ex.empty and len(srf.loc[ex.index[-1]:]) <= 5) else pd.DataFrame()
             scored_b = float(recent_ex["accepted_b"].iloc[-1]) if not recent_ex.empty else raw_b
             status = "supportive" if scored_b < 1.0 else ("neutral" if scored_b <= 10.0 else "caution")
-            proxy = " [RPONTTLD proxy: incl. SVEs & non-SRF]" if srf_source == "rponttld" else ""
+            proxy = " [broad repo proxy]" if srf_source == "rponttld" else ""
             sigs.append(_sig(
                 "SRF usage",
                 f"${scored_b:.2f}B ex-turn · latest ${raw_b:.2f}B on {raw_dt:%b %d}{proxy}",
                 status,
-                "Non-turn accepted ops > $10B (stress) or < $1B (routine)" if status == "neutral"
-                else ("Non-turn take-up ≥ $1B" if status == "supportive" else "Non-turn take-up falling back ≤ $10B"),
-                "Backup facility where dealers pledge Treasuries/agency bonds for cash; heavy non-turn usage flags dealer funding stress.",
+                "Ex-turn take-up > $10B (stress) or < $1B (routine)" if status == "neutral"
+                else ("Ex-turn take-up ≥ $1B" if status == "supportive" else "Ex-turn take-up falling back ≤ $10B"),
+                "Standing Repo Facility take-up; heavy ex-turn borrowing signals dealer balance-sheet friction or scarce reserves.",
                 raw_b=raw_b, scored_b=scored_b, raw_date=raw_dt.strftime("%Y-%m-%d"), turn=raw_turn,
             ))
             meta["srf_latest"] = {"date": raw_dt.strftime("%Y-%m-%d"), "accepted_b": raw_b, "scored_b": scored_b, "turn": raw_turn}
@@ -340,7 +340,7 @@ def _score_at(
             status,
             "Below 8% (scarce) or ≥ 10% (ample)" if status == "neutral"
             else ("Slipping below 10%" if status == "supportive" else "Rebuilding above 8%"),
-            "Bank cash held at the Fed relative to nominal GDP. Fed LCLoR research notes bank assets/deposits also shift the true floor.",
+            "Bank reserves / nominal GDP relative to the LCLoR regime (shifts with bank assets and deposits).",
             pct=cur_pct, reserves_date=res_dt, gdp_date=gdp_dt, pace_bucket=pace_bucket, slope_pp_wk=slope,
         ))
         meta["reserves_gdp_latest"] = {"pct": cur_pct, "reserves_date": res_dt, "gdp_date": gdp_dt, "pace_bucket": pace_bucket}
@@ -362,7 +362,7 @@ def _score_at(
                 status,
                 f"13w change beyond ±${band_b:.0f}B (±0.5% GDP)" if status == "neutral"
                 else (f"13w change below +${band_b:.0f}B" if status == "supportive" else f"13w change back above −${band_b:.0f}B"),
-                "WALCL − WDTGAL − WLRRAL (all Wednesday levels). Crisis lending sits inside WALCL, so stress facilities push it up.",
+                "WALCL − WDTGAL − WLRRAL (Fed assets less TGA and ON RRP); emergency credit expands WALCL and lifts this in stress.",
                 level_t=cur_t, d13_b=d13_b, d13_pct=d13_pct, band_b=band_b, date=last_dt.strftime("%Y-%m-%d"),
             ))
             meta["net_liquidity_latest"] = {"level_t": cur_t, "d13_b": d13_b, "d13_pct": d13_pct, "band_b": band_b, "date": last_dt.strftime("%Y-%m-%d")}
@@ -465,10 +465,10 @@ def build_liquidity(
         "curve_regime": cr,
         "srf_source": srf_source if (srf_df is not None and not srf_df.empty) else "unavailable",
         "srf_note": (
-            "NY Fed primary overnight repo ops (AM+PM summed; SVEs/term excluded)."
+            "NY Fed SRF overnight ops (AM + PM summed; SVEs and term loans excluded)."
             if srf_source == "nyfed" and srf_df is not None and not srf_df.empty
             else (
-                "Fallback FRED RPONTTLD ($B daily): includes SVEs & non-SRF repos; no collateral or rate split."
+                "Fallback FRED RPONTTLD ($B daily): includes SVEs & non-SRF repo ops, with no collateral or rate split."
                 if srf_source == "rponttld" and srf_df is not None and not srf_df.empty
                 else "SRF usage unavailable."
             )
@@ -600,6 +600,9 @@ def build_gold_benchmark(
         )
         pred_26 = float(pred_chg_all[-1])
         act_26 = float(act_chg_all[-1])
+        dd_last = float(chg["dd"].iloc[-1])
+        dr_last = float(chg["dr"].iloc[-1])
+        scale_26 = (math.expm1(act_26) / act_26) * 100.0 if abs(act_26) > 1e-9 else 100.0
         chg_plot = pd.DataFrame({
             "actual_pct": act_pct_all,
             "pred_pct": pred_pct_all,
@@ -615,6 +618,13 @@ def build_gold_benchmark(
             "actual_26w_pct": float(act_pct_all[-1]),
             "pred_26w_pct": float(pred_pct_all[-1]),
             "residual_26w_pct": (math.exp(act_26 - pred_26) - 1.0) * 100.0,
+            "attribution": {
+                "intercept_pct": float(bc[0] * scale_26),
+                "dxy_pct": float(bc[1] * dd_last * scale_26),
+                "real10_pct": float(bc[2] * dr_last * scale_26),
+                "residual_pct": float((act_26 - pred_26) * scale_26),
+                "actual_pct": float(act_pct_all[-1]),
+            },
             "series": {
                 "dates": [d.strftime("%Y-%m-%d") for d in chg_s.index],
                 "actual_pct": [round(float(v), 2) for v in chg_s["actual_pct"].values],
@@ -654,10 +664,10 @@ def build_gold_benchmark(
         "chg26w_fit": chg26,
         "gold_inr": ginr,
         "caveat": (
-            "In-sample 2010–2021 fit on CPI-deflated gold (shown in constant latest-$ CPI terms). "
-            "Residual SD reflects autocorrelated multi-year drift, not a statistical z-score or price target. "
-            "GC=F roll jumps and DXY's 57.6% EUR weight add noise. "
-            "Post-2022 divergence may reflect structural central-bank buying and fiscal regime shifts not captured by these two inputs."
+            "In-sample 2010–2021 inflation-adjusted real-price OLS (constant latest-$); "
+            "high ρ₁ means residuals drift for years, so gaps are not z-scores or price targets and autocorr. SD understates drift risk. "
+            "GC=F futures rolls and DXY's 57.6% EUR weight add noise. "
+            "Post-2022 gaps may reflect central-bank buying and fiscal shifts that this two-input model omits."
         ),
         "series": {
             "dates": [d.strftime("%Y-%m-%d") for d in merged.index],

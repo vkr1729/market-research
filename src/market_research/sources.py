@@ -19,6 +19,8 @@ import requests
 FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
 NYFED_SEARCH_URL = "https://markets.newyorkfed.org/api/rp/results/search.json"
 NYFED_LAST2W_URL = "https://markets.newyorkfed.org/api/rp/repo/all/results/lastTwoWeeks.json"
+NYFED_SOFR_SEARCH_URL = "https://markets.newyorkfed.org/api/rates/secured/sofr/search.json"
+NYFED_TGCR_SEARCH_URL = "https://markets.newyorkfed.org/api/rates/secured/tgcr/search.json"
 NYFED_MAX_BYTES = 10_000_000
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 TREASURY_URL = (
@@ -304,30 +306,44 @@ def fetch_fed_futures(asof: pd.Timestamp, months_ahead: int, lookback_days: int 
 COT_URL = "https://publicreporting.cftc.gov/resource/{dataset}.json"
 
 
-def fetch_cot(specs: list[dict], start: pd.Timestamp) -> dict[str, pd.DataFrame]:
-    """Weekly net positions per spec: DataFrame(index=report date, columns=[net, oi, net_pct_oi])."""
+def fetch_cot(
+    specs: list[dict], start: pd.Timestamp, problems: list[str] | None = None
+) -> dict[str, pd.DataFrame]:
+    """Weekly net positions per spec: DataFrame(index=report date, columns=[net, oi, net_pct_oi]).
+
+    Per-contract failures are isolated so one unavailable contract does not abort the batch.
+    """
     out: dict[str, pd.DataFrame] = {}
+    errors: list[str] = []
     with _session() as session:
         for spec in specs:
-            params = {
-                "$where": f"cftc_contract_market_code='{spec['code']}' AND "
-                          f"report_date_as_yyyy_mm_dd >= '{start:%Y-%m-%d}T00:00:00'",
-                "$select": f"report_date_as_yyyy_mm_dd,{spec['long']},{spec['short']},{spec['oi']}",
-                "$order": "report_date_as_yyyy_mm_dd",
-                "$limit": 5000,
-            }
-            resp = session.get(COT_URL.format(dataset=spec["dataset"]), params=params, timeout=60)
-            resp.raise_for_status()
-            rows = resp.json()
-            if not rows:
-                continue
-            df = pd.DataFrame(rows)
-            df.index = pd.to_datetime(df.pop("report_date_as_yyyy_mm_dd")).dt.normalize()
-            df = df.apply(pd.to_numeric, errors="coerce")
-            df = df.groupby(level=0).sum(min_count=1)  # preserve all-NaN rows instead of coercing to 0.0
-            oi = df[spec["oi"]].where(df[spec["oi"]] > 0)
-            net = df[spec["long"]] - df[spec["short"]]
-            out[spec["key"]] = pd.DataFrame({"net": net, "oi": oi, "net_pct_oi": net / oi * 100})
+            try:
+                params = {
+                    "$where": f"cftc_contract_market_code='{spec['code']}' AND "
+                              f"report_date_as_yyyy_mm_dd >= '{start:%Y-%m-%d}T00:00:00'",
+                    "$select": f"report_date_as_yyyy_mm_dd,{spec['long']},{spec['short']},{spec['oi']}",
+                    "$order": "report_date_as_yyyy_mm_dd",
+                    "$limit": 5000,
+                }
+                resp = session.get(COT_URL.format(dataset=spec["dataset"]), params=params, timeout=60)
+                resp.raise_for_status()
+                rows = resp.json()
+                if not rows:
+                    continue
+                df = pd.DataFrame(rows)
+                df.index = pd.to_datetime(df.pop("report_date_as_yyyy_mm_dd")).dt.normalize()
+                df = df.apply(pd.to_numeric, errors="coerce")
+                df = df.groupby(level=0).sum(min_count=1)  # preserve all-NaN rows instead of coercing to 0.0
+                oi = df[spec["oi"]].where(df[spec["oi"]] > 0)
+                net = df[spec["long"]] - df[spec["short"]]
+                out[spec["key"]] = pd.DataFrame({"net": net, "oi": oi, "net_pct_oi": net / oi * 100})
+            except (requests.RequestException, ValueError, KeyError) as exc:
+                msg = f"CFTC COT {spec.get('key', '?')} ({spec.get('code', '?')}): {exc}"
+                errors.append(msg)
+                if problems is not None:
+                    problems.append(msg)
+    if specs and not out and errors:
+        raise RuntimeError("; ".join(errors))
     return out
 
 
@@ -460,6 +476,111 @@ def fetch_nyfed_srf(start: pd.Timestamp, end: pd.Timestamp, *, last_two_weeks: b
             },
         )
     df = parse_nyfed_srf(payload)
+    if df.empty:
+        return df
+    return df[(df.index >= start.normalize()) & (df.index <= end.normalize())]
+
+
+SOFR_RATES_COLS = [
+    "sofr", "sofr_p1", "sofr_p25", "sofr_p75", "sofr_p99", "sofr_vol_b", "tgcr", "sofr_disp_bp", "sofr_tgcr_bp",
+]
+
+
+def _coerce_float(val) -> float:
+    num = pd.to_numeric(val, errors="coerce")
+    return float(num) if pd.notna(num) else float("nan")
+
+
+def _extract_ref_rates(
+    payload: dict | None, expected_type: str, problems: list[str] | None = None
+) -> dict[pd.Timestamp, dict]:
+    if not isinstance(payload, dict):
+        return {}
+    rows = payload.get("refRates") or []
+    if not isinstance(rows, list):
+        return {}
+    out: dict[pd.Timestamp, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        rtype = row.get("type")
+        if rtype is not None and str(rtype).upper() != expected_type:
+            continue
+        dt_raw = row.get("effectiveDate")
+        if not dt_raw:
+            continue
+        dt = pd.to_datetime(dt_raw, errors="coerce")
+        if pd.isna(dt):
+            continue
+        key = pd.Timestamp(dt).normalize()
+        if key in out:
+            rev_old = str(out[key].get("revisionIndicator") or "").strip().upper()
+            rev_new = str(row.get("revisionIndicator") or "").strip().upper()
+            keep_new = (rev_new == "R") or (rev_old != "R")
+            if keep_new:
+                out[key] = row
+                kept = rev_new or "latest"
+            else:
+                kept = rev_old
+            if problems is not None:
+                problems.append(f"NY Fed {expected_type} duplicate effectiveDate {key:%Y-%m-%d}; kept revision {kept}.")
+        else:
+            out[key] = row
+    return out
+
+
+def parse_nyfed_sofr_rates(
+    sofr_payload: dict | None,
+    tgcr_payload: dict | None = None,
+    problems: list[str] | None = None,
+) -> pd.DataFrame:
+    """Parse NY Fed SOFR + optional TGCR refRates JSON into daily dispersion & bilateral-spread metrics."""
+    sofr_rows = _extract_ref_rates(sofr_payload, "SOFR", problems=problems)
+    if not sofr_rows:
+        return pd.DataFrame(columns=SOFR_RATES_COLS, index=pd.DatetimeIndex([]))
+    tgcr_rows = _extract_ref_rates(tgcr_payload, "TGCR", problems=problems)
+    records = []
+    for dt in sorted(sofr_rows):
+        sr = sofr_rows[dt]
+        tr = tgcr_rows.get(dt) or {}
+        sofr = _coerce_float(sr.get("percentRate"))
+        p1 = _coerce_float(sr.get("percentPercentile1"))
+        p25 = _coerce_float(sr.get("percentPercentile25"))
+        p75 = _coerce_float(sr.get("percentPercentile75"))
+        p99 = _coerce_float(sr.get("percentPercentile99"))
+        vol_b = _coerce_float(sr.get("volumeInBillions"))
+        tgcr = _coerce_float(tr.get("percentRate"))
+        records.append({
+            "date": dt,
+            "sofr": sofr,
+            "sofr_p1": p1,
+            "sofr_p25": p25,
+            "sofr_p75": p75,
+            "sofr_p99": p99,
+            "sofr_vol_b": vol_b,
+            "tgcr": tgcr,
+            "sofr_disp_bp": (p99 - p1) * 100.0 if pd.notna(p99) and pd.notna(p1) else float("nan"),
+            "sofr_tgcr_bp": (sofr - tgcr) * 100.0 if pd.notna(sofr) and pd.notna(tgcr) else float("nan"),
+        })
+    return pd.DataFrame(records).set_index("date")[SOFR_RATES_COLS]
+
+
+def fetch_nyfed_sofr_rates(
+    start: pd.Timestamp, end: pd.Timestamp, problems: list[str] | None = None
+) -> pd.DataFrame:
+    """Fetch SOFR percentiles/volume and TGCR from NY Fed Markets API (free, unauthenticated)."""
+    params = {
+        "startDate": start.strftime("%Y-%m-%d"),
+        "endDate": end.strftime("%Y-%m-%d"),
+    }
+    sofr_payload = _stream_json(NYFED_SOFR_SEARCH_URL, params=params)
+    try:
+        tgcr_payload = _stream_json(NYFED_TGCR_SEARCH_URL, params=params)
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        tgcr_payload = None
+        if problems is not None:
+            problems.append(f"NY Fed TGCR unavailable ({exc}); SOFR-TGCR spread omitted.")
+    df = parse_nyfed_sofr_rates(sofr_payload, tgcr_payload, problems=problems)
     if df.empty:
         return df
     return df[(df.index >= start.normalize()) & (df.index <= end.normalize())]

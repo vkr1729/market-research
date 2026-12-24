@@ -24,6 +24,9 @@ from pathlib import Path
 import pandas as pd
 
 NODE_TYPES = ("event", "channel", "asset")
+MECHANISMS = ("fundamental", "positioning", "policy", "geopolitical")
+POLARITIES = ("+", "-")
+EDGE_WEIGHTS = (1, 2, 3)
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,24}$")
 MERMAID_RESERVED = {
     "end", "subgraph", "graph", "flowchart", "mindmap",
@@ -48,6 +51,12 @@ CLASSDEFS = [
     "classDef down fill:#fee2e2,stroke:#dc2626,color:#450a0a",
     "classDef flat fill:#e5e7eb,stroke:#6b7280,color:#111827",
 ]
+MECH_CLASSDEFS = {
+    "fundamental": "classDef mech_fundamental stroke:#1e40af,stroke-width:2.5px",
+    "positioning": "classDef mech_positioning stroke:#b45309,stroke-width:2.5px,stroke-dasharray:4 2",
+    "policy": "classDef mech_policy stroke:#6d28d9,stroke-width:3px",
+    "geopolitical": "classDef mech_geopolitical stroke:#be123c,stroke-width:2.5px,stroke-dasharray:2 2",
+}
 
 
 def load(path: Path) -> dict | None:
@@ -93,6 +102,9 @@ def validate(m: dict, by_key: dict, start: pd.Timestamp, end: pd.Timestamp, kind
         ids[nid] = n
         if typ not in NODE_TYPES:
             errors.append(f"{tag}: type must be one of {', '.join(NODE_TYPES)}")
+        mech = n.get("mechanism")
+        if mech is not None and mech not in MECHANISMS:
+            errors.append(f"{tag}: mechanism must be one of {', '.join(MECHANISMS)}")
         if not isinstance(raw_label, str) or not 2 <= len(label) <= 40:
             errors.append(f"{tag}: label must be 2–40 characters")
         if isinstance(raw_label, str) and "`" in label:
@@ -138,18 +150,27 @@ def validate(m: dict, by_key: dict, start: pd.Timestamp, end: pd.Timestamp, kind
         elab = e.get("label")
         if elab is not None and (not isinstance(elab, str) or len(elab) > 24):
             errors.append(f"edge {a}→{b}: label must be 24 characters or fewer")
+        pol = e.get("polarity")
+        if pol is not None and pol not in POLARITIES:
+            errors.append(f"edge {a}→{b}: polarity must be '+' or '-'")
+        wt = e.get("weight")
+        if wt is not None and (isinstance(wt, bool) or not isinstance(wt, int) or wt not in EDGE_WEIGHTS):
+            errors.append(f"edge {a}→{b}: weight must be 1, 2, or 3")
+        fb = e.get("feedback")
+        if fb is not None and not isinstance(fb, bool):
+            errors.append(f"edge {a}→{b}: feedback must be a boolean")
         seen.add((a, b))
         used |= {a, b}
     for nid in ids:
         if nid not in used:
             errors.append(f"node '{nid}' has no edges; connect it or drop it")
-    types = [n.get("type") for n in nodes]
+    types = [n.get("type") for n in nodes if isinstance(n, dict)]
     if types.count("event") < lim["events"]:
         errors.append(f"causal graph needs at least {lim['events']} dated, sourced events")
     if types.count("asset") < lim["assets"]:
         errors.append(f"causal graph needs at least {lim['assets']} asset outcomes")
     if watch_keys:
-        hit = {n.get("key") for n in nodes if n.get("type") == "asset"} & set(watch_keys)
+        hit = {n.get("key") for n in nodes if isinstance(n, dict) and n.get("type") == "asset"} & set(watch_keys)
         if len(hit) < lim["watch_assets"]:
             errors.append(f"causal graph must show how events reached the reader's holdings "
                           f"(at least {lim['watch_assets']} of: {', '.join(watch_keys)})")
@@ -196,7 +217,7 @@ def _validate_mindmap(mm) -> list[str]:
 # ---------------- Mermaid source ----------------
 def _flow_label(text: str, allow_empty: bool = False) -> str:
     cleaned = CONTROL_CHARS.sub(" ", str(text))
-    cleaned = re.sub(r"[`<>\\]", "", cleaned).replace('"', "'").replace("%%", "%")
+    cleaned = re.sub(r"[`<>\\|]", "", cleaned).replace('"', "'").replace("%%", "%")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned and not allow_empty:
         return "–"
@@ -235,12 +256,13 @@ def mindmap_source(mm: dict) -> str:
 
 
 def causal_source(c: dict, by_key: dict, field: str = "chg_1w") -> str:
-    lines = ["flowchart LR", *[f"  {d}" for d in CLASSDEFS]]
-    ok = {n.get("id") for n in c.get("nodes", [])
-          if isinstance(n, dict) and ID_RE.match(str(n.get("id", ""))) and n.get("id") not in MERMAID_RESERVED}
-    for n in c.get("nodes", []):
-        if not isinstance(n, dict) or n.get("id") not in ok:
-            continue
+    nodes = [n for n in c.get("nodes", [])
+             if isinstance(n, dict) and ID_RE.match(str(n.get("id", ""))) and n.get("id") not in MERMAID_RESERVED]
+    used_mechs = [m for m in MECHANISMS if any(n.get("mechanism") == m for n in nodes)]
+    lines = ["flowchart LR", *[f"  {d}" for d in CLASSDEFS], *[f"  {MECH_CLASSDEFS[m]}" for m in used_mechs]]
+    ok = {n["id"] for n in nodes}
+    mech_assigns: list[str] = []
+    for n in nodes:
         nid, typ, label = n["id"], n.get("type"), _flow_label(n.get("label", ""))
         if typ == "event":
             d = str(n.get("date", ""))
@@ -248,17 +270,36 @@ def causal_source(c: dict, by_key: dict, field: str = "chg_1w") -> str:
                 d = pd.Timestamp(d).strftime("%b %-d")
             except (ValueError, TypeError):
                 pass
+            d = _flow_label(d, allow_empty=True)
             lines.append(f'  {nid}(["{d} · {label}"]):::event')
         elif typ == "channel":
             lines.append(f'  {nid}{{{{"{label}"}}}}:::channel')
         else:
             mv, cls = move_text(by_key.get(n.get("key"), {}), field)
             lines.append(f'  {nid}["{label}' + (f"<br/><b>{mv}</b>" if mv else "") + f'"]:::{cls}')
+        mech = n.get("mechanism")
+        if mech in MECH_CLASSDEFS:
+            mech_assigns.append(f"  class {nid} mech_{mech}")
+    lines += mech_assigns
+    link_styles: list[str] = []
+    edge_idx = 0
     for e in c.get("edges", []):
         if not isinstance(e, dict) or e.get("from") not in ok or e.get("to") not in ok:
             continue
-        lab = _flow_label(e.get("label") or "", allow_empty=True)
-        lines.append(f'  {e["from"]} -->|"{lab}"| {e["to"]}' if lab else f'  {e["from"]} --> {e["to"]}')
+        raw_lab = _flow_label(e.get("label") or "", allow_empty=True)
+        pol = e.get("polarity")
+        if pol in POLARITIES:
+            psym = "(+)" if pol == "+" else "(−)"
+            lab = f"{psym} {raw_lab}" if raw_lab else psym
+        else:
+            lab = raw_lab
+        arrow = "-.->" if e.get("feedback") is True else "-->"
+        lines.append(f'  {e["from"]} {arrow}|"{lab}"| {e["to"]}' if lab else f'  {e["from"]} {arrow} {e["to"]}')
+        wt = e.get("weight")
+        if isinstance(wt, int) and not isinstance(wt, bool) and wt in (2, 3):
+            link_styles.append(f"  linkStyle {edge_idx} stroke-width:{wt + 1}px")
+        edge_idx += 1
+    lines += link_styles
     return "\n".join(lines)
 
 

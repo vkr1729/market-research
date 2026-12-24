@@ -2,26 +2,27 @@
 {%- set COLS = {
   'last': 'Last', '1w': '1W', 'z': 'z', '1m': '1M', '3m': '3M', 'ytd': 'YTD', '1y': '1Y',
   'hi': 'vs 52w hi', 'v50': 'vs 50d', 'v200': 'vs 200d', 'rsi': 'RSI', 'trend': 'Trend'} -%}
-{%- macro itable(rows, cols=['last','1w','1m','ytd','v200'], name='Instrument') -%}
+{%- macro gloss(term, title) -%}<abbr class="g" title="{{ title }}">{{ term }}</abbr>{%- endmacro -%}
+{%- macro itable(rows, cols=['last','1w','1m','ytd','v200'], name='Instrument', sortable=true, cls='') -%}
 <div class="scroll">
-<table>
-  <thead><tr><th class="name">{{ name }}</th>{% for c in cols %}<th>{{ COLS[c] }}</th>{% endfor %}</tr></thead>
+<table{% if sortable %} data-sortable="1"{% endif %}{% if cls %} class="{{ cls }}"{% endif %}>
+  <thead><tr><th class="name"{% if sortable %} data-sort="text"{% endif %}>{{ name }}</th>{% for c in cols %}<th{% if sortable %} data-sort="{{ 'text' if c == 'trend' else 'num' }}"{% endif %}>{{ COLS[c] }}</th>{% endfor %}</tr></thead>
   <tbody>
   {%- for r in rows %}
-    <tr{% if r.notable %} class="hl"{% endif %}>
+    <tr{% if r.notable %} class="hl"{% endif %} data-search="{{ (r.label ~ ' ' ~ (r.symbol or '') ~ ' ' ~ r.key)|lower }}">
       <td class="name">{{ r.label }}{% if r.prelim %}<sup class="pre" title="Latest value from Treasury.gov; FRED not yet updated">P</sup>{% endif %}{% if r.stale %}<sup class="pre" title="Last print {{ r.last_date }}">S</sup>{% endif %}</td>
       {%- for c in cols %}
-      {%- if c == 'last' %}<td>{{ r|level }}</td>
-      {%- elif c == '1w' %}<td class="{{ r.chg_1w|cls(r.unit) }} strong">{{ r.chg_1w|chg(r.unit) }}</td>
-      {%- elif c == 'z' %}<td>{% if r.notable %}<span class="badge">{{ r.z_1w|z }}</span>{% else %}{{ r.z_1w|z }}{% endif %}</td>
-      {%- elif c == '1m' %}<td class="{{ r.chg_1m|cls(r.unit) }}">{{ r.chg_1m|chg(r.unit) }}</td>
-      {%- elif c == '3m' %}<td class="{{ r.chg_3m|cls(r.unit) }}">{{ r.chg_3m|chg(r.unit) }}</td>
-      {%- elif c == 'ytd' %}<td class="{{ r.chg_ytd|cls(r.unit) }}">{{ r.chg_ytd|chg(r.unit) }}</td>
-      {%- elif c == '1y' %}<td class="{{ r.chg_1y|cls(r.unit) }}">{{ r.chg_1y|chg(r.unit) }}</td>
-      {%- elif c == 'hi' %}<td class="muted">{{ r.from_hi|chg(r.unit) }}</td>
-      {%- elif c == 'v50' %}<td class="{{ r.vs_50d|cls('price') }}">{{ r.vs_50d|pct }}</td>
-      {%- elif c == 'v200' %}<td class="{{ r.vs_200d|cls('price') }}">{{ r.vs_200d|pct }}</td>
-      {%- elif c == 'rsi' %}<td class="{% if r.rsi14 is defined and r.rsi14 is not none and r.rsi14 >= 70 %}dn{% elif r.rsi14 is defined and r.rsi14 is not none and r.rsi14 <= 30 %}up{% endif %}">{{ r.rsi14|num }}</td>
+      {%- if c == 'last' %}<td data-val="{{ r.last|sortnum }}">{{ r|level }}</td>
+      {%- elif c == '1w' %}<td class="{{ r.chg_1w|cls(r.unit) }} strong" data-val="{{ r.chg_1w|sortnum }}">{{ r.chg_1w|chg(r.unit) }}</td>
+      {%- elif c == 'z' %}<td data-val="{{ r.z_1w|sortnum }}">{% if r.notable %}<span class="badge">{{ r.z_1w|z }}</span>{% else %}{{ r.z_1w|z }}{% endif %}</td>
+      {%- elif c == '1m' %}<td class="{{ r.chg_1m|cls(r.unit) }}" data-val="{{ r.chg_1m|sortnum }}">{{ r.chg_1m|chg(r.unit) }}</td>
+      {%- elif c == '3m' %}<td class="{{ r.chg_3m|cls(r.unit) }}" data-val="{{ r.chg_3m|sortnum }}">{{ r.chg_3m|chg(r.unit) }}</td>
+      {%- elif c == 'ytd' %}<td class="{{ r.chg_ytd|cls(r.unit) }}" data-val="{{ r.chg_ytd|sortnum }}">{{ r.chg_ytd|chg(r.unit) }}</td>
+      {%- elif c == '1y' %}<td class="{{ r.chg_1y|cls(r.unit) }}" data-val="{{ r.chg_1y|sortnum }}">{{ r.chg_1y|chg(r.unit) }}</td>
+      {%- elif c == 'hi' %}<td class="muted" data-val="{{ r.from_hi|sortnum }}">{{ r.from_hi|chg(r.unit) }}</td>
+      {%- elif c == 'v50' %}<td class="{{ r.vs_50d|cls('price') }}" data-val="{{ r.vs_50d|sortnum }}">{{ r.vs_50d|pct }}</td>
+      {%- elif c == 'v200' %}<td class="{{ r.vs_200d|cls('price') }}" data-val="{{ r.vs_200d|sortnum }}">{{ r.vs_200d|pct }}</td>
+      {%- elif c == 'rsi' %}<td class="{% if r.rsi14 is defined and r.rsi14 is not none and r.rsi14 >= 70 %}dn{% elif r.rsi14 is defined and r.rsi14 is not none and r.rsi14 <= 30 %}up{% endif %}" data-val="{{ r.rsi14|sortnum }}">{{ r.rsi14|num }}</td>
       {%- elif c == 'trend' %}<td class="muted">{{ r|trend }}</td>
       {%- endif %}
       {%- endfor %}
@@ -35,13 +36,14 @@
 {%- macro story_html(id, placeholder='') -%}
 {% if story[id] %}<div class="story">{{ story[id]|safe }}</div>{% elif placeholder %}<p class="placeholder">{{ placeholder }}</p>{% endif %}
 {%- endmacro -%}
-{%- macro mins(key) -%}<span class="mins">≈ {{ minutes[key] }} min</span>{%- endmacro -%}
+{%- macro mins(key) -%}<span class="mins">≈{{ minutes[key] }}m</span>{%- endmacro -%}
 {%- macro pos_line(key) -%}
-{% set p = positioning.get(key) %}{% if p %}
-<p class="kv"><span>{{ p.label }}: <b>{{ '%+.1f'|format(p.net_pct_oi) }}% of OI</b></span>
-  <span>{{ '%+.1f'|format(p.chg_1w_pct_oi) }} pts w/w</span>
-  <span>3-yr percentile <b>{{ p.pctile_3y|round|int }}</b>{% if p.pctile_3y >= 85 %} (crowded long side){% elif p.pctile_3y <= 15 %} (crowded short side){% endif %}</span>
-  <span class="muted">CFTC, as of {{ p.date }}</span></p>
+{% set p = positioning.get(key) %}{% if p and p.net_pct_oi is defined and p.net_pct_oi is not none %}
+<p class="kv"><span>{{ p.label }}: <b>{{ '%+.1f'|format(p.net_pct_oi) }}% OI</b></span>
+  <span>{% if p.chg_1w_pct_oi is defined and p.chg_1w_pct_oi is not none %}{{ '%+.1f'|format(p.chg_1w_pct_oi) }} pts 1W{% else %}– 1W{% endif %}{% if p.chg_4w_pct_oi is defined and p.chg_4w_pct_oi is not none %} · {{ '%+.1f'|format(p.chg_4w_pct_oi) }} pts 4W{% endif %}</span>
+  {% if p.pctile_3y is defined and p.pctile_3y is not none %}<span>3y pctile <b>{{ p.pctile_3y|round|int }}</b>{% if p.z_3y is defined and p.z_3y is not none %} ({{ '%+.1f'|format(p.z_3y) }}σ){% endif %}{% if p.pctile_3y >= 85 %} <span class="pip-chip pip-caution">crowded long</span>{% elif p.pctile_3y <= 15 %} <span class="pip-chip pip-supportive">crowded short</span>{% endif %}</span>{% endif %}
+  {% if p.quadrant is defined and p.quadrant %}<span class="phase-chip">{{ p.quadrant }}</span>{% endif %}
+  <span class="muted">CFTC · {{ p.date }}</span></p>
 {% endif %}
 {%- endmacro -%}
 {#- ============================== document ============================== -#}
@@ -55,177 +57,298 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
 :root {
-  --bg: #f5f5f2; --card: #ffffff; --fg: #1d2127; --muted: #6b7280; --border: #e2e3e7;
-  --grid: rgba(15, 23, 42, 0.09); --accent: #2563eb; --up: #047857; --dn: #b91c1c;
-  --hl: #fffbeb; --badge-bg: #fde68a; --badge-fg: #78350f; --warn-bg: #fff7ed; --warn-fg: #9a3412;
-  --tile: #fafaf9; --ok-bg: #ecfdf5; --bad-bg: #fef2f2; --chip: #eef2ff; --chip-fg: #1e3a8a;
+  --bg: #f3f4f1; --card: #ffffff; --fg: #141923; --muted: #5f6878; --border: #dfe2e8; --border-strong: #c8cdd8;
+  --grid: rgba(15, 23, 42, 0.08); --accent: #2563eb; --accent-soft: #eff6ff; --accent-fg: #ffffff;
+  --up: #047857; --dn: #b91c1c; --amber: #b45309; --teal: #0f766e;
+  --hl: #fffbeb; --heat-md: rgba(245, 158, 11, 0.07); --heat-hi: rgba(239, 68, 68, 0.09);
+  --badge-bg: #fde68a; --badge-fg: #78350f; --warn-bg: #fff7ed; --warn-fg: #9a3412; --warn-bd: #fdba74;
+  --tile: #f8f9fb; --ok-bg: #ecfdf5; --ok-bd: #a7f3d0; --bad-bg: #fef2f2; --bad-bd: #fecaca;
+  --chip: #eef2ff; --chip-fg: #1e3a8a;
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.025);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0f1115; --card: #171a21; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
-    --grid: rgba(255, 255, 255, 0.09); --accent: #60a5fa; --up: #34d399; --dn: #f87171;
-    --hl: #231d0c; --badge-bg: #713f12; --badge-fg: #fde68a; --warn-bg: #2a1a0e; --warn-fg: #fdba74;
-    --tile: #1c2029; --ok-bg: #0f2a20; --bad-bg: #2d1416; --chip: #1e2540; --chip-fg: #c7d2fe; color-scheme: dark;
+    --bg: #0b0e14; --card: #12161f; --fg: #e5e9f0; --muted: #8f9bb0; --border: #222938; --border-strong: #323c52;
+    --grid: rgba(255, 255, 255, 0.08); --accent: #60a5fa; --accent-soft: #17223a; --accent-fg: #0b0e14;
+    --up: #34d399; --dn: #f87171; --amber: #fbbf24; --teal: #2dd4bf;
+    --hl: #211c0c; --heat-md: rgba(251, 191, 36, 0.08); --heat-hi: rgba(248, 113, 113, 0.11);
+    --badge-bg: #713f12; --badge-fg: #fde68a; --warn-bg: #27180c; --warn-fg: #fdba74; --warn-bd: #7c2d12;
+    --tile: #171c27; --ok-bg: #0d261d; --ok-bd: #065f46; --bad-bg: #2a1316; --bad-bd: #7f1d1d;
+    --chip: #1b243f; --chip-fg: #c7d2fe;
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0f1115; --card: #171a21; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
-  --grid: rgba(255, 255, 255, 0.09); --accent: #60a5fa; --up: #34d399; --dn: #f87171;
-  --hl: #231d0c; --badge-bg: #713f12; --badge-fg: #fde68a; --warn-bg: #2a1a0e; --warn-fg: #fdba74;
-  --tile: #1c2029; --ok-bg: #0f2a20; --bad-bg: #2d1416; --chip: #1e2540; --chip-fg: #c7d2fe; color-scheme: dark;
+  --bg: #0b0e14; --card: #12161f; --fg: #e5e9f0; --muted: #8f9bb0; --border: #222938; --border-strong: #323c52;
+  --grid: rgba(255, 255, 255, 0.08); --accent: #60a5fa; --accent-soft: #17223a; --accent-fg: #0b0e14;
+  --up: #34d399; --dn: #f87171; --amber: #fbbf24; --teal: #2dd4bf;
+  --hl: #211c0c; --heat-md: rgba(251, 191, 36, 0.08); --heat-hi: rgba(248, 113, 113, 0.11);
+  --badge-bg: #713f12; --badge-fg: #fde68a; --warn-bg: #27180c; --warn-fg: #fdba74; --warn-bd: #7c2d12;
+  --tile: #171c27; --ok-bg: #0d261d; --ok-bd: #065f46; --bad-bg: #2a1316; --bad-bd: #7f1d1d;
+  --chip: #1b243f; --chip-fg: #c7d2fe;
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-a { color: var(--accent); }
-.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 28px; max-width: 1480px; margin: 0 auto;
-  padding-block: 20px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-.toc { position: sticky; top: calc(16px + env(safe-area-inset-top, 0px)); align-self: start; max-height: calc(100vh - 32px); overflow: auto; font-size: 0.88rem; }
-.toc .brand { font-weight: 750; font-size: 1.02rem; line-height: 1.3; }
-.toc .meta { color: var(--muted); margin: 4px 0 12px; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14.5px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: var(--accent); text-underline-offset: 2px; }
+abbr.g { text-decoration: none; border-bottom: 1px dotted var(--border-strong); cursor: help; }
+abbr.g:hover { border-bottom-color: var(--accent); }
+.layout { display: grid; grid-template-columns: 238px minmax(0, 1fr); gap: 24px; max-width: 1520px; margin: 0 auto;
+  padding-block: 18px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.toc { position: sticky; top: calc(14px + env(safe-area-inset-top, 0px)); align-self: start; max-height: calc(100vh - 28px); overflow: auto; font-size: 0.84rem; }
+.toc .brand-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.toc .brand { font-weight: 800; font-size: 0.98rem; letter-spacing: -0.02em; line-height: 1.25; }
+.toc .meta { color: var(--muted); margin: 4px 0 12px; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+.theme-btn { border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 7px; padding: 3px 7px; font-size: 0.78rem; cursor: pointer; flex-shrink: 0; }
+.theme-btn:hover { border-color: var(--accent); }
 .toc ol { list-style: none; padding: 0; margin: 0; }
-.toc li a { display: flex; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 6px; text-decoration: none; color: var(--fg); }
+.toc li a { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 7px; text-decoration: none; color: var(--fg); border-left: 2px solid transparent; transition: background 0.12s, border-color 0.12s; }
+.toc li a .sec-lbl { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.toc li a .num { font-size: 0.7rem; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 600; width: 15px; flex-shrink: 0; }
 .toc li a:hover { background: var(--tile); }
-.toc .mins, .mins { color: var(--muted); font-weight: 400; font-size: 0.85em; white-space: nowrap; }
-.toc .nav2 { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.toc li a.active { background: var(--accent-soft); border-left-color: var(--accent); font-weight: 650; }
+.toc .mins, .mins { color: var(--muted); font-weight: 500; font-size: 0.76rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.toc .nav2 { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 0.8rem; }
+.toc .kbd-hint { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 0.72rem; color: var(--muted); line-height: 1.45; }
+.toc kbd { font: 600 0.68rem ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 4px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--card); color: var(--fg); }
 .main { min-width: 0; }
-section { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 22px 26px; margin-bottom: 20px; min-width: 0; }
-section > h2 { margin: 0 0 4px; font-size: 1.35rem; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.sub { color: var(--muted); margin: 0 0 14px; }
-h3 { font-size: 0.85rem; margin: 22px 0 8px; color: var(--muted); font-weight: 650; text-transform: uppercase; letter-spacing: 0.05em; }
-.story { max-width: 86ch; }
-.story p { margin: 0 0 12px; }
-.story ul, .story ol { margin: 0 0 12px; padding-left: 1.25em; }
+section { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px 24px; margin-bottom: 18px; min-width: 0; box-shadow: var(--shadow); scroll-margin-top: 16px; }
+section > h2 { margin: 0 0 6px; font-size: 1.24rem; font-weight: 760; letter-spacing: -0.02em; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+section > h2 .h2-l { display: inline-flex; align-items: center; gap: 8px; }
+section > h2 .sec-n { font: 700 0.72rem ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); background: var(--accent-soft); padding: 2px 6px; border-radius: 5px; letter-spacing: 0.03em; }
+.sub { color: var(--muted); margin: 4px 0 12px; font-size: 0.88rem; }
+h3 { font-size: 0.76rem; margin: 20px 0 8px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+h3 .h3-right { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.story { max-width: 88ch; }
+.story p { margin: 0 0 10px; }
+.story ul, .story ol { margin: 0 0 10px; padding-left: 1.25em; }
 .story li { margin-bottom: 4px; }
-.story h3 { margin-top: 18px; }
+.story h3 { margin-top: 16px; }
 .story table { display: block; overflow-x: auto; max-width: 100%; margin: 6px 0 14px; }
-.story th, .story td { white-space: normal; text-align: left; vertical-align: top; min-width: 160px; }
-.story .chart-card { max-width: none; margin: 14px 0 18px; }
+.story th, .story td { white-space: normal; text-align: left; vertical-align: top; min-width: 150px; }
+.story .chart-card { max-width: none; margin: 12px 0 16px; }
 .placeholder { color: var(--muted); font-style: italic; }
-.thesis { font-size: 1.35rem; line-height: 1.45; font-weight: 600; margin: 6px 0 16px; max-width: 70ch; }
-.warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 10px; padding: 10px 14px; margin: 0 0 16px; }
-.warn summary { cursor: pointer; font-weight: 600; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
-.tile { background: var(--tile); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; min-width: 0; }
-.tile .lbl { color: var(--muted); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tile .val { font-size: 1.2rem; font-weight: 650; font-variant-numeric: tabular-nums; }
-.tile .chg { font-weight: 600; font-variant-numeric: tabular-nums; font-size: 0.92rem; }
+
+/* ---- Hero Cockpit ---- */
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: stretch; margin: 12px 0 14px; }
+.hero-thesis { background: var(--tile); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 10px; padding: 14px 18px; display: flex; flex-direction: column; justify-content: center; }
+.hero-kicker { font: 700 0.7rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); margin-bottom: 5px; }
+.thesis { font-size: 1.2rem; line-height: 1.4; font-weight: 660; letter-spacing: -0.015em; margin: 0; }
+.status-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.scard { background: var(--tile); border: 1px solid var(--border); border-top: 3px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; }
+.scard.s-pos { border-top-color: var(--up); }
+.scard.s-mid { border-top-color: var(--amber); }
+.scard.s-neg { border-top-color: var(--dn); }
+.scard .sk { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+.scard .sv { font-size: 1.02rem; font-weight: 760; line-height: 1.25; margin: 4px 0 2px; }
+.scard .sd { font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.35; }
+.scard .sl { font-size: 0.74rem; margin-top: 6px; }
+.pip { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.pip.pos { background: var(--up); } .pip.mid { background: var(--amber); } .pip.neg { background: var(--dn); }
+
+/* ---- Contradictions Strip ---- */
+.contra-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin: 10px 0 14px; }
+.contra { display: flex; gap: 8px; align-items: flex-start; padding: 8px 11px; border-radius: 9px; background: var(--warn-bg); border: 1px solid var(--warn-bd); color: var(--warn-fg); font-size: 0.82rem; line-height: 1.35; }
+.contra.sev-high { background: var(--bad-bg); border-color: var(--bad-bd); color: var(--dn); }
+.contra svg { flex-shrink: 0; margin-top: 1px; }
+.contra b { display: block; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; }
+
+/* ---- Cross-Asset State Matrix ---- */
+.matrix-bar { position: relative; height: 7px; width: 76px; border-radius: 999px; background: var(--border); display: inline-block; vertical-align: middle; }
+.matrix-bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--accent); opacity: 0.35; }
+.matrix-bar .dot { position: absolute; top: -2px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); border: 2px solid var(--card); transform: translateX(-50%); }
+.matrix-bar.lo .dot { background: var(--dn); } .matrix-bar.hi .dot { background: var(--up); }
+.pct-txt { font-size: 0.72rem; color: var(--muted); margin-left: 5px; font-variant-numeric: tabular-nums; display: inline-block; width: 24px; text-align: right; }
+tr.heat-md td { background: var(--heat-md); }
+tr.heat-hi td { background: var(--heat-hi); }
+
+/* ---- Tables & Controls ---- */
+.warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-bd); border-radius: 10px; padding: 9px 14px; margin: 0 0 14px; font-size: 0.88rem; }
+.warn summary { cursor: pointer; font-weight: 650; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 16px; }
 .grid2 > * { min-width: 0; }
-.grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; }
-.chart-card { margin: 0; min-width: 0; }
-.chart-card figcaption { font-weight: 600; margin: 8px 0 2px; font-size: 0.95rem; }
-.chart { width: 100%; min-height: 240px; }
+.grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 12px; }
+.chart-card { margin: 0; min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px 6px; background: var(--card); }
+.chart-card figcaption { font-weight: 650; margin: 0 0 2px; font-size: 0.84rem; color: var(--fg); letter-spacing: -0.01em; }
+.chart-card.wf-card { margin-top: 10px; background: var(--tile); }
+.chart { width: 100%; min-height: 220px; }
 .chart-wide { min-width: 600px; }
 .scroll { overflow-x: auto; max-width: 100%; }
-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
-th, td { padding: 6px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
-th { color: var(--muted); font-weight: 600; font-size: 0.8rem; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 0.86rem; }
+th, td { padding: 6px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 650; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.03em; }
+th[data-sort] { cursor: pointer; user-select: none; }
+th[data-sort]:hover { color: var(--fg); }
+th[data-sort].sort-asc::after { content: " ▲"; font-size: 0.68em; color: var(--accent); }
+th[data-sort].sort-desc::after { content: " ▼"; font-size: 0.68em; color: var(--accent); }
 th.name, td.name, th.l, td.l { text-align: left; }
-td.name { white-space: normal; min-width: 170px; }
+td.name { white-space: normal; min-width: 160px; }
 tr.hl td { background: var(--hl); }
+tbody tr:hover td { background: var(--tile); }
 .up { color: var(--up); } .dn { color: var(--dn); }
-.rise::before { content: "▲ "; font-size: 0.7em; } .fall::before { content: "▼ "; font-size: 0.7em; }
+.rise { color: var(--dn); } .rise::before { content: "▲ "; font-size: 0.68em; }
+.fall { color: var(--up); } .fall::before { content: "▼ "; font-size: 0.68em; }
 .flat, .muted { color: var(--muted); }
-.strong { font-weight: 650; }
-.badge { background: var(--badge-bg); color: var(--badge-fg); border-radius: 6px; padding: 1px 6px; font-weight: 650; }
+.strong { font-weight: 680; }
+.badge { background: var(--badge-bg); color: var(--badge-fg); border-radius: 5px; padding: 1px 6px; font-weight: 700; font-size: 0.8rem; }
 sup.pre { color: var(--muted); font-size: 0.65em; margin-left: 3px; cursor: help; }
-.kv { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 8px 0; font-size: 0.92rem; }
+.table-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 8px; }
+.table-tools input[type="search"] { font: inherit; font-size: 0.82rem; padding: 5px 10px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--card); color: var(--fg); min-width: 210px; }
+.table-tools input[type="search"]:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.toggle-btn { font: inherit; font-size: 0.78rem; font-weight: 600; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--tile); color: var(--fg); cursor: pointer; }
+.toggle-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.kv { display: flex; flex-wrap: wrap; gap: 5px 18px; margin: 8px 0; font-size: 0.85rem; }
 .kv b { font-variant-numeric: tabular-nums; }
-.st { border-radius: 6px; padding: 1px 8px; font-weight: 650; font-size: 0.82em; white-space: nowrap; }
+.kpi-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.kpi { background: var(--tile); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.kpi .kl { color: var(--muted); font-size: 0.72rem; margin-right: 5px; }
+.kpi b { font-weight: 720; }
+.st { border-radius: 5px; padding: 1px 7px; font-weight: 650; font-size: 0.78em; white-space: nowrap; }
 .st-supportive, .st-hit { background: var(--ok-bg); color: var(--up); }
 .st-neutral, .st-na, .st-stable { background: var(--tile); color: var(--muted); border: 1px solid var(--border); }
 .st-caution, .st-miss { background: var(--bad-bg); color: var(--dn); }
 .st-escalating { background: var(--bad-bg); color: var(--dn); }
 .st-building { background: var(--warn-bg); color: var(--warn-fg); }
 .st-fading, .st-resolved { background: var(--ok-bg); color: var(--up); }
-.regime-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; border-radius: 10px; background: var(--tile); border: 1px solid var(--border); margin: 10px 0; }
-.regime-strip .label { font-weight: 750; font-size: 1.05rem; }
-.liq-pill { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 2px 9px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); font-size: 0.86rem; color: var(--muted); }
-.liq-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: 0.55; flex-shrink: 0; }
-.liq-pill.liq-ample::before { background: var(--up); opacity: 0.75; }
-.liq-pill.liq-mixed::before { background: #d97706; opacity: 0.75; }
-.liq-pill.liq-tight::before { background: var(--dn); opacity: 0.75; }
+.pip-chip, .phase-chip { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 0.75em; font-weight: 650; }
+.pip-caution { background: var(--bad-bg); color: var(--dn); }
+.pip-supportive { background: var(--ok-bg); color: var(--up); }
+.phase-chip { background: var(--chip); color: var(--chip-fg); }
+.regime-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border-radius: 9px; background: var(--tile); border: 1px solid var(--border); margin: 8px 0 12px; font-size: 0.84rem; }
+.regime-strip .label { font-weight: 750; }
+.liq-pill { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; padding: 2px 9px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); font-size: 0.8rem; color: var(--muted); }
+.liq-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: 0.6; flex-shrink: 0; }
+.liq-pill.liq-ample::before { background: var(--up); opacity: 0.85; }
+.liq-pill.liq-mixed::before { background: var(--amber); opacity: 0.85; }
+.liq-pill.liq-tight::before { background: var(--dn); opacity: 0.85; }
 .liq-pill b { color: var(--fg); font-weight: 650; }
-.turn-badge { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 0.76em; background: var(--warn-bg); color: var(--warn-fg); font-weight: 600; margin-left: 4px; }
-.ood-badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 0.8em; background: var(--tile); border: 1px solid var(--border); color: var(--muted); font-weight: 600; white-space: normal; margin-left: 0; }
-.curve-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--tile); border: 1px solid var(--border); font-size: 0.86rem; font-weight: 600; }
+.turn-badge { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 0.75em; background: var(--warn-bg); color: var(--warn-fg); font-weight: 650; margin-left: 4px; }
+.ood-badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 0.78em; background: var(--tile); border: 1px solid var(--border-strong); color: var(--warn-fg); font-weight: 650; white-space: normal; }
+.curve-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--tile); border: 1px solid var(--border); font-size: 0.82rem; font-weight: 650; }
 .curve-badge.inv { background: var(--bad-bg); color: var(--dn); border-color: transparent; }
-.days { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
-.day { background: var(--tile); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-width: 0; font-size: 0.86rem; }
-.day .dh { font-weight: 700; display: flex; justify-content: space-between; }
-.day .mv { display: grid; grid-template-columns: auto auto; gap: 1px 8px; margin: 6px 0; font-variant-numeric: tabular-nums; }
+
+/* ---- Days & Story Maps ---- */
+.days { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; margin: 8px 0 12px; }
+.day { background: var(--tile); border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px; min-width: 0; font-size: 0.82rem; }
+.day .dh { font-weight: 700; display: flex; justify-content: space-between; margin-bottom: 4px; }
+.day .mv { display: grid; grid-template-columns: auto auto; gap: 1px 8px; font-variant-numeric: tabular-nums; }
 .day .mv span:nth-child(odd) { color: var(--muted); }
-.day .ev { border-top: 1px dashed var(--border); padding-top: 6px; margin-top: 6px; }
-.day.closed { opacity: 0.6; }
+.day .ev { border-top: 1px dashed var(--border-strong); padding-top: 5px; margin-top: 6px; font-size: 0.78rem; line-height: 1.35; }
+.day.closed { opacity: 0.55; }
 .mm-card pre.mermaid { margin: 0; background: transparent; font: inherit; text-align: center; white-space: pre; overflow-x: auto; max-width: 100%; }
 pre.mermaid g.section-root circle { fill: #1e3a8a !important; stroke: #1e3a8a !important; }
 pre.mermaid g.section-root, pre.mermaid g.section-root * { color: #ffffff !important; fill: #ffffff; }
-pre.mermaid g.section-root circle { fill: #1e3a8a !important; }
 .mm-js pre.mermaid:not([data-processed="true"]) { visibility: hidden; min-height: 200px; }
-.mm-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.8rem; color: var(--muted); margin: 6px 0 0; }
-.mm-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid; }
-.fc td.call { white-space: nowrap; }
-.fc .arrow-up { color: var(--up); font-weight: 700; } .fc .arrow-down { color: var(--dn); font-weight: 700; }
-.fc .conf { font-size: 0.78rem; color: var(--muted); }
-.fc .why { font-size: 0.85rem; }
+.mm-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.76rem; color: var(--muted); margin: 6px 0 0; }
+.mm-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; border: 1px solid; }
 .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
-.chain .step { background: var(--chip); color: var(--chip-fg); border-radius: 8px; padding: 5px 10px; font-size: 0.88rem; }
+.chain .step { background: var(--chip); color: var(--chip-fg); border-radius: 7px; padding: 4px 9px; font-size: 0.84rem; }
 .chain .arr { color: var(--muted); font-weight: 700; }
-.wcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 12px; margin: 8px 0 14px; }
-.wcard { background: var(--tile); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; min-width: 0; }
-.wcard .t { font-weight: 650; }
-.wcard .v { font-size: 1.3rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-.wcard .m { display: grid; grid-template-columns: auto auto; gap: 0 10px; font-size: 0.84rem; font-variant-numeric: tabular-nums; }
+
+/* ---- Watchlist, Threads, Forecast ---- */
+.wcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin: 8px 0 14px; }
+.wcard { background: var(--tile); border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px; min-width: 0; }
+.wcard .t { font-weight: 700; font-size: 0.86rem; }
+.wcard .v { font-size: 1.2rem; font-weight: 760; font-variant-numeric: tabular-nums; }
+.wcard .m { display: grid; grid-template-columns: auto auto; gap: 1px 10px; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 .wcard .m span:nth-child(odd) { color: var(--muted); }
 .spark { display: block; margin: 4px 0; max-width: 100%; }
 .spark.up { color: var(--up); } .spark.dn { color: var(--dn); }
-.thread { background: var(--tile); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; min-width: 0; }
-.thread .th { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-.thread .tt { font-weight: 700; }
-.thread .since { color: var(--muted); font-size: 0.82rem; }
-.thread details { margin-top: 6px; font-size: 0.88rem; }
-.thread details li { margin-bottom: 4px; }
+.spark-inline { display: inline-block; vertical-align: middle; }
+.thread { background: var(--tile); border: 1px solid var(--border); border-radius: 11px; padding: 13px 15px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.thread.t-esc { border-top: 3px solid var(--dn); }
+.thread.t-bld { border-top: 3px solid var(--amber); }
+.thread.t-stb { border-top: 3px solid var(--border-strong); }
+.thread.t-fad { border-top: 3px solid var(--up); }
+.thread .th { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.thread .tt { font-weight: 720; font-size: 0.92rem; line-height: 1.25; }
+.thread .since { color: var(--muted); font-size: 0.76rem; }
+.thread .esc-tag { font-size: 0.7rem; font-weight: 700; padding: 1px 5px; border-radius: 4px; margin-left: 4px; }
+.esc-escalated { background: var(--bad-bg); color: var(--dn); }
+.esc-cooled { background: var(--ok-bg); color: var(--up); }
+.esc-new { background: var(--chip); color: var(--chip-fg); }
+.ribbon { display: flex; align-items: center; gap: 4px; margin: 4px 0 2px; font-size: 0.68rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rdot { width: 10px; height: 10px; border-radius: 50%; background: var(--border); display: inline-block; }
+.rdot.r-escalating { background: #dc2626; }
+.rdot.r-building { background: #d97706; }
+.rdot.r-stable { background: #64748b; }
+.rdot.r-fading { background: #0d9488; }
+.rdot.r-resolved { background: #10b981; }
+.thread p { margin: 4px 0 0; font-size: 0.85rem; line-height: 1.45; }
+.thread details { margin-top: 4px; font-size: 0.8rem; }
+.thread details li { margin-bottom: 3px; }
+.fc-acct { background: var(--tile); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 9px; padding: 10px 14px; margin: 12px 0; font-size: 0.84rem; display: grid; gap: 3px; }
+.fc td.call { white-space: nowrap; }
+.fc .arrow-up { color: var(--up); font-weight: 700; } .fc .arrow-down { color: var(--dn); font-weight: 700; }
+.fc .conf { font-size: 0.76rem; color: var(--muted); }
+.fc .why { font-size: 0.82rem; }
 .textcells td { white-space: normal; vertical-align: top; text-align: left; }
-.textcells td.why { min-width: 220px; color: var(--muted); font-size: 0.86rem; }
+.textcells td.why { min-width: 210px; color: var(--muted); font-size: 0.82rem; }
 .textcells th { text-align: left; }
-.setup { white-space: nowrap; font-weight: 600; }
+.setup { white-space: nowrap; font-weight: 650; }
 .setup-breaking-out, .setup-uptrend { color: var(--up); }
 .setup-coiled-near-highs, .setup-basing-rs-turning-up { color: var(--accent); }
 .setup-coiled-near-lows { color: var(--warn-fg); }
 .setup-breaking-down { color: var(--dn); }
 .setup-no-setup, .setup-na { color: var(--muted); font-weight: 400; }
-.disclaimer { border-left: 3px solid var(--border); padding: 6px 12px; color: var(--muted); font-size: 0.86rem; margin-top: 14px; }
-details.appx { border-top: 1px solid var(--border); padding: 10px 0; }
-details.appx > summary { cursor: pointer; font-weight: 650; }
+.disclaimer { border-left: 3px solid var(--border-strong); padding: 6px 12px; color: var(--muted); font-size: 0.82rem; margin-top: 14px; }
+details.appx { border-top: 1px solid var(--border); padding: 9px 0; }
+details.appx > summary { cursor: pointer; font-weight: 650; font-size: 0.92rem; }
 details.data { margin-top: 10px; }
-details.data > summary { cursor: pointer; color: var(--muted); font-size: 0.88rem; }
+details.data > summary { cursor: pointer; color: var(--muted); font-size: 0.84rem; font-weight: 600; }
 details.playbook > summary { cursor: pointer; font-weight: 650; color: var(--accent); margin-top: 12px; }
-.methods { color: var(--muted); font-size: 0.88rem; }
+.methods { color: var(--muted); font-size: 0.84rem; }
 .methods li { margin-bottom: 4px; }
+.hidden-row { display: none !important; }
 {% if mode == 'local' %}
-#refresh { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 4px; }
-#refresh button { font: inherit; font-size: 0.86rem; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--fg); cursor: pointer; }
+#refresh { display: flex; flex-wrap: wrap; gap: 7px; margin: 12px 0 4px; }
+#refresh button { font: inherit; font-size: 0.82rem; padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--card); color: var(--fg); cursor: pointer; }
 #refresh button:hover:not([disabled]) { border-color: var(--accent); }
 #refresh button[disabled] { opacity: 0.55; cursor: default; }
-#refresh .status { font-size: 0.82rem; color: var(--muted); width: 100%; }
-#refresh .sep { width: 100%; font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+#refresh .status { font-size: 0.78rem; color: var(--muted); width: 100%; }
+#refresh .sep { width: 100%; font-size: 0.74rem; color: var(--muted); margin-top: 3px; }
 #refresh button.armed { border-color: var(--dn); color: var(--dn); }
-#pulse-banner { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; background: var(--chip); color: var(--chip-fg); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
+#pulse-banner { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; background: var(--chip); color: var(--chip-fg); border: 1px solid var(--border); border-radius: 10px; padding: 9px 14px; margin-bottom: 14px; font-size: 0.88rem; }
 #pulse-banner b { font-weight: 700; }
 {% endif %}
-footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
+footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
+@media (max-width: 1180px) {
+  .hero-grid { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 1100px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .toc { position: static; max-height: none; }
   .toc ol { display: flex; flex-wrap: wrap; gap: 2px 6px; }
+  .toc .kbd-hint { display: none; }
   .days { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 }
 @media (max-width: 640px) {
-  section { padding: 16px; }
+  section { padding: 15px; }
+  .status-cards { grid-template-columns: minmax(0, 1fr); }
   .textcells thead { display: none; }
   .textcells, .textcells tbody, .textcells tr, .textcells td { display: block; width: 100%; }
-  .textcells tr { border-bottom: 1px solid var(--border); padding: 10px 0; }
+  .textcells tr { border-bottom: 1px solid var(--border); padding: 9px 0; }
   .textcells td, .textcells td.why { border: 0; padding: 2px 0; min-width: 0; }
+}
+@media print {
+  @page { margin: 12mm; }
+  :root, :root[data-theme="dark"] {
+    --bg: #fff; --card: #fff; --fg: #111827; --muted: #4b5563; --border: #d1d5db; --border-strong: #9ca3af;
+    --tile: #f9fafb; --hl: #fffbeb; --ok-bg: #ecfdf5; --bad-bg: #fef2f2; --warn-bg: #fff7ed; --warn-fg: #9a3412;
+    --chip: #eef2ff; --chip-fg: #1e3a8a; --accent: #1d4ed8; --accent-soft: #eff6ff; --accent-fg: #fff;
+    --up: #047857; --dn: #b91c1c; color-scheme: light !important;
+  }
+  body { background: #fff !important; color: #111827 !important; font-size: 9.5pt; }
+  .layout { display: block; max-width: none; padding: 0; }
+  .toc, .table-tools, .theme-btn{% if mode == 'local' %}, #refresh, #pulse-banner{% endif %} { display: none !important; }
+  section { border: 1px solid #d1d5db; box-shadow: none; break-inside: auto; page-break-inside: auto; padding: 10px 12px; margin-bottom: 10px; }
+  .chart-card, .hero-grid, .thread, .wcard, table { break-inside: avoid; page-break-inside: avoid; }
+  th, td { white-space: normal; font-size: 7.5pt; padding: 3px 4px; }
+  a { color: #111827; text-decoration: none; }
+  .scroll { overflow: visible; }
 }
 </style>
 {% if standalone %}</head>
@@ -233,27 +356,31 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
 {% endif -%}
 <div class="layout">
 <aside class="toc">
-  <div class="brand">Weekly Market Dashboard</div>
-  <div class="meta">{{ s.week }} · week ending {{ s.asof }}<br>≈ {{ total_minutes }} min read</div>
-  <ol>
-    <li><a href="#onepage">The week in one page {{ mins('onepage') }}</a></li>
-    <li><a href="#watchlist">Your watchlist {{ mins('watchlist') }}</a></li>
-    <li><a href="#macro">Macro &amp; the Fed {{ mins('macro') }}</a></li>
-    <li><a href="#regime">Market regime {{ mins('regime') }}</a></li>
-    <li><a href="#equities">Equities {{ mins('equities') }}</a></li>
-    <li><a href="#metals">Gold, miners &amp; metals {{ mins('metals') }}</a></li>
-    <li><a href="#deepdive">Deep dive {{ mins('deepdive') }}</a></li>
-    <li><a href="#threads">Running threads {{ mins('threads') }}</a></li>
-    <li><a href="#next">Next week {{ mins('calendar') }}</a></li>
-    {% if fc %}<li><a href="#forecasts">Forecasts (experimental)</a></li>{% endif %}
-    <li><a href="#appendix">Data appendix</a></li>
+  <div class="brand-row">
+    <div class="brand">Weekly Market Dashboard</div>
+    <button type="button" class="theme-btn" id="theme-toggle" title="Toggle light/dark theme" aria-label="Toggle theme">◐</button>
+  </div>
+  <div class="meta">{{ s.week }} · {{ s.asof }} · ≈{{ total_minutes }}m read</div>
+  <ol id="toc-list">
+    <li><a href="#onepage"><span class="sec-lbl"><span class="num">01</span>Cockpit</span> {{ mins('onepage') }}</a></li>
+    <li><a href="#watchlist"><span class="sec-lbl"><span class="num">02</span>Watchlist</span> {{ mins('watchlist') }}</a></li>
+    <li><a href="#macro"><span class="sec-lbl"><span class="num">03</span>Macro &amp; Fed</span> {{ mins('macro') }}</a></li>
+    <li><a href="#regime"><span class="sec-lbl"><span class="num">04</span>Regime &amp; Vol</span> {{ mins('regime') }}</a></li>
+    <li><a href="#equities"><span class="sec-lbl"><span class="num">05</span>Equities</span> {{ mins('equities') }}</a></li>
+    <li><a href="#metals"><span class="sec-lbl"><span class="num">06</span>Gold &amp; Metals</span> {{ mins('metals') }}</a></li>
+    <li><a href="#deepdive"><span class="sec-lbl"><span class="num">07</span>Deep dive</span> {{ mins('deepdive') }}</a></li>
+    <li><a href="#threads"><span class="sec-lbl"><span class="num">08</span>Threads</span> {{ mins('threads') }}</a></li>
+    <li><a href="#next"><span class="sec-lbl"><span class="num">09</span>Next week</span> {{ mins('calendar') }}</a></li>
+    {% if fc %}<li><a href="#forecasts"><span class="sec-lbl"><span class="num">FC</span>Forecasts</span></a></li>{% endif %}
+    <li><a href="#appendix"><span class="sec-lbl"><span class="num">AP</span>Appendix</span></a></li>
   </ol>
   <div class="nav2">
-    {% if prev_week %}<a href="{{ week_href.format(w=prev_week) }}">← {{ prev_week }}</a>{% endif %}
+    {% if prev_week %}<a href="{{ week_href.format(w=prev_week) }}" data-nav="prev">← {{ prev_week }}</a>{% endif %}
     <a href="{{ archive_href }}">Archive</a>
-    {% if mode in ('local', 'public') and fc_scores %}<a href="../forecasts.html">Forecast scorecard</a>{% endif %}
-    {% if next_week %}<a href="{{ week_href.format(w=next_week) }}">{{ next_week }} →</a>{% endif %}
+    {% if mode in ('local', 'public') and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
+    {% if next_week %}<a href="{{ week_href.format(w=next_week) }}" data-nav="next">{{ next_week }} →</a>{% endif %}
   </div>
+  <div class="kbd-hint">Keys: <kbd>j</kbd>/<kbd>k</kbd> section · <kbd>1</kbd>–<kbd>9</kbd> jump · <kbd>[</kbd>/<kbd>]</kbd> week</div>
   {% if mode == 'local' %}<div id="refresh" hidden></div>{% endif %}
 </aside>
 
@@ -264,33 +391,130 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   <ul>{% for w in s.warnings %}<li>{{ w }}</li>{% endfor %}{% for u in unknown_shortcodes %}<li>Unknown chart shortcode: {{ u }}</li>{% endfor %}</ul></details>
 {% endif %}
 
-{# ------------------------------ 1. One page ------------------------------ #}
+{# ------------------------------ 1. Cockpit ------------------------------ #}
 <section id="onepage">
-  <h2>The week in one page {{ mins('onepage') }}</h2>
-  {% if thesis %}<p class="thesis">{{ thesis|safe }}</p>{% else %}<p class="placeholder">Story not written yet — run the weekly refresh.</p>{% endif %}
-  {% if mind_src %}<figure class="chart-card mm-card"><figcaption>The week at a glance</figcaption><pre class="mermaid">{{ mind_src }}</pre></figure>{% endif %}
-  {{ story_html('brief') }}
-  <div class="tiles">
-  {% for r in scorecard %}
-    <div class="tile"><div class="lbl" title="{{ r.label }}">{{ r.label.split(' (')[0] }}</div>
-      <div class="val">{{ r|level }}</div>
-      <div class="chg {{ r.chg_1w|cls(r.unit) }}">{{ r.chg_1w|chg(r.unit) }} <span class="muted">1W</span></div></div>
-  {% endfor %}
+  <h2><span class="h2-l"><span class="sec-n">01</span>The week in one page</span> {{ mins('onepage') }}</h2>
+
+  <div class="hero-grid">
+    <div class="hero-thesis">
+      <div class="hero-kicker">{{ s.week }} · Week ending {{ s.asof }} · Thesis</div>
+      {% if thesis %}<p class="thesis">{{ thesis|safe }}</p>{% else %}<p class="placeholder">Story not written yet — run the weekly refresh.</p>{% endif %}
+    </div>
+    <div class="status-cards">
+      {% if regime and regime.score is defined and regime.score is not none %}
+      {% set r_tone = 'pos' if regime.score >= 3 else ('neg' if regime.score <= -3 else 'mid') %}
+      <div class="scard s-{{ r_tone }}">
+        <div>
+          <div class="sk"><span class="pip {{ r_tone }}"></span>Regime</div>
+          <div class="sv">{{ regime.label }}</div>
+          <div class="sd">{{ '%+d'|format(regime.score|int) }}/±{{ regime.max }}{% if prev_regime and prev_regime.score is defined and prev_regime.score is not none %} · Δ {{ '%+d'|format((regime.score - prev_regime.score)|int) }}{% endif %}</div>
+        </div>
+        <div class="sl"><a href="#regime">details →</a></div>
+      </div>
+      {% endif %}
+      {% if liquidity %}
+      {% set liq_cls = 'ample' if 'Ample' in liquidity.label else ('tight' if 'Tight' in liquidity.label else ('mixed' if 'Mixed' in liquidity.label else 'incomplete')) %}
+      {% set l_tone = 'pos' if liq_cls == 'ample' else ('neg' if liq_cls == 'tight' else 'mid') %}
+      <div class="scard s-{{ l_tone }}">
+        <div>
+          <div class="sk"><span class="pip {{ l_tone }}"></span>Liquidity</div>
+          <div class="sv">{{ liquidity.label }}</div>
+          <div class="sd" title="Regime = equity/credit trend &amp; stress; Liquidity = funding plumbing cushion underneath.{% if liquidity.missing %} Missing: {{ liquidity.missing|join(', ') }}.{% endif %}">
+            {% if liquidity.score is not none %}{{ '%+d'|format(liquidity.score) }}/±{{ liquidity.max }}{% if liquidity.unavailable %}; {{ liquidity.unavailable }} n/a{% endif %}{% else %}{{ liquidity.available }}/4{% endif %}
+            {% if liquidity.missing %}<span style="display:none">Missing: {{ liquidity.missing|join(', ') }}.</span>{% endif %}
+          </div>
+        </div>
+        <div class="sl"><a href="#macro">liquidity</a></div>
+      </div>
+      {% endif %}
+      {% if liquidity and liquidity.curve_regime %}
+      {% set cr = liquidity.curve_regime %}
+      {% set c_tone = 'neg' if cr.inverted else ('pos' if cr.spread_bp is defined and cr.spread_bp is not none and cr.spread_bp >= 25 else 'mid') %}
+      <div class="scard s-{{ c_tone }}">
+        <div>
+          <div class="sk"><span class="pip {{ c_tone }}"></span>2s10s Curve</div>
+          <div class="sv">{{ cr.spread_bp|num(0) }} bp</div>
+          <div class="sd">{{ cr.shape }}{% if cr.d3m_bp is defined and cr.d3m_bp is not none %} · 3M {{ '%+.0f'|format(cr.d3m_bp) }} bp{% endif %}</div>
+        </div>
+        <div class="sl"><a href="#macro">curve →</a></div>
+      </div>
+      {% elif by_key.get('us2s10s') %}
+      {% set u210 = by_key.get('us2s10s') %}
+      <div class="scard s-mid">
+        <div>
+          <div class="sk"><span class="pip mid"></span>2s10s Curve</div>
+          <div class="sv">{{ u210|level }}</div>
+          <div class="sd">1W {{ u210.chg_1w|chg(u210.unit) }}</div>
+        </div>
+        <div class="sl"><a href="#macro">curve →</a></div>
+      </div>
+      {% endif %}
+    </div>
   </div>
-  {% if regime %}
+
+  {% if flips %}
   <div class="regime-strip">
-    <span>Regime</span><span class="label">{{ regime.label }}</span>
-    <span class="muted">score {{ '%+d'|format(regime.score) }}{% if prev_regime %} (last week {{ '%+d'|format(prev_regime.score) }}){% endif %} on −{{ regime.max }}…+{{ regime.max }}</span>
-    {% if flips %}<span>Flipped: {% for n, f in flips.items() %}<b>{{ n }}</b> {{ f['from'] }} → <span class="st st-{{ f['to'] }}">{{ f['to'] }}</span>{{ ', ' if not loop.last }}{% endfor %}</span>{% endif %}
-    {% if liquidity %}
-    {% set liq_cls = 'ample' if 'Ample' in liquidity.label else ('tight' if 'Tight' in liquidity.label else ('mixed' if 'Mixed' in liquidity.label else 'incomplete')) %}
-    <span class="liq-pill liq-{{ liq_cls }}" title="Regime = equity/credit trend &amp; stress; Liquidity = funding plumbing cushion underneath.{% if liquidity.missing %} Missing: {{ liquidity.missing|join(', ') }}.{% endif %}">Liquidity <b>{{ liquidity.label }}</b>
-      {% if liquidity.score is not none %}({{ '%+d'|format(liquidity.score) }} of ±{{ liquidity.max }}{% if liquidity.unavailable %}; {{ liquidity.unavailable }} unavail.{% endif %}){% else %}({{ liquidity.available }}/4){% endif %}
-      <a href="#macro">liquidity</a></span>
-    {% endif %}
-    <a href="#regime">details</a>
+    <span class="strong">Flipped this week:</span>
+    {% for n, f in flips.items() %}<span><b>{{ n }}</b> {{ f['from'] }} → <span class="st st-{{ f['to'] }}">{{ f['to'] }}</span>{{ ' ·' if not loop.last }}</span>{% endfor %}
   </div>
-  {% if liquidity %}<p class="muted" style="font-size:0.82rem;margin:-4px 0 10px">Regime = equity/credit trend &amp; stress today; Liquidity = funding plumbing cushion underneath (they can diverge).</p>{% endif %}
+  {% endif %}
+
+  {% if contradictions %}
+  <div class="contra-strip">
+    {% for c in contradictions %}
+    <div class="contra{% if c.severity == 'high' %} sev-high{% endif %}">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/></svg>
+      <div><b>{{ c.label }}</b>{{ c.detail }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {{ story_html('brief') }}
+
+  <h3>Cross-asset state matrix <span class="h3-right muted">52w pctile bar · heat tint on |z| ≥ 1.5σ</span></h3>
+  <div class="scroll">
+  <table data-sortable="1">
+    <thead><tr>
+      <th class="name" data-sort="text">Asset</th>
+      <th data-sort="num">Level</th>
+      <th data-sort="num">1W</th>
+      <th data-sort="num">1M</th>
+      <th data-sort="num">{{ gloss('z', '1W move divided by trailing 52w weekly SD') }}</th>
+      <th data-sort="num">52w pctile</th>
+      <th data-sort="num">vs 200d</th>
+      <th>12w</th>
+    </tr></thead>
+    <tbody>
+    {% for m in scorecard_matrix %}{% set r = m.row %}
+      <tr class="{{ m.heat }}">
+        <td class="name"><b>{{ r.label.split(' (')[0] }}</b></td>
+        <td data-val="{{ r.last|sortnum }}"><b>{{ r|level }}</b></td>
+        <td class="{{ r.chg_1w|cls(r.unit) }} strong" data-val="{{ r.chg_1w|sortnum }}">{{ r.chg_1w|chg(r.unit) }}</td>
+        <td class="{{ r.chg_1m|cls(r.unit) }}" data-val="{{ r.chg_1m|sortnum }}">{{ r.chg_1m|chg(r.unit) }}</td>
+        <td data-val="{{ r.z_1w|sortnum }}">{% if r.notable %}<span class="badge">{{ r.z_1w|z }}</span>{% else %}{{ r.z_1w|z }}{% endif %}</td>
+        <td data-val="{{ m.pct_52w|sortnum }}">{% if m.pct_52w is not none %}<span class="matrix-bar {{ 'hi' if m.pct_52w >= 80 else ('lo' if m.pct_52w <= 20 else '') }}" title="{{ m.pct_52w|round|int }}th pctile of 52w range"><span class="fill" style="width:{{ m.pct_52w|round|int }}%"></span><span class="dot" style="left:{{ m.pct_52w|round|int }}%"></span></span><span class="pct-txt">{{ m.pct_52w|round|int }}</span>{% else %}–{% endif %}</td>
+        <td class="{{ r.vs_200d|cls('price') }}" data-val="{{ r.vs_200d|sortnum }}">{{ r.vs_200d|pct }}</td>
+        <td><span class="spark-inline">{{ m.spark_12w|safe }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  {% if wow_ledger %}
+  <h3>WoW state-change ledger <span class="h3-right muted">{% if prev_week %}{{ prev_week }} → {{ s.week }}{% else %}Prior week → {{ s.week }}{% endif %}</span></h3>
+  <div class="scroll">
+  <table class="textcells">
+    <thead><tr><th>Metric</th><th>W(t−1)</th><th>W(t)</th><th>Δ</th><th>Context</th></tr></thead>
+    <tbody>
+    {% for w in wow_ledger %}
+      <tr><td><b>{{ w.metric }}</b></td><td class="muted">{{ w.prev }}</td><td><b>{{ w.cur }}</b></td>
+        <td class="{{ w.tone|default('flat') }} strong">{{ w.delta }}</td><td class="why">{{ w.note }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
   {% endif %}
 
   <h3>Day by day</h3>
@@ -300,8 +524,8 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
       <div class="dh"><span>{{ d.dow }}</span><span class="muted">{{ d.date[5:] }}</span></div>
       {% if d.open %}
       <div class="mv">
-        <span>S&amp;P</span><span class="{{ d.spx|cls('price') }}">{{ d.spx|pct(2) }}</span>
-        <span>Nasdaq 100</span><span class="{{ d.ndx|cls('price') }}">{{ d.ndx|pct(2) }}</span>
+        <span>SPX</span><span class="{{ d.spx|cls('price') }}">{{ d.spx|pct(2) }}</span>
+        <span>NDX</span><span class="{{ d.ndx|cls('price') }}">{{ d.ndx|pct(2) }}</span>
         <span>10y</span><span class="{{ d.ust10|cls('yield') }}">{{ d.ust10|chg('yield') }}</span>
         <span>Gold</span><span class="{{ d.gold|cls('price') }}">{{ d.gold|pct(2) }}</span>
         <span>VIX</span><span>{{ d.vix|num(1) }}</span>
@@ -312,32 +536,38 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   {% endfor %}
   </div>
   {% set outside = events|rejectattr('date', 'in', s.week_days|map(attribute='date')|list)|list %}
-  {% if outside %}<p class="muted">Earlier context: {% for e in outside %}<b>{{ e.date }}</b> {{ e.html|safe }}{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
-  {{ fig('week_context') }}
+  {% if outside %}<p class="muted" style="font-size:0.82rem">Earlier context: {% for e in outside %}<b>{{ e.date }}</b> {{ e.html|safe }}{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
+
+  <div class="grid2" style="margin-top:10px">
+    {{ fig('week_context') }}
+    {% if 'z_dist' in figs %}
+      {{ fig('z_dist') }}
+    {% elif surprises %}
+      <div class="chart-card"><figcaption>Biggest surprises (1W z)</figcaption>
+      <p class="kv">{% for r in surprises %}<span>{{ r.label }} <b class="{{ r.chg_1w|cls(r.unit) }}">{{ r.chg_1w|chg(r.unit) }}</b> <span class="badge">{{ r.z_1w|z }}</span></span>{% endfor %}</p></div>
+    {% endif %}
+  </div>
+
+  {% if mind_src %}<figure class="chart-card mm-card" style="margin-top:14px"><figcaption>The week at a glance</figcaption><pre class="mermaid">{{ mind_src }}</pre></figure>{% endif %}
 
   {% if causal_src %}
-  <h3>How the week's events connected</h3>
-  <figure class="chart-card mm-card"><figcaption>{% if causal_mapped %}Cause and effect: dated events → channels → markets (moves are this week's){% else %}The Transmission chains as a graph{% endif %}</figcaption>
+  <h3>Causal transmission graph</h3>
+  <figure class="chart-card mm-card"><figcaption>{% if causal_mapped %}Dated events → channels → markets (1W moves injected from snapshot){% else %}The Transmission chains as a graph{% endif %}</figcaption>
     <pre class="mermaid">{{ causal_src }}</pre>
-    <p class="mm-legend"><span><i style="background:#e0e7ff;border-color:#4f46e5"></i>Event</span><span><i style="background:#fef3c7;border-color:#d97706"></i>Channel</span>{% if causal_mapped %}<span><i style="background:#d1fae5;border-color:#059669"></i>Price up, or yield / spread / VIX down</span><span><i style="background:#fee2e2;border-color:#dc2626"></i>Price down, or yield / spread / VIX up</span>{% endif %}</p>
-    {% if causal_events %}<p class="kv muted" style="font-size:0.82rem">{% for e in causal_events %}<span>{{ e.date[5:] }} · <a href="{{ e.source }}">{{ e.label }}</a></span>{% endfor %}</p>{% endif %}
+    <p class="mm-legend"><span><i style="background:#e0e7ff;border-color:#4f46e5"></i>Event</span><span><i style="background:#fef3c7;border-color:#d97706"></i>Channel</span>{% if causal_mapped %}<span><i style="background:#d1fae5;border-color:#059669"></i>Risk-on / price up</span><span><i style="background:#fee2e2;border-color:#dc2626"></i>Risk-off / price down</span><span>dashed = reflexive loop</span>{% endif %}</p>
+    {% if causal_events %}<p class="kv muted" style="font-size:0.78rem">{% for e in causal_events %}<span>{{ e.date[5:] }} · <a href="{{ e.source }}">{{ e.label }}</a></span>{% endfor %}</p>{% endif %}
   </figure>
   {% if chains and causal_mapped %}<details class="data"><summary>The chains in words</summary>
   {% for c in chains %}<div class="chain">{% for step in c %}<span class="step">{{ step|safe }}</span>{% if not loop.last %}<span class="arr">→</span>{% endif %}{% endfor %}</div>{% endfor %}</details>{% endif %}
   {% elif chains %}
-  <h3>How it transmitted</h3>
+  <h3>Transmission chains</h3>
   {% for c in chains %}<div class="chain">{% for step in c %}<span class="step">{{ step|safe }}</span>{% if not loop.last %}<span class="arr">→</span>{% endif %}{% endfor %}</div>{% endfor %}
   {% endif %}
 
-  {% if surprises %}
-  <h3>Biggest surprises vs normal behaviour</h3>
-  <p class="kv">{% for r in surprises %}<span>{{ r.label }} <b class="{{ r.chg_1w|cls(r.unit) }}">{{ r.chg_1w|chg(r.unit) }}</b> <span class="badge">{{ r.z_1w|z }}</span></span>{% endfor %}</p>
-  {% endif %}
-
   {% if scorecard_prev and scorecard_prev['items'] %}
-  <h3>Last week's watch-list — what happened</h3>
+  <h3>Prior watch scorecard ({{ scorecard_prev.week }})</h3>
   <div class="scroll"><table class="textcells">
-    <thead><tr><th>We watched ({{ scorecard_prev.week }})</th><th>Level</th><th>Result</th><th>Week close</th><th>Week extreme</th></tr></thead>
+    <thead><tr><th>Level watched</th><th>Trigger</th><th>Result</th><th>Close</th><th>Extreme</th></tr></thead>
     <tbody>{% for w in scorecard_prev['items'] %}
       <tr><td>{{ w.label }}</td><td>{{ w.level|wlevel(w.unit or units.get(w.key, 'price')) }}</td>
         <td><span class="st st-{{ w.result|replace('/', '') }}">{{ w.result }}</span></td>
@@ -348,8 +578,8 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
 
 {# ------------------------------ 2. Watchlist ------------------------------ #}
 <section id="watchlist">
-  <h2>Your watchlist {{ mins('watchlist') }}</h2>
-  <p class="sub">Gold, the miners, the S&amp;P 500 and Nifty 50, with AI mega-caps and pharma for context.</p>
+  <h2><span class="h2-l"><span class="sec-n">02</span>Your watchlist</span> {{ mins('watchlist') }}</h2>
+  <p class="sub">Gold, miners, S&amp;P 500 and Nifty 50, alongside AI mega-caps and pharma context.</p>
   <div class="wcards">
   {% for r in watchlist_featured %}
     <div class="wcard">
@@ -371,15 +601,14 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   {{ itable(watchlist_rows, ['last','1w','1m','ytd','hi','v200','rsi','trend']) }}
 
   {% if divers and divers.rows %}
-  <h3>Diversification lens</h3>
-  <p class="sub">How other markets have behaved relative to what you already hold. A correlation below about 0.3 is what adds diversification; volatility and drawdown show what you would have had to sit through. Weekly returns over {{ divers.weeks }} weeks, in local currency; drawdowns over 2 years. Educational context, not a recommendation.</p>
-  <div class="scroll"><table>
-    <thead><tr><th class="name">Market</th>{% for b in divers.base_labels %}<th>corr vs {{ b.split(' (')[0] }}</th>{% endfor %}<th>Volatility (ann.)</th><th>Max drawdown 2y</th><th>From 2y peak</th><th>1Y</th></tr></thead>
+  <h3>Diversification lens <span class="h3-right muted">{{ divers.weeks }}w local-currency weekly returns · 2y DD</span></h3>
+  <div class="scroll"><table data-sortable="1">
+    <thead><tr><th class="name" data-sort="text">Market</th>{% for b in divers.base_labels %}<th data-sort="num">ρ vs {{ b.split(' (')[0] }}</th>{% endfor %}<th data-sort="num">Vol (ann.)</th><th data-sort="num">Max DD 2y</th><th data-sort="num">From 2y pk</th><th data-sort="num">1Y</th></tr></thead>
     <tbody>{% for r in divers.rows %}
       <tr><td class="name">{{ r.label }}</td>
-        {% for b in divers.base %}{% set c = r.corr[b] %}<td{% if c is not none and c < 0.3 and r.key not in divers.base %} class="up strong"{% endif %}>{{ c|num(2) if c is not none else '–' }}</td>{% endfor %}
-        <td>{{ r.vol_ann|num(1) }}%</td><td class="dn">{{ r.max_dd_2y|num(1) }}%</td><td>{{ r.from_peak_2y|pct }}</td>
-        <td class="{{ r.ret_1y|cls('price') }}">{{ r.ret_1y|pct }}</td></tr>
+        {% for b in divers.base %}{% set c = r.corr[b] %}<td data-val="{{ c|sortnum }}"{% if c is not none and c < 0.3 and r.key not in divers.base %} class="up strong"{% endif %}>{{ c|num(2) if c is not none else '–' }}</td>{% endfor %}
+        <td data-val="{{ r.vol_ann|sortnum }}">{{ r.vol_ann|num(1) }}%</td><td class="dn" data-val="{{ r.max_dd_2y|sortnum }}">{{ r.max_dd_2y|num(1) }}%</td><td data-val="{{ r.from_peak_2y|sortnum }}">{{ r.from_peak_2y|pct }}</td>
+        <td class="{{ r.ret_1y|cls('price') }}" data-val="{{ r.ret_1y|sortnum }}">{{ r.ret_1y|pct }}</td></tr>
     {% endfor %}</tbody></table></div>
   {{ story_html('diversification') }}
   {% endif %}
@@ -387,51 +616,64 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
 
 {# ------------------------------ 3. Macro & the Fed ------------------------------ #}
 <section id="macro">
-  <h2>Macro &amp; the Fed {{ mins('macro') }}</h2>
+  <h2><span class="h2-l"><span class="sec-n">03</span>Macro &amp; the Fed</span> {{ mins('macro') }}</h2>
   {{ story_html('macro') }}
   <div class="grid2">
     {{ fig('fed_path') }}
     <div>
       {% if fed %}
-      <h3>What futures price</h3>
+      <h3>Implied policy path (FF futures)</h3>
       <div class="scroll"><table>
-        <thead><tr><th class="name">Month</th><th>Implied avg. rate</th><th>Hikes vs EFFR</th><th>Δ 1 week</th></tr></thead>
+        <thead><tr><th class="name">Month</th><th>Implied avg.</th><th>Hikes vs EFFR</th><th>Δ1W</th></tr></thead>
         <tbody>{% for i in range(fed.labels|length) %}
           <tr><td class="name">{{ fed.labels[i] }}</td><td>{{ fed.series.now[i]|num(3) }}%</td>
             <td>{{ '%+.1f'|format(fed.hikes_priced[i]) if fed.hikes_priced[i] is not none else '–' }}</td>
             <td class="{{ fed.chg_1w_bp[i]|cls('yield') }}">{{ fed.chg_1w_bp[i]|chg('yield') }}</td></tr>
         {% endfor %}</tbody></table></div>
-      <p class="muted">Monthly averages from CBOT 30-day fed funds futures; a month with a meeting blends pre- and post-meeting rates.</p>
+      <p class="muted" style="font-size:0.78rem">CBOT 30-day fed funds futures monthly averages (meeting months blend pre/post rates).</p>
       {% endif %}
     </div>
   </div>
   {% if macro %}
   <h3>Macro pulse</h3>
   <div class="scroll"><table>
-    <thead><tr><th class="name">Indicator</th><th>Latest</th><th>Period</th><th>Prior</th><th>Change</th><th>12-print avg</th><th>Last 3 years</th></tr></thead>
+    <thead><tr><th class="name">Indicator</th><th>Latest</th><th>Period</th><th>Prior</th><th>Δ</th><th>12-pt avg</th><th>3y spark</th></tr></thead>
     <tbody>{% for m in macro %}
       <tr><td class="name">{{ m.label }}</td><td class="strong">{{ m.last|num(m.digits) }}</td><td class="muted">{{ m.period }}</td>
         <td>{{ m.prev|num(m.digits) }}</td><td>{{ ('%+.' ~ m.digits ~ 'f')|format(m.chg) if m.chg is not none else '–' }}</td><td class="muted">{{ m.avg_12|num(m.digits) }}</td>
-        <td>{{ spark_svg(m.series['values'], 120, 26)|safe }}</td></tr>
+        <td>{{ spark_svg(m.series['values'], 110, 24)|safe }}</td></tr>
     {% endfor %}</tbody></table></div>
   {% endif %}
+
   <h3>Rates &amp; credit</h3>
-  {{ itable([by_key.get('ust3m'), by_key.get('ust2'), by_key.get('ust10'), by_key.get('ust30'), by_key.get('real10'), by_key.get('be10'), by_key.get('us2s10s'), by_key.get('ig_oas'), by_key.get('hy_oas')]|select|list, ['last','1w','1m','ytd']) }}
-  <p class="kv"><span>10-year move this week: nominal <b>{{ s.decomp_10y.nominal_bp|chg('yield') }}</b></span>
+  {{ itable([by_key.get('ust3m'), by_key.get('ust2'), by_key.get('ust5'), by_key.get('ust10'), by_key.get('ust30'), by_key.get('real10'), by_key.get('be10'), by_key.get('be5y5y'), by_key.get('tp10'), by_key.get('us2s10s'), by_key.get('bfly_2s5s10s'), by_key.get('sofr_effr'), by_key.get('ust2_effr'), by_key.get('ig_oas'), by_key.get('bb_oas'), by_key.get('hy_oas'), by_key.get('ccc_oas'), by_key.get('ccc_bb'), by_key.get('hy_ig_ratio')]|select|list, ['last','1w','1m','ytd']) }}
+  <p class="kv"><span>10y 1W Δ: nominal <b>{{ s.decomp_10y.nominal_bp|chg('yield') }}</b></span>
     <span>= real <b>{{ s.decomp_10y.real_bp|chg('yield') }}</b></span><span>+ breakeven <b>{{ s.decomp_10y.breakeven_bp|chg('yield') }}</b></span></p>
   <div class="grid2">{{ fig('curve') }}{{ fig('credit') }}</div>
   {{ pos_line('ust10_lev') }}
+
   {% if liquidity %}
   <h3>Liquidity &amp; funding plumbing</h3>
   <p class="sub"><b>{{ liquidity.label }}</b> ·
-    {% if liquidity.score is not none %}score {{ '%+d'|format(liquidity.score) }} of ±{{ liquidity.max }}{% else %}{{ liquidity.available }}/4 signals available (incomplete){% endif %}
+    {% if liquidity.score is not none %}score {{ '%+d'|format(liquidity.score) }}/±{{ liquidity.max }}{% else %}{{ liquidity.available }}/4 signals available (incomplete){% endif %}
     {% if liquidity.unavailable %} · <span class="muted">{{ liquidity.unavailable }} unavailable{% if liquidity.missing %} ({{ liquidity.missing|join(', ') }}){% endif %}</span>{% endif %}<br>
     {% if liquidity.curve_regime %}Curve: <span class="curve-badge{% if liquidity.curve_regime.inverted %} inv{% endif %}">{{ liquidity.curve_regime.label }}</span>
       <span class="muted">({{ liquidity.curve_regime.spread_bp|num(0) }} bp{% if liquidity.curve_regime.d3m_bp is not none %}, 3M {{ '%+.0f'|format(liquidity.curve_regime.d3m_bp) }} bp{% endif %})</span> · {% endif %}
-    <span class="muted">Broad stress (NFCI/STLFSI4) in Macro pulse above.</span></p>
+    <span class="muted">{{ gloss('SOFR − IORB', 'Secured Overnight Financing Rate minus Interest on Reserve Balances (Fed floor)') }} · {{ gloss('SRF', 'NY Fed Standing Repo Facility overnight lending ops') }} · {{ gloss('ex-turn', 'Excludes month/quarter/year-end and corporate tax settlement dates') }} · {{ gloss('LCLoR', 'Lowest Comfortable Level of Reserves (~8–10% of nominal GDP benchmark band)') }}</span></p>
+  {% if sofr_rates %}
+  {% set sr = sofr_rates.latest if sofr_rates.latest is defined and sofr_rates.latest else sofr_rates %}
+  {% set sr_dt = sofr_rates.latest_date if sofr_rates.latest_date is defined else (sofr_rates.date if sofr_rates.date is defined else none) %}
+  <div class="kpi-row">
+    {% if sr.sofr_disp_bp is defined and sr.sofr_disp_bp is not none %}<span class="kpi"><span class="kl">{{ gloss('SOFR p99−p1', '99th minus 1st percentile overnight repo rate dispersion; ≥15 bp indicates collateral/dealer friction') }}</span><b>{{ sr.sofr_disp_bp|num(1) }} bp</b>{% if sr.disp_pctile_1y is defined and sr.disp_pctile_1y is not none %} <span class="muted">(p{{ sr.disp_pctile_1y|round|int }} 1y)</span>{% endif %}</span>{% endif %}
+    {% if sr.sofr_tgcr_bp is defined and sr.sofr_tgcr_bp is not none %}<span class="kpi"><span class="kl">{{ gloss('SOFR−TGCR', 'Broad GC + bilateral repo premium over tri-party general collateral rate') }}</span><b>{{ '%+.1f'|format(sr.sofr_tgcr_bp) }} bp</b></span>{% endif %}
+    {% if sr.iqr_bp is defined and sr.iqr_bp is not none %}<span class="kpi"><span class="kl">p75−p25</span><b>{{ sr.iqr_bp|num(1) }} bp</b></span>{% endif %}
+    {% if sr.sofr_vol_b is defined and sr.sofr_vol_b is not none %}<span class="kpi"><span class="kl">SOFR vol</span><b>${{ sr.sofr_vol_b|num(0) }}B</b></span>{% endif %}
+    {% if sr_dt %}<span class="kpi muted"><span class="kl">NY Fed</span>{{ sr_dt }}</span>{% endif %}
+  </div>
+  {% endif %}
   {% if liquidity.signals %}
   <div class="scroll"><table class="textcells">
-    <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>What flips it</th><th>Why it matters</th></tr></thead>
+    <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>Flip trigger</th><th>Mechanism</th></tr></thead>
     <tbody>
     {% for g in liquidity.signals %}
       <tr><td><b>{{ g.name }}</b></td><td>{{ g.reading }}{% if g.turn %}<span class="turn-badge" title="Balance-sheet window dressing or corporate tax/settlement day">{{ g.turn }}</span>{% endif %}</td>
@@ -443,56 +685,141 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   <p class="placeholder">No liquidity feeds available for this week.</p>
   {% endif %}
   {% if liquidity.history_8w and (liquidity.history_8w|rejectattr('score', 'none')|list) %}
-  <p class="muted" style="font-size:0.84rem;margin:8px 0 4px">8-week score path: {% for h in liquidity.history_8w %}{{ h.week_end[5:] }} {{ '%+d'|format(h.score) if h.score is not none else 'n/a' }}{{ ', ' if not loop.last }}{% endfor %}.</p>
+  <p class="muted" style="font-size:0.8rem;margin:7px 0 3px">8-week score path: {% for h in liquidity.history_8w %}{{ h.week_end[5:] }} {{ '%+d'|format(h.score) if h.score is not none else 'n/a' }}{{ ', ' if not loop.last }}{% endfor %}.</p>
   {% endif %}
-  <p class="muted" style="font-size:0.84rem;margin:2px 0 10px"><span title="SOFR − IORB and SRF measure the overnight repo curve; Reserves/GDP and Net Liquidity measure Fed balance-sheet quantity.">Signals form ~2 independent dimensions (repo price/qty &amp; Fed balance sheet).</span> {{ liquidity.srf_note }}</p>
+  {% if liquidity.signals %}
+  <p class="muted" style="font-size:0.8rem;margin:2px 0 10px">Two underlying factors: overnight repo price/quantity ({{ gloss('SOFR − IORB', 'Rate spread above Fed floor') }}, {{ gloss('SRF', 'Standing Repo Facility') }}) and H.4.1 balance-sheet supply (Reserves/GDP, {{ gloss('WALCL − WDTGAL − WLRRAL', 'Fed Total Assets minus Treasury General Account minus Reverse Repo facility, $T') }}). {{ liquidity.srf_note }}</p>
+  {% endif %}
   <div class="grid2">{{ fig('funding') }}{{ fig('reserves_gdp') }}</div>
   {% if 'net_liquidity' in figs or 'curve_2s10s' in figs %}
-  <details class="data"><summary>Underlying liquidity &amp; curve history (Net Liquidity, 2s10s spread)</summary>
+  <details class="data"><summary>Underlying balance-sheet &amp; curve history (Net Liquidity, 2s10s)</summary>
     <div class="grid2">{{ fig('net_liquidity') }}{{ fig('curve_2s10s') }}</div>
-    <p class="muted" style="font-size:0.84rem">Net Liquidity = WALCL − WDTGAL − WLRRAL (all H.4.1 Wednesday levels, $M → $T). Crisis lending (discount window, BTFP, SRF) sits inside WALCL, so stress facilities push Net Liquidity up.</p>
+    <p class="muted" style="font-size:0.8rem">Fed Net Liquidity = <code>{{ gloss('WALCL − WDTGAL − WLRRAL', 'Fed Total Assets (WALCL) − Treasury General Account (WDTGAL) − Reverse Repo (WLRRAL), H.4.1 Wed levels → $T') }}</code>. Discount window, BTFP and SRF sit inside <code>WALCL</code>, so stress lending boosts Net Liquidity.</p>
   </details>
   {% endif %}
   {% endif %}
+
+  {% if 'cot_phase' in figs or cot_phase_rows %}
+  <details class="data" open><summary>CFTC positioning phase (Δ4w OI × 4w underlying move)</summary>
+    <div class="grid2">
+      {{ fig('cot_phase') }}
+      {% if cot_phase_rows %}
+      <div class="scroll"><table data-sortable="1">
+        <thead><tr><th class="name" data-sort="text">Contract</th><th data-sort="num">Net % OI</th><th data-sort="num">Δ4w pts</th><th data-sort="num">Px 4w</th><th data-sort="num">3y z</th><th class="l" data-sort="text">Quadrant</th></tr></thead>
+        <tbody>{% for p in cot_phase_rows %}
+          <tr><td class="name">{{ p.label }}</td><td data-val="{{ p.net_pct_oi|sortnum }}">{% if p.net_pct_oi is defined and p.net_pct_oi is not none %}{{ '%+.1f'|format(p.net_pct_oi) }}%{% else %}–{% endif %}</td>
+            <td data-val="{{ p.chg_4w_pct_oi|sortnum }}">{% if p.chg_4w_pct_oi is defined and p.chg_4w_pct_oi is not none %}{{ '%+.1f'|format(p.chg_4w_pct_oi) }}{% else %}–{% endif %}</td>
+            <td data-val="{{ p.price_chg_4w|sortnum }}">{% if p.price_chg_4w is defined and p.price_chg_4w is not none %}{{ ('%+.0f bp' if (p.price_unit in ('yield','spread')) else '%+.1f%%')|format(p.price_chg_4w) }}{% else %}–{% endif %}</td>
+            <td data-val="{{ p.z_3y|sortnum }}">{% if p.z_3y is defined and p.z_3y is not none %}{{ '%+.1f'|format(p.z_3y) }}σ{% else %}–{% endif %}</td>
+            <td class="l"><span class="phase-chip">{{ p.quadrant }}</span></td></tr>
+        {% endfor %}</tbody></table></div>
+      {% endif %}
+    </div>
+  </details>
+  {% endif %}
 </section>
 
-{# ------------------------------ 4. Regime ------------------------------ #}
+{# ------------------------------ 4. Regime & Vol ------------------------------ #}
 <section id="regime">
-  <h2>Market regime {{ mins('regime') }}</h2>
+  <h2><span class="h2-l"><span class="sec-n">04</span>Market regime &amp; volatility</span> {{ mins('regime') }}</h2>
   {% if regime %}
-  <p class="sub"><b>{{ regime.label }}</b> · score {{ '%+d'|format(regime.score) }}{% if prev_regime %} (last week {{ '%+d'|format(prev_regime.score) }}){% endif %} ·
-    {{ regime.signals|selectattr('status', 'equalto', 'supportive')|list|length }} supportive,
-    {{ regime.signals|selectattr('status', 'equalto', 'neutral')|list|length }} neutral,
+  <p class="sub"><b>{{ regime.label }}</b>{% if regime.score is defined and regime.score is not none %} · score {{ '%+d'|format(regime.score|int) }}{% endif %}{% if prev_regime and prev_regime.score is defined and prev_regime.score is not none %} (prior {{ '%+d'|format(prev_regime.score|int) }}){% endif %} ·
+    {{ regime.signals|selectattr('status', 'equalto', 'supportive')|list|length }} supportive ·
+    {{ regime.signals|selectattr('status', 'equalto', 'neutral')|list|length }} neutral ·
     {{ regime.signals|selectattr('status', 'equalto', 'caution')|list|length }} caution</p>
   {{ story_html('regime') }}
+  <div class="table-tools">
+    <button type="button" class="toggle-btn" data-toggle-changed="regime-table" aria-pressed="false">Only changed vs prior week</button>
+  </div>
   <div class="scroll">
-  <table class="textcells">
-    <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>vs last week</th><th>What would change it</th><th>Why it matters</th></tr></thead>
+  <table class="textcells" id="regime-table">
+    <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>vs last week</th><th>Flip threshold</th><th>Mechanism</th></tr></thead>
     <tbody>
     {% for g in regime.signals %}
-      <tr><td><b>{{ g.name }}</b></td><td>{{ g.reading }}</td>
+      <tr data-changed="{{ '1' if g.name in flips else '0' }}"><td><b>{{ g.name }}</b></td><td>{{ g.reading }}</td>
         <td><span class="st st-{{ g.status }}">{{ g.status|capitalize }}</span></td>
-        <td>{% if g.name in flips %}<span class="muted">was</span> {{ flips[g.name]['from'] }}{% else %}<span class="muted">unchanged</span>{% endif %}</td>
+        <td>{% if g.name in flips %}<span class="muted">was</span> <b>{{ flips[g.name]['from'] }}</b>{% else %}<span class="muted">unchanged</span>{% endif %}</td>
         <td>{{ g.flip }}</td><td class="why">{{ g.why }}</td></tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
   {% endif %}
-  {{ fig('regime_history') }}
+
+  <div class="grid2" style="margin-top:14px">
+    {{ fig('regime_heatmap') }}
+    {{ fig('regime_history') }}
+  </div>
+
+  {% if vol_context or 'vol_panel' in figs %}
+  <h3>Volatility surface &amp; {{ gloss('VRP', 'Variance Risk Premium: VIX minus SPX 20-day realized volatility') }}</h3>
+  {% if vol_context %}
+  {% set vg = vol_context.gauges if vol_context.gauges is defined and vol_context.gauges else {} %}
+  <div class="kpi-row">
+    {% if vol_context.vix is defined and vol_context.vix is not none %}<span class="kpi"><span class="kl">VIX</span><b>{{ vol_context.vix|num(1) }}</b></span>{% endif %}
+    {% if vol_context.rv20 is defined and vol_context.rv20 is not none %}<span class="kpi"><span class="kl">{{ gloss('RV20', 'Annualized 20-day SPX realized log-return volatility') }}</span><b>{{ vol_context.rv20|num(1) }}</b></span>{% endif %}
+    {% if vol_context.vrp is defined and vol_context.vrp is not none %}<span class="kpi"><span class="kl">VRP</span><b class="{{ 'up' if vol_context.vrp > 0 else 'dn' }}">{{ '%+.1f'|format(vol_context.vrp) }}</b></span>{% endif %}
+    {% if vol_context.vix_vix3m_last is defined and vol_context.vix_vix3m_last is not none %}<span class="kpi"><span class="kl">VIX/VIX3M</span><b class="{{ 'dn' if vol_context.vix_vix3m_last >= 1.0 else '' }}">{{ vol_context.vix_vix3m_last|num(2) }}</b></span>{% endif %}
+    {% if not vg.get('move') and vol_context.move is defined and vol_context.move and vol_context.move.last is not none %}<span class="kpi"><span class="kl">{{ gloss('MOVE', 'ICE BofA US Treasury implied volatility index') }}</span><b>{{ vol_context.move.last|num(1) }}</b>{% if vol_context.move.chg_1w is defined and vol_context.move.chg_1w is not none %} <span class="muted">({{ '%+.1f'|format(vol_context.move.chg_1w) }} 1W)</span>{% endif %}</span>{% endif %}
+    {% if not vg.get('vvix') and vol_context.vvix is defined and vol_context.vvix and vol_context.vvix.last is not none %}<span class="kpi"><span class="kl">VVIX</span><b>{{ vol_context.vvix.last|num(1) }}</b></span>{% endif %}
+    {% for gk, gl in (('move','MOVE'), ('vvix','VVIX'), ('vix9d','VIX9D'), ('vix6m','VIX6M')) %}{% set gv = vg.get(gk) %}{% if gv and gv.last is defined and gv.last is not none %}<span class="kpi"><span class="kl">{% if gk == 'move' %}{{ gloss('MOVE', 'ICE BofA US Treasury implied volatility index') }}{% else %}{{ gl }}{% endif %}</span><b>{{ gv.last|num(1) }}</b>{% if gv.chg_1w_pts is defined and gv.chg_1w_pts is not none %} <span class="muted">({{ '%+.1f'|format(gv.chg_1w_pts) }} 1W{% if gv.pctile_52w is defined and gv.pctile_52w is not none %} · p{{ gv.pctile_52w|round|int }}{% endif %})</span>{% endif %}</span>{% endif %}{% endfor %}
+  </div>
+  {% endif %}
+  {{ fig('vol_panel') }}
+  {% endif %}
+
+  {% if corr_breaks or 'corr_regimes' in figs %}
+  <h3>Correlation-regime shifts &amp; Fisher-<em>z</em> breaks</h3>
+  {{ fig('corr_regimes') }}
+  {% if corr_breaks and corr_breaks.breaks %}
+  <div class="scroll" style="margin-top:8px"><table class="textcells">
+    <thead><tr><th>Pair</th><th>13w ρ</th><th>Prior 52w ρ</th><th>Δρ</th><th>Fisher <em>z</em></th></tr></thead>
+    <tbody>{% for b in corr_breaks.breaks %}
+      {% set pair_lbl = b.pair if b.pair is defined and b.pair else ((by_key.get(b.a, {}).get('label', b.a).split(' (')[0]) ~ ' / ' ~ (by_key.get(b.b, {}).get('label', b.b).split(' (')[0])) %}
+      <tr><td><b>{{ pair_lbl }}</b></td><td>{{ b.corr_13w|num(2) }}</td><td class="muted">{{ b.corr_52w|num(2) }}</td>
+        <td>{% if b.delta is defined and b.delta is not none %}{{ '%+.2f'|format(b.delta) }}{% else %}–{% endif %}</td>
+        {% set fz = b.fisher_z if b.fisher_z is defined and b.fisher_z is not none else (b.z if b.z is defined else none) %}
+        <td>{% if fz is not none %}<span class="badge">{{ '%+.1f'|format(fz) }}σ</span>{% else %}–{% endif %}</td></tr>
+    {% endfor %}</tbody></table></div>
+  {% endif %}
+  {% endif %}
+
   {% if playbook %}
   <details class="playbook"><summary>Capital-deployment playbook (reference, unchanged week to week)</summary>
     <div class="story">{{ playbook|safe }}</div></details>
   {% endif %}
-  <p class="disclaimer">Educational market analysis, not personalised investment advice. The author is not a licensed adviser and does not know your goals, horizon, taxes or other holdings.</p>
+  <p class="disclaimer">Educational market analysis, not personalised investment advice.</p>
 </section>
 
 {# ------------------------------ 5. Equities ------------------------------ #}
 <section id="equities">
-  <h2>Equities {{ mins('equities') }}</h2>
+  <h2><span class="h2-l"><span class="sec-n">05</span>Equities</span> {{ mins('equities') }}</h2>
   {{ story_html('equities') }}
   <div class="grid2">{{ fig('equities') }}{{ fig('breadth') }}</div>
-  {{ itable([by_key.get('spx'), by_key.get('ndx'), by_key.get('dji'), by_key.get('rut'), by_key.get('vix'), by_key.get('nifty'), by_key.get('sx5e'), by_key.get('n225'), by_key.get('kospi'), by_key.get('hsi'), by_key.get('eem')]|select|list, ['last','1w','z','1m','ytd','v200']) }}
+  {% if breadth_internals or 'breadth_internals' in figs %}
+  <h3>Breadth internals &amp; dispersion</h3>
+  {% if breadth_internals %}
+  {% set bs = ((breadth_internals.buckets or breadth_internals.groups or {}).get('sectors')) or {} %}
+  {% set b50 = bs.pct_50d if bs.pct_50d is defined else bs.pct_above_50d %}
+  {% set b200 = bs.pct_200d if bs.pct_200d is defined else bs.pct_above_200d %}
+  {% set d50 = bs.pct_50d_4w_chg if bs.pct_50d_4w_chg is defined else bs.d4w_50d %}
+  {% set d200 = bs.pct_200d_4w_chg if bs.pct_200d_4w_chg is defined else bs.d4w_200d %}
+  {% set disp_sd = breadth_internals.sector_disp_sd if breadth_internals.sector_disp_sd is defined else breadth_internals.disp_sd %}
+  {% set disp_mad = breadth_internals.sector_disp_mad if breadth_internals.sector_disp_mad is defined else none %}
+  {% set avg_c = breadth_internals.avg_sector_corr_13w if breadth_internals.avg_sector_corr_13w is defined else breadth_internals.avg_pair_corr_13w %}
+  {% set hi_n = breadth_internals.etf_hi_52w if breadth_internals.etf_hi_52w is defined else breadth_internals.hi_52w %}
+  {% set lo_n = breadth_internals.etf_lo_52w if breadth_internals.etf_lo_52w is defined else breadth_internals.lo_52w %}
+  <div class="kpi-row">
+    {% if b50 is not none %}<span class="kpi"><span class="kl">Sectors &gt;50d</span><b>{{ b50|num(0) }}%</b>{% if d50 is not none %} <span class="muted">({{ '%+.0f'|format(d50) }}pp 4w)</span>{% endif %}</span>{% endif %}
+    {% if b200 is not none %}<span class="kpi"><span class="kl">Sectors &gt;200d</span><b>{{ b200|num(0) }}%</b>{% if d200 is not none %} <span class="muted">({{ '%+.0f'|format(d200) }}pp 4w)</span>{% endif %}</span>{% endif %}
+    {% if disp_sd is not none %}<span class="kpi"><span class="kl">1W disp. SD</span><b>{{ disp_sd|num(2) }}%</b>{% if disp_mad is not none %} <span class="muted">(MAD {{ disp_mad|num(2) }}%)</span>{% endif %}</span>{% endif %}
+    {% if avg_c is not none %}<span class="kpi"><span class="kl">Avg 13w sector ρ</span><b>{{ avg_c|num(2) }}</b></span>{% endif %}
+    {% if hi_n is not none and lo_n is not none %}<span class="kpi"><span class="kl">52w Hi − Lo</span><b>{{ hi_n - lo_n }}</b> <span class="muted">({{ hi_n }} / {{ lo_n }})</span></span>{% endif %}
+  </div>
+  {% endif %}
+  {{ fig('breadth_internals') }}
+  {% endif %}
+  {{ itable([by_key.get('spx'), by_key.get('ndx'), by_key.get('dji'), by_key.get('rut'), by_key.get('vix'), by_key.get('nifty'), by_key.get('nifty_usd'), by_key.get('sx5e'), by_key.get('n225'), by_key.get('kospi'), by_key.get('hsi'), by_key.get('eem')]|select|list, ['last','1w','z','1m','ytd','v200']) }}
   {{ pos_line('es_lev') }}{{ pos_line('es_am') }}
 
   <h3>Top tech stocks</h3>
@@ -503,56 +830,71 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   <h3>Sectors at an inflection</h3>
   {{ story_html('setups') }}
   {{ fig('rotation') }}
+  <div class="table-tools">
+    <input type="search" id="sector-filter" placeholder="Filter sector / ETF / setup…" data-filter-table="sector-table">
+    <button type="button" class="toggle-btn" data-toggle-changed="sector-table" aria-pressed="false">Active setups only</button>
+  </div>
   <div class="scroll">
-  <table>
-    <thead><tr><th class="name">Sector / industry ETF</th><th class="l">Setup</th><th>1W</th><th>1M</th>
-      <th title="High-to-low width of the last 50 trading days">50d range</th>
-      <th title="Where today's 50-day range width sits in its 2-year history: low = unusually tight">Tightness pctile</th>
-      <th title="0% = at the 50-day low, 100% = at the 50-day high">Pos. in range</th>
-      <th>vs 200d</th><th title="13-week return minus S&P 500's, % points">RS 13w</th><th title="4-week return minus S&P 500's, % points">RS 4w</th><th class="l">Quadrant</th></tr></thead>
+  <table id="sector-table" data-sortable="1">
+    <thead><tr>
+      <th class="name" data-sort="text">Sector / industry ETF</th>
+      <th class="l" data-sort="text">Setup</th>
+      <th data-sort="num">1W</th><th data-sort="num">1M</th>
+      <th data-sort="num" title="High-to-low width of the last 50 trading days">50d range</th>
+      <th data-sort="num">{{ gloss('Tightness pctile', '2y percentile of 50-day range width; low = coiled') }}</th>
+      <th data-sort="num">Pos.</th>
+      <th data-sort="num">vs 200d</th>
+      <th data-sort="num">{{ gloss('RS 13w', '13-week return minus S&P 500, % points') }}</th>
+      <th data-sort="num">{{ gloss('RS 4w', '4-week return minus S&P 500, % points') }}</th>
+      <th class="l" data-sort="text">Quadrant</th>
+    </tr></thead>
     <tbody>
     {%- for r in screen %}
-      <tr><td class="name">{{ r.label }}</td>
+      <tr data-changed="{{ '0' if r.setup in ('No setup', 'n/a', '') else '1' }}" data-search="{{ (r.label ~ ' ' ~ (r.symbol or '') ~ ' ' ~ r.setup ~ ' ' ~ (r.quadrant or ''))|lower }}">
+        <td class="name">{{ r.label }}</td>
         <td class="l"><span class="setup setup-{{ r.setup|lower|replace(' ', '-')|replace(',', '')|replace('/', '') }}">{{ r.setup }}</span></td>
-        <td class="{{ r.chg_1w|cls('price') }}">{{ r.chg_1w|chg('price') }}</td><td class="{{ r.chg_1m|cls('price') }}">{{ r.chg_1m|chg('price') }}</td>
-        <td>{{ r.range_pct|num(1) }}%</td><td>{{ r.range_pctile|num }}</td>
-        <td>{% if r.range_pos is not none %}{{ (r.range_pos * 100)|round|int }}%{% else %}–{% endif %}</td>
-        <td class="{{ r.vs_200d|cls('price') }}">{{ r.vs_200d|pct }}</td><td class="{{ r.rs_13w|cls('price') }}">{{ r.rs_13w|pct }}</td>
-        <td class="{{ r.rs_4w|cls('price') }}">{{ r.rs_4w|pct }}</td><td class="l">{{ r.quadrant }}</td></tr>
+        <td class="{{ r.chg_1w|cls('price') }}" data-val="{{ r.chg_1w|sortnum }}">{{ r.chg_1w|chg('price') }}</td>
+        <td class="{{ r.chg_1m|cls('price') }}" data-val="{{ r.chg_1m|sortnum }}">{{ r.chg_1m|chg('price') }}</td>
+        <td data-val="{{ r.range_pct|sortnum }}">{{ r.range_pct|num(1) }}%</td>
+        <td data-val="{{ r.range_pctile|sortnum }}">{{ r.range_pctile|num }}</td>
+        <td data-val="{{ r.range_pos|sortnum }}">{% if r.range_pos is not none %}{{ (r.range_pos * 100)|round|int }}%{% else %}–{% endif %}</td>
+        <td class="{{ r.vs_200d|cls('price') }}" data-val="{{ r.vs_200d|sortnum }}">{{ r.vs_200d|pct }}</td>
+        <td class="{{ r.rs_13w|cls('price') }}" data-val="{{ r.rs_13w|sortnum }}">{{ r.rs_13w|pct }}</td>
+        <td class="{{ r.rs_4w|cls('price') }}" data-val="{{ r.rs_4w|sortnum }}">{{ r.rs_4w|pct }}</td>
+        <td class="l">{{ r.quadrant }}</td>
+      </tr>
     {%- endfor %}
     </tbody>
   </table>
   </div>
-  <p class="muted">Setup rules (first match wins): <b>Breaking out</b> = at a 50-day high, range no wider than its 2-year median, above the 200-day.
-  <b>Coiled near highs</b> = 50-day range in the tightest 35% of 2 years, upper 40% of range, above the 200-day.
-  <b>Basing, RS turning up</b> = within −8%/+3% of the 200-day, lagging over 13 weeks but beating the S&amp;P over 4.
-  <b>Coiled near lows</b> = tight range, lower 40%. <b>Breaking down</b> = at a 50-day low, below the 200-day.</p>
+  <p class="muted" style="font-size:0.78rem">Setup rules (first match): <b>Breaking out</b> = 50d high, range ≤ 2y median, &gt;200d · <b>Coiled near highs</b> = bottom-35% tightness, upper-40% pos, &gt;200d · <b>Basing, RS turning up</b> = −8%/+3% of 200d, RS 13w &lt; 0 &amp; RS 4w &gt; 0 · <b>Coiled near lows</b> = tight, lower-40% · <b>Breaking down</b> = 50d low, &lt;200d.</p>
 </section>
 
 {# ------------------------------ 6. Metals ------------------------------ #}
 <section id="metals">
-  <h2>Gold, miners &amp; metals {{ mins('metals') }}</h2>
+  <h2><span class="h2-l"><span class="sec-n">06</span>Gold, miners &amp; metals</span> {{ mins('metals') }}</h2>
   {{ story_html('metals') }}
   <div class="grid2">{{ fig('gold_real') }}{{ fig('miners') }}</div>
   <div class="grid2">{{ fig('gdx_gold') }}{{ fig('cot_gold_mm') }}</div>
   {% set gdx = by_key.get('gdx') %}
   {% if gdx %}
-  <p class="kv"><span>GDX beta to gold (52w) <b>{{ miners_beta.gdx|num(2) if miners_beta.gdx is not none else '–' }}x</b></span>
-    <span>GDXJ beta <b>{{ miners_beta.gdxj|num(2) if miners_beta.gdxj is not none else '–' }}x</b></span>
-    <span>GDX vs 50-day <b>{{ gdx.vs_50d|pct }}</b> ({{ gdx.sma50|num(2) }})</span>
-    <span>vs 200-day <b>{{ gdx.vs_200d|pct }}</b> ({{ gdx.sma200|num(2) }})</span><span>RSI <b>{{ gdx.rsi14|num }}</b></span></p>
+  <p class="kv"><span>GDX β to gold (52w) <b>{{ miners_beta.gdx|num(2) if miners_beta.gdx is not none else '–' }}x</b></span>
+    <span>GDXJ β <b>{{ miners_beta.gdxj|num(2) if miners_beta.gdxj is not none else '–' }}x</b></span>
+    <span>GDX vs 50d <b>{{ gdx.vs_50d|pct }}</b> ({{ gdx.sma50|num(2) }})</span>
+    <span>vs 200d <b>{{ gdx.vs_200d|pct }}</b> ({{ gdx.sma200|num(2) }})</span><span>RSI <b>{{ gdx.rsi14|num }}</b></span></p>
   {% endif %}
   {{ pos_line('gold_mm') }}
   {{ itable([by_key.get('gold'), by_key.get('silver'), by_key.get('gold_silver'), by_key.get('gdx'), by_key.get('gdxj'), by_key.get('gdx_gold'), by_key.get('copper'), by_key.get('copper_gold')]|select|list, ['last','1w','z','1m','ytd','hi','v200']) }}
   {% if gold_fv %}
   <h3>{{ gold_fv.model }}</h3>
   {{ fig('gold_fv') }}
+  {% if 'gold_waterfall' in figs %}<div class="wf-wrap">{{ fig('gold_waterfall') }}</div>{% endif %}
   {% if gold_fv.chg26w_fit %}
   <p class="kv">
-    <span>Δ26w actual: <b>{{ gold_fv.chg26w_fit.actual_26w_pct|pct(2) }}</b></span>
+    <span>{{ gloss('Δ26w', '26-week (6-month) constant-dollar log-return move') }} actual: <b>{{ gold_fv.chg26w_fit.actual_26w_pct|pct(2) }}</b></span>
     <span>Model: <b>{{ gold_fv.chg26w_fit.pred_26w_pct|pct(2) }}</b></span>
-    <span title="(1 + actual) / (1 + model) − 1 (multiplicative excess)">Residual: {{ gold_fv.chg26w_fit.residual_26w_pct|pct(2) }}</span>
-    <span class="muted">2010–2021 fit (n={{ gold_fv.chg26w_fit.n_train }}) · R² {{ gold_fv.chg26w_fit.r2|num(2) }} · 2022+ OOS RMSE {{ gold_fv.chg26w_fit.oos_rmse_pct|num(1) }}% · CPI through {{ gold_fv.cpi_date }}</span>
+    <span>{{ gloss('Residual', 'Multiplicative excess: (1 + actual) / (1 + model) − 1') }}: <b>{{ gold_fv.chg26w_fit.residual_26w_pct|pct(2) }}</b></span>
+    <span class="muted">2010–21 (n={{ gold_fv.chg26w_fit.n_train }}) · {{ gloss('R²', 'In-sample share of variance explained') }} {{ gold_fv.chg26w_fit.r2|num(2) }} · {{ gloss('OOS RMSE', 'Post-2021 out-of-sample root-mean-square error, % pts') }} {{ gold_fv.chg26w_fit.oos_rmse_pct|num(1) }}% · CPI {{ gold_fv.cpi_date }}</span>
   </p>
   {% endif %}
   {% if gold_fv.gold_inr %}
@@ -563,13 +905,12 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   <details class="data"><summary>Level benchmark (2010–2021 fit) &amp; dollar overlay</summary>
     {{ fig('gold_fv_level') }}
     <p class="kv">
-      <span>Constant-$ gold: <b>${{ gold_fv.level_fit.current_actual_real|num(0) }}</b></span>
-      <span>2010–2021 benchmark: <b>${{ gold_fv.level_fit.current_benchmark|num(0) }}</b></span>
-      <span>Residual vs 2010–2021 model: {{ gold_fv.level_fit.residual_pct|pct(2) }}</span>
+      <span>Gold (real): <b>${{ gold_fv.level_fit.current_actual_real|num(0) }}</b></span>
+      <span>Benchmark: <b>${{ gold_fv.level_fit.current_benchmark|num(0) }}</b></span>
+      <span>{{ gloss('Residual', 'Gap vs 2010–21 level benchmark') }}: {{ gold_fv.level_fit.residual_pct|pct(2) }}</span>
       {% if gold_fv.level_fit.out_of_domain %}<span class="ood-badge" title="Extrapolating a linear log-level fit outside its 2010–2021 training range can severely distort benchmark levels">out of domain: real 10Y {{ gold_fv.level_fit.current_real10|num(2) }}% outside 2010–2021 range {{ gold_fv.level_fit.train_real10_min|num(2) }}%..{{ gold_fv.level_fit.train_real10_max|num(2) }}%</span>{% endif %}
-      <span class="muted">Level R² {{ gold_fv.level_fit.r2|num(2) }} · ρ₁ {{ gold_fv.level_fit.rho1|num(2) }} · in-sample autocorr. SD {{ gold_fv.level_fit.resid_sd_pct|num(1) }}% · 2022+ OOS RMSE {{ gold_fv.level_fit.oos_rmse_pct|num(1) }}%</span>
     </p>
-    <p class="muted" style="font-size:0.84rem">{{ gold_fv.caveat }} (CPI through {{ gold_fv.cpi_date }}.)</p>
+    <p class="muted" style="font-size:0.8rem">{{ gold_fv.caveat }} (CPI {{ gold_fv.cpi_date }} · R² {{ gold_fv.level_fit.r2|num(2) }} · {{ gloss('ρ₁', 'Lag-1 residual autocorrelation; near 1 signals non-stationary drift') }} {{ gold_fv.level_fit.rho1|num(2) }} · {{ gloss('autocorr. SD', 'In-sample residual SD — NOT a valid z-score under high ρ₁') }} {{ gold_fv.level_fit.resid_sd_pct|num(1) }}% · {{ gloss('OOS RMSE', 'Post-2021 level RMSE, %') }} {{ gold_fv.level_fit.oos_rmse_pct|num(1) }}%.)</p>
     {{ fig('gold_dxy') }}
   </details>
   {% endif %}
@@ -577,22 +918,32 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
 
 {# ------------------------------ 7. Deep dive ------------------------------ #}
 <section id="deepdive">
-  <h2>Deep dive{% if deep_title %}: {{ deep_title }}{% endif %} {{ mins('deepdive') }}</h2>
+  <h2><span class="h2-l"><span class="sec-n">07</span>Deep dive{% if deep_title %}: {{ deep_title }}{% endif %}</span> {{ mins('deepdive') }}</h2>
   {{ story_html('deepdive', 'No deep dive this week.') }}
 </section>
 
 {# ------------------------------ 8. Threads ------------------------------ #}
 <section id="threads">
-  <h2>Running threads {{ mins('threads') }}</h2>
-  <p class="sub">Storylines followed week to week.{% if threads_carried %} Carried over from last week: not updated yet.{% endif %}</p>
+  <h2><span class="h2-l"><span class="sec-n">08</span>Running threads</span> {{ mins('threads') }}</h2>
+  <p class="sub">Storyline lifecycle across recent weeks.{% if threads_carried %} Carried over from last week: not updated yet.{% endif %}</p>
   {% if threads %}
   <div class="grid3">
   {% for t in threads %}{% set ups = t.updates or [] %}{% set last = ups[-1] if ups else {} %}
-    <div class="thread">
-      <div class="th"><span class="tt">{{ t.title }}</span><span class="st st-{{ t.status }}">{{ t.status }}</span></div>
+  {% set tcls = 't-esc' if t.status == 'escalating' else ('t-bld' if t.status == 'building' else ('t-fad' if t.status in ('fading','resolved') else 't-stb')) %}
+    <div class="thread {{ tcls }}">
+      <div class="th">
+        <span class="tt">{{ t.title }}{% if t.delta_tag == 'escalated' %}<span class="esc-tag esc-escalated">▲ escalated</span>{% elif t.delta_tag == 'cooled' %}<span class="esc-tag esc-cooled">▼ cooled</span>{% elif t.delta_tag == 'new' %}<span class="esc-tag esc-new">new</span>{% endif %}</span>
+        <span class="st st-{{ t.status }}">{{ t.status }}</span>
+      </div>
+      {% if t.ribbon %}
+      <div class="ribbon" title="Weekly status lifecycle">
+        {% for d in t.ribbon %}<span class="rdot{% if d.status %} r-{{ d.status }}{% endif %}" title="{{ d.week }}: {{ d.status or 'inactive' }}"></span>{% endfor %}
+        <span style="margin-left:3px">{{ thread_weeks[0][-3:] }}–{{ thread_weeks[-1][-3:] }}</span>
+      </div>
+      {% endif %}
       <div class="since">Since {{ t.since }}{% if ups|length > 1 %} · {{ ups|length }} updates{% endif %}</div>
       <p>{{ last.text|default('') }}</p>
-      {% if ups|length > 1 %}<details><summary>Earlier</summary><ul>{% for u in ups[:-1]|reverse %}<li><b>{{ u.week }}</b> ({{ u.status }}): {{ u.text }}</li>{% endfor %}</ul></details>{% endif %}
+      {% if ups|length > 1 %}<details><summary>Earlier updates</summary><ul>{% for u in ups[:-1]|reverse %}<li><b>{{ u.week }}</b> ({{ u.status }}): {{ u.text }}</li>{% endfor %}</ul></details>{% endif %}
     </div>
   {% endfor %}
   </div>
@@ -601,8 +952,15 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
 
 {# ------------------------------ 9. Next week ------------------------------ #}
 <section id="next">
-  <h2>Next week {{ mins('calendar') }}</h2>
+  <h2><span class="h2-l"><span class="sec-n">09</span>Next week</span> {{ mins('calendar') }}</h2>
   {{ story_html('calendar', 'Calendar not written yet.') }}
+  {% if fc_acct %}
+  <div class="fc-acct">
+    <div><b>Forecast accountability</b>{% if fc_acct.total_n %} · Prior 1W: {% if fc_acct.last_n %}<b>{{ fc_acct.last_hits }}/{{ fc_acct.last_n }}</b> hit{% else %}n/a{% endif %} · Overall hit <b>{{ ((fc_acct.hit * 100)|round|int ~ '%') if fc_acct.hit is defined and fc_acct.hit is not none else '–' }}</b> ({{ fc_acct.total_n }} resolved, {{ fc_acct.pending }} pending){% else %} · {{ fc_acct.pending }} pending, 0 resolved yet{% endif %}</div>
+    {% if fc_acct.total_n %}<div>Brier skill: vs base <b>{{ '%+.0f%%'|format(fc_acct.skill_base * 100) if fc_acct.skill_base is not none else '–' }}</b> · vs momentum <b>{{ '%+.0f%%'|format(fc_acct.skill_mom * 100) if fc_acct.skill_mom is not none else '–' }}</b>{% if fc_acct.weakest_driver %} · weakest driver: <b>{{ fc_acct.weakest_driver }}</b> (Brier {{ fc_acct.weakest_brier|num(3) }}){% endif %}</div>{% endif %}
+    <div class="muted">Active invalidations tracked: <b>{{ fc_acct.tight_inv }}</b> close/σ-level triggers{% if mode in ('local', 'public') and fc_scores %} · <a href="../forecasts.html">Full scorecard →</a>{% endif %}</div>
+  </div>
+  {% endif %}
   {% if watch_next %}
   <h3>Levels on watch (checked automatically next week)</h3>
   <div class="scroll"><table class="textcells">
@@ -614,39 +972,42 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   {% endif %}
 </section>
 
-{# ------------------------------ Appendix ------------------------------ #}
+{# ------------------------------ Forecasts ------------------------------ #}
 {% if fc %}
 <section id="forecasts" class="fc">
-  <h2>Forecasts (experimental)</h2>
-  <p class="muted">The forecaster's calls, frozen at the {{ fc.asof }} close and scored when each horizon ends. Each cell shows the direction, the chance it gives that direction is right, and the likely size of the move (scaled to the asset's volatility). The experiment tests the reasoning against the base rate and a momentum rule. These are not recommendations.</p>
+  <h2><span class="h2-l"><span class="sec-n">FC</span>Forecasts (experimental)</span></h2>
+  <p class="muted" style="font-size:0.84rem">Frozen at {{ fc.asof }} close and scored against base rate and momentum baselines at horizon maturity. Not recommendations.</p>
   <div class="scroll"><table>
     <thead><tr><th class="name">Asset</th>{% for h in fc_horizons %}<th>{{ h }}</th>{% endfor %}</tr></thead>
     <tbody>{% for key, row in fc_grid %}<tr><td class="name">{{ row.label }}</td>
       {% for h in fc_horizons %}{% set c = row.calls.get(h) %}<td class="call">{% if c %}<span class="arrow-{{ c.direction }}" title="{{ c.why }}">{{ '▲' if c.direction == 'up' else '▼' }} {{ (c.p * 100)|round|int }}%</span> <span class="conf">{{ c.magnitude }} · {{ fc_conf(c.p) }}</span>{% else %}–{% endif %}</td>{% endfor %}
     </tr>{% endfor %}</tbody></table></div>
-  <details class="data"><summary>Why each call (and what would prove it wrong)</summary>
+  <details class="data"><summary>Rationale &amp; invalidations</summary>
     <div class="scroll"><table class="textcells">
-      <thead><tr><th>Asset · horizon</th><th>Call</th><th>Driver</th><th>Base rate / momentum</th><th>Why</th><th>Wrong if</th></tr></thead>
+      <thead><tr><th>Asset · horizon</th><th>Call</th><th>Driver</th><th>Base / mom</th><th>Why</th><th>Wrong if</th></tr></thead>
       <tbody>{% for c in fc.calls %}<tr><td>{{ c.label }} · {{ c.horizon }}</td><td class="arrow-{{ c.direction }}">{{ c.direction }} {{ (c.p * 100)|round|int }}% · {{ c.magnitude }}</td>
         <td>{{ c.driver|replace('_', ' ') }}</td><td class="muted">{{ (c.base_up * 100)|round|int }}% / {{ (c.mom_up * 100)|round|int }}%</td>
         <td class="why">{{ c.why }}</td><td class="why">{{ c.invalidation }}</td></tr>{% endfor %}</tbody></table></div>
   </details>
-  {% if fc_last %}<h3>How last week's 1-week calls did</h3>
+  {% if fc_last %}<h3>Prior 1W resolved calls</h3>
   <div class="scroll"><table class="textcells"><thead><tr><th>Asset</th><th>Call</th><th>Outcome</th><th>Move</th><th>Result</th></tr></thead>
     <tbody>{% for r in fc_last %}<tr><td>{{ r.label }}</td><td>{{ r.direction }} {{ (r.p * 100)|round|int }}% · {{ r.magnitude }}</td>
       <td>{{ r.outcome }} · {{ r.outcome_mag }}</td><td>{{ r.change|chg(r.unit) }}</td>
       <td><span class="st st-{{ 'hit' if r.hit else 'miss' }}">{{ 'right' if r.hit else 'wrong' }}</span></td></tr>{% endfor %}</tbody></table></div>{% endif %}
   {% if fc_scores and fc_scores.summary and fc_scores.summary.n %}{% set sm = fc_scores.summary %}
-  <p class="kv"><span>Track record: <b>{{ sm.n }}</b> resolved calls</span><span>hit rate <b>{{ (sm.hit * 100)|round|int }}%</b></span>
-    <span>skill vs base rate <b>{{ '%+.0f'|format(sm.skill_base * 100) }}%</b></span><span>vs momentum <b>{{ '%+.0f'|format(sm.skill_mom * 100) }}%</b></span>
+  <p class="kv"><span>Track record: <b>{{ sm.n }}</b> resolved</span><span>hit <b>{{ (sm.hit * 100)|round|int }}%</b></span>
+    <span>skill vs base <b>{{ '%+.0f%%'|format(sm.skill_base * 100) if sm.skill_base is defined and sm.skill_base is not none else '–' }}</b></span><span>vs momentum <b>{{ '%+.0f%%'|format(sm.skill_mom * 100) if sm.skill_mom is defined and sm.skill_mom is not none else '–' }}</b></span>
     <span class="muted">{{ fc_scores.pending }} pending</span>{% if mode in ('local', 'public') %}<a href="../forecasts.html">Full scorecard →</a>{% endif %}</p>
-  {% elif fc_scores %}<p class="muted">No calls have matured yet. The first 1-week results arrive with next week's refresh.</p>{% endif %}
+  {% elif fc_scores %}<p class="muted">No calls have matured yet. First 1W results arrive next week.</p>{% endif %}
 </section>
 {% endif %}
 
+{# ------------------------------ Appendix ------------------------------ #}
 <section id="appendix">
-  <h2>Data appendix</h2>
-  <p class="sub">Everything else, collapsed. Open what you need.</p>
+  <h2><span class="h2-l"><span class="sec-n">AP</span>Data appendix</span></h2>
+  <div class="table-tools">
+    <input type="search" id="appx-filter" placeholder="Filter all appendix instruments / tickers…" data-filter-container="appendix">
+  </div>
   {% for g in group_order if g in groups and g not in ('regime_inputs',) %}
   <details class="appx"><summary>{{ group_labels.get(g, g) }} ({{ groups[g]|length }})</summary>
     {{ itable(groups[g], ['last','1w','z','1m','3m','ytd','1y','hi','v50','v200','rsi']) }}
@@ -656,13 +1017,11 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
   <details class="appx"><summary>Gold/silver and copper/gold</summary><div class="grid2">{{ fig('gold_silver') }}{{ fig('copper_gold') }}</div></details>
   <details class="appx"><summary>Method &amp; sources</summary>
   <div class="methods"><ul>
-    <li>Prices: Yahoo Finance daily closes via yfinance (ETFs dividend-adjusted; metals and oil are continuous front-month futures, so roll days can add noise). Rates and credit: FRED (H.15, TIPS, breakevens, ICE BofA OAS), with Treasury.gov filling same-day yields (<sup class="pre">P</sup> preliminary). Fed path: CBOT 30-day fed funds futures. Positioning: CFTC Commitments of Traders (Tuesday positions, released Friday). Macro pulse: FRED (latest revised data).</li>
-    <li>Week = Monday–Friday; a series' week value is its last print. 1W compares with the last print on or before the prior Friday; YTD with the last print of the prior year. % for prices, bp for yields and spreads. z = this week's move vs the previous 52 weekly moves; highlighted rows have |z| ≥ 2.</li>
-    <li>Technicals: 50/200-day simple averages, 200-day slope over ~20 trading days, 14-day Wilder RSI. Trend tag: above/below 200-day combined with 50-day.</li>
-    <li>Regime: eight rules-based signals with fixed, conventional thresholds (not optimised), each +1/0/−1; ≥ +3 Risk-on, ≤ −3 Risk-off. History is recomputed from data for each past Friday. Breadth uses the 11 sector ETFs.</li>
-    <li>Watch-list scorecard: each level written in last week's watch.json is checked against this week's closes (close_* = Friday close; trade_* = any close in the week).</li>
-    <li>Diversification: correlations of weekly local-currency returns over 52 weeks; volatility annualised from weekly returns; drawdowns over 2 years of daily closes.</li>
-    {% if exceptions %}<li>Series whose last print is not {{ s.asof }}: {% for r in exceptions %}{{ r.label }} ({{ r.last_date }}){{ ', ' if not loop.last }}{% endfor %}.</li>{% endif %}
+    <li>Prices: Yahoo Finance daily closes (ETFs dividend-adjusted; metals/oil front-month continuous futures). Rates &amp; credit: FRED (H.15, TIPS, breakevens, ICE BofA OAS), Treasury.gov same-day top-up (<sup class="pre">P</sup>). Fed path: CBOT 30-day FF futures. Positioning: CFTC COT (Tue positions, Fri release). Plumbing: FRED H.4.1 / BEA GDP + NY Fed Markets API.</li>
+    <li>Week = Mon–Fri last print. % for prices, bp for yields/spreads. z = 1W Δ vs prior 52 weekly moves; highlighted rows |z| ≥ 2σ.</li>
+    <li>Regime: 8 fixed-threshold rules (+1/0/−1; ≥+3 Risk-on, ≤−3 Risk-off). Liquidity plumbing scored separately (−4…+4).</li>
+    <li>Watch-list scorecard checks watch.json levels against Mon–Fri closes. Diversification: 52w weekly local-currency returns, 2y daily DD.</li>
+    {% if exceptions %}<li>Series whose last print ≠ {{ s.asof }}: {% for r in exceptions %}{{ r.label }} ({{ r.last_date }}){{ ', ' if not loop.last }}{% endfor %}.</li>{% endif %}
   </ul>{{ story_html('sources') }}</div>
   </details>
   <p class="disclaimer">Not investment advice.</p>
@@ -682,19 +1041,24 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
     return;
   }
   function tok(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-  function themed(layout, width) {
+  function themed(layout, width, fid) {
     var fg = tok("--fg"), grid = tok("--grid"), muted = tok("--muted");
     layout.font = Object.assign({}, layout.font, { color: fg });
     layout.xaxis = layout.xaxis || {}; layout.yaxis = layout.yaxis || {};
     Object.keys(layout).forEach(function (k) {
       if (/^[xy]axis\d*$/.test(k)) {
         Object.assign(layout[k], { gridcolor: grid, zerolinecolor: muted, linecolor: grid, automargin: true });
-        var titleObj = typeof layout[k].title === "string" ? { text: layout[k].title } : layout[k].title;
-        layout[k].title = Object.assign({}, titleObj, { font: { color: muted, size: 11 } });
+        if (layout[k].title) {
+          var titleObj = typeof layout[k].title === "string" ? { text: layout[k].title } : layout[k].title;
+          layout[k].title = Object.assign({}, titleObj, { font: { color: muted, size: 11 } });
+        }
       }
     });
     (layout.annotations || []).forEach(function (a) { a.font = Object.assign({}, a.font, { color: fg }); });
-    if (width < 520 && layout.margin) { layout.margin.l = Math.min(layout.margin.l, 40); layout.margin.r = Math.min(layout.margin.r, 40); }
+    if (width < 520 && layout.margin) {
+      layout.margin.l = Math.min(layout.margin.l, fid === "regime_heatmap" ? 110 : 40);
+      layout.margin.r = Math.min(layout.margin.r, 40);
+    }
     return layout;
   }
   function shortLabels(fig, width) {
@@ -705,7 +1069,41 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
       }
     });
   }
-  var drawn = [];
+  var drawn = [], byId = {};
+  var syncPairs = [["equities", "breadth"], ["gold_real", "miners"]];
+  var syncing = false;
+  function wireSync(el) {
+    var fid = el.dataset.fig;
+    var peers = [];
+    syncPairs.forEach(function (pair) {
+      if (pair[0] === fid) peers.push(pair[1]);
+      else if (pair[1] === fid) peers.push(pair[0]);
+    });
+    if (!peers.length || !el.on) return;
+    el.on("plotly_hover", function (ev) {
+      if (syncing || !ev || !ev.points || !ev.points.length) return;
+      var xval = ev.points[0].x;
+      syncing = true;
+      peers.forEach(function (pid) {
+        var peer = byId[pid];
+        if (peer && peer.data && peer.data.length && peer.clientWidth && Plotly.Fx && Plotly.Fx.hover) {
+          try { Plotly.Fx.hover(peer, [{ curveNumber: 0, xval: xval }]); } catch (e) {}
+        }
+      });
+      syncing = false;
+    });
+    el.on("plotly_unhover", function () {
+      if (syncing) return;
+      syncing = true;
+      peers.forEach(function (pid) {
+        var peer = byId[pid];
+        if (peer && Plotly.Fx && Plotly.Fx.unhover) {
+          try { Plotly.Fx.unhover(peer); } catch (e) {}
+        }
+      });
+      syncing = false;
+    });
+  }
   function draw(el) {
     if (el.dataset.drawn) return;
     var scriptEl = document.getElementById("fig-" + el.dataset.fig);
@@ -715,20 +1113,129 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
     if (!width) return;  // inside a closed <details>; drawn when opened
     el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
     shortLabels(fig, width);
-    Plotly.newPlot(el, fig.data, themed(fig.layout || {}, width), { responsive: true, displayModeBar: false });
+    Plotly.newPlot(el, fig.data, themed(fig.layout || {}, width, el.dataset.fig), { responsive: true, displayModeBar: false });
     el.dataset.drawn = "1";
+    byId[el.dataset.fig] = el;
     drawn.push(el);
+    wireSync(el);
   }
   nodes.forEach(draw);
   document.querySelectorAll("details").forEach(function (d) {
     d.addEventListener("toggle", function () { if (d.open) d.querySelectorAll("[data-fig]").forEach(draw); });
   });
-  function retheme() { drawn.forEach(function (el) { Plotly.react(el, el.data, themed(el.layout, el.clientWidth)); }); }
+  function retheme() { drawn.forEach(function (el) { Plotly.react(el, el.data, themed(el.layout, el.clientWidth, el.dataset.fig)); }); }
   if (window.matchMedia) {
     var mq = window.matchMedia("(prefers-color-scheme: dark)");
     if (mq.addEventListener) mq.addEventListener("change", retheme);
   }
   new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+})();
+</script>
+<script>
+/* Desktop power-user UX: sorting, composed filtering, scrollspy (+ theme/kbd outside artifact fragment). */
+(function () {
+{% if mode != 'artifact' %}
+  var root = document.documentElement, tbtn = document.getElementById("theme-toggle");
+  try { var saved = localStorage.getItem("mr-theme"); if (saved === "dark" || saved === "light") root.setAttribute("data-theme", saved); } catch (e) {}
+  if (tbtn) tbtn.addEventListener("click", function () {
+    var cur = root.getAttribute("data-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    var nxt = cur === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", nxt);
+    try { localStorage.setItem("mr-theme", nxt); } catch (e) {}
+  });
+  var secs = Array.prototype.slice.call(document.querySelectorAll("main section[id]"));
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll("#toc-list a[href^='#']"));
+  function setActive(id) {
+    tocLinks.forEach(function (a) { a.classList.toggle("active", a.getAttribute("href") === "#" + id); });
+  }
+  if (window.IntersectionObserver && secs.length) {
+    var io = new IntersectionObserver(function (ents) {
+      ents.forEach(function (en) { if (en.isIntersecting) setActive(en.target.id); });
+    }, { rootMargin: "-15% 0px -70% 0px" });
+    secs.forEach(function (s) { io.observe(s); });
+  }
+  document.addEventListener("keydown", function (e) {
+    var tgt = e.target || {};
+    if (e.metaKey || e.ctrlKey || e.altKey || tgt.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tgt.tagName)) return;
+    if (e.key === "[" || e.key === "]") {
+      var lnk = document.querySelector("[data-nav='" + (e.key === "[" ? "prev" : "next") + "']");
+      if (lnk) location.href = lnk.href;
+      return;
+    }
+    if (/^[1-9]$/.test(e.key) && secs[+e.key - 1]) { secs[+e.key - 1].scrollIntoView({ behavior: "smooth" }); return; }
+    if (e.key === "j" || e.key === "k") {
+      var curIdx = 0, best = 1e9;
+      secs.forEach(function (s, i) { var d = Math.abs(s.getBoundingClientRect().top); if (d < best) { best = d; curIdx = i; } });
+      var nxt = Math.max(0, Math.min(secs.length - 1, curIdx + (e.key === "j" ? 1 : -1)));
+      secs[nxt].scrollIntoView({ behavior: "smooth" });
+    }
+  });
+{% endif %}
+  document.querySelectorAll("table[data-sortable] th[data-sort]").forEach(function (th) {
+    th.addEventListener("click", function () {
+      var colIdx = th.cellIndex, tbl = th.closest("table"), tbody = tbl.tBodies[0], type = th.dataset.sort;
+      var asc = !th.classList.contains("sort-asc");
+      Array.prototype.forEach.call(th.parentNode.children, function (h) { h.classList.remove("sort-asc", "sort-desc"); });
+      th.classList.add(asc ? "sort-asc" : "sort-desc");
+      var rows = Array.prototype.slice.call(tbody.rows);
+      rows.sort(function (a, b) {
+        var ca = a.cells[colIdx], cb = b.cells[colIdx];
+        if (!ca || !cb) return 0;
+        if (type === "num") {
+          var va = ca.dataset.val, vb = cb.dataset.val;
+          var na = va === "" || va == null ? NaN : parseFloat(va), nb = vb === "" || vb == null ? NaN : parseFloat(vb);
+          if (isNaN(na) && isNaN(nb)) return 0;
+          if (isNaN(na)) return 1; if (isNaN(nb)) return -1;
+          return asc ? na - nb : nb - na;
+        }
+        return asc ? ca.textContent.localeCompare(cb.textContent) : cb.textContent.localeCompare(ca.textContent);
+      });
+      rows.forEach(function (r) { tbody.appendChild(r); });
+    });
+  });
+  function applyFilters(tbl) {
+    if (!tbl || !tbl.tBodies[0]) return;
+    var q = (tbl.dataset.q || "").trim().toLowerCase();
+    var onlyChanged = tbl.dataset.onlyChanged === "1";
+    Array.prototype.forEach.call(tbl.tBodies[0].rows, function (tr) {
+      var missQ = !!q && (tr.dataset.search || tr.textContent.toLowerCase()).indexOf(q) < 0;
+      var missC = onlyChanged && tr.dataset.changed !== "1";
+      tr.classList.toggle("hidden-row", missQ || missC);
+    });
+  }
+  document.querySelectorAll("[data-toggle-changed]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var on = btn.getAttribute("aria-pressed") !== "true";
+      btn.setAttribute("aria-pressed", String(on));
+      var tbl = document.getElementById(btn.dataset.toggleChanged);
+      if (tbl) { tbl.dataset.onlyChanged = on ? "1" : "0"; applyFilters(tbl); }
+    });
+  });
+  document.querySelectorAll("input[data-filter-table]").forEach(function (inp) {
+    inp.addEventListener("input", function () {
+      var tbl = document.getElementById(inp.dataset.filterTable);
+      if (tbl) { tbl.dataset.q = inp.value; applyFilters(tbl); }
+    });
+  });
+  document.querySelectorAll("input[data-filter-container]").forEach(function (inp) {
+    var box = document.getElementById(inp.dataset.filterContainer);
+    if (!box) return;
+    var appxList = Array.prototype.slice.call(box.querySelectorAll("details.appx"));
+    appxList.forEach(function (d) { d.dataset.origOpen = d.open ? "1" : "0"; });
+    inp.addEventListener("input", function () {
+      var q = inp.value.trim().toLowerCase();
+      appxList.forEach(function (d) {
+        var tbl = d.querySelector("table"); if (!tbl) return;
+        var hits = 0;
+        Array.prototype.forEach.call(tbl.tBodies[0].rows, function (tr) {
+          var match = !q || (tr.dataset.search || tr.textContent.toLowerCase()).indexOf(q) >= 0;
+          tr.classList.toggle("hidden-row", !match);
+          if (match) hits++;
+        });
+        d.open = q ? (hits > 0) : (d.dataset.origOpen === "1");
+      });
+    });
+  });
 })();
 </script>
 {% if (mind_src or causal_src) and mode != 'artifact' %}
@@ -854,7 +1361,7 @@ footer { color: var(--muted); font-size: 0.8rem; margin-top: 18px; }
     var b = ev.target.closest("button[data-agent]");
     if (!b) return;
     var weekly = b.dataset.kind === "weekly";
-    if (weekly && cfg.rebuild && armed !== b) {  // a finished week is only rebuilt on a second, deliberate click
+    if (weekly && cfg.rebuild && armed !== b) {
       disarm();
       armed = b; b.dataset.label = b.textContent; b.classList.add("armed");
       b.textContent = "Rebuild " + cfg.week + "? Click again";

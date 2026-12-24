@@ -30,9 +30,9 @@ This is general education, not a recommendation for your money.
 
 Educational context, separate from the eight equity/credit regime signals above:
 
-- **Two phases around a cash crunch.** Gold has historically *not* been a reliable hedge during an acute dash for cash—leveraged holders sell liquid winners to meet margin calls (for example, gold fell sharply during the March 2020 COVID liquidation before rebounding once the Fed eased). Its historical tailwind tends to appear *after* central banks respond with liquidity or lower real yields. *(By contrast, gold rose during the March 2023 regional-bank scare and held steady through the September 2019 repo spike.)*
-- **Reserves & overnight funding.** `SOFR − IORB` and Standing Repo Facility (SRF) usage measure the same overnight Treasury repo curve from the price and quantity sides, while Reserves / GDP and Fed Net Liquidity (`WALCL − WDTGAL − WLRRAL`) measure balance-sheet quantity. Fed LCLoR research notes the true reserve floor shifts with bank assets and liquid deposits—treat 10% / 8% GDP lines as reference zones, not a cliff or countdown.
-- **Turn-spike noise.** Balance-sheet window dressing on the last and first business day of a month, quarter, or year—plus mid-month corporate tax/settlement dates—routinely pushes `SOFR − IORB` and SRF usage higher temporarily without signaling structural scarcity.
+- **Two phases around a cash crunch.** Gold has not been a reliable hedge during an acute dash for cash. Leveraged holders sell liquid winners to meet margin calls—for instance, gold dropped during the March 2020 COVID liquidation before rebounding once the Fed eased. Its historical tailwind tends to appear *after* central banks inject cash or cut real yields. *(By contrast, gold rose during the March 2023 regional-bank scare and held steady through the September 2019 repo spike.)*
+- **Reserves & overnight funding.** Repo stress is tracked via `SOFR − IORB` (5d ex-turn median) and NY Fed `SRF` take-up. Balance-sheet supply is tracked via `Reserves / GDP` (H.4.1 vs lagged BEA GDP) and `Fed Net Liquidity` (`WALCL − WDTGAL − WLRRAL`). The true `LCLoR` floor shifts with bank assets and deposits—treat 10% and 8% as reference bands, not cliffs.
+- **Routine turn spikes.** Month-end, quarter-end, year-end (incl. T+1 spillover), and mid-month corporate tax settlement dates compress dealer balance sheets and briefly lift `SOFR − IORB` and `SRF` usage without signaling structural reserve scarcity.
 
 ### Portfolio-construction points that apply in any regime
 

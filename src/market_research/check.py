@@ -16,7 +16,8 @@ THREAD_STATUSES = {"escalating", "building", "stable", "fading", "resolved"}
 STATIC_CHARTS = {"week_context", "equities", "breadth", "tech_1w", "tech_1y", "rotation", "miners", "gdx_gold",
                  "gold_real", "gold_silver", "copper_gold", "curve", "decomp", "credit", "corr", "fed_path",
                  "regime_history", "cot_gold_mm", "cot_ust10_lev", "cot_es_lev", "cot_es_am",
-                 "funding", "reserves_gdp", "net_liquidity", "curve_2s10s", "gold_fv", "gold_fv_level", "gold_dxy"}
+                 "funding", "reserves_gdp", "net_liquidity", "curve_2s10s", "gold_fv", "gold_fv_level", "gold_dxy",
+                 "breadth_internals", "corr_regimes", "cot_phase", "gold_waterfall", "regime_heatmap", "vol_panel", "z_dist"}
 CHART_REQUIRES = {
     "funding": "liquidity",
     "reserves_gdp": "liquidity",
@@ -25,10 +26,80 @@ CHART_REQUIRES = {
     "gold_fv": "gold_fv",
     "gold_fv_level": "gold_fv",
     "gold_dxy": "gold_fv",
+    "gold_waterfall": "gold_fv",
+    "breadth_internals": "breadth_internals",
+    "corr_regimes": "corr_breaks",
+    "vol_panel": "vol",
 }
 MIN_LINKS = 10
 LIST_START = re.compile(r"^\s*([-*+]|\d+\.)\s")
 PCT = re.compile(r"(?<![\w.])([+\-−]\d+\.\d{2})%")
+FIGURE_ALL = re.compile(r"[+\-−]?\$?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+\-−]?\$?\d+\.\d+|[+\-−]?\d+\s?(?:%|bp)")
+ABBREV_DOT = re.compile(r"\b(U\.S|Dec|Jan|Feb|Aug|Sept|Oct|Nov|vs|No|Inc|Co)\.")
+DOT_TOKEN = "\u0000"
+
+
+def _split_sentences(text: str) -> list[str]:
+    safe = ABBREV_DOT.sub(lambda m: m.group(0).replace(".", DOT_TOKEN), text)
+    return [p.replace(DOT_TOKEN, ".") for p in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'“])", safe)]
+
+
+def readability_warnings(text: str, *, skip_sections: tuple[str, ...] = ("sources", "timeline", "transmission")) -> list[str]:
+    """Soft plain-English warnings (never hard errors): long sentences, nested parens, dense paragraphs."""
+    warns: list[str] = []
+    # Strip markdown links, chart shortcodes, and URLs before counting prose words.
+    # Strip linked publisher labels like "([Morningstar](https://...))" before counting parentheticals/words.
+    no_links_raw = re.sub(r"\s*\(\[[^\]]+\]\(https?://[^)\s]+\)(?:,\s*\[[^\]]+\]\(https?://[^)\s]+\))*\)", "", text)
+    no_links = re.sub(r"\[([^\]]+)\]\(https?://[^)\s]+\)", r"\1", no_links_raw)
+    no_links = re.sub(r"\{\{chart:[^}]*\}\}", "", no_links)
+
+    long_sents: list[str] = []
+    paren_bullets = 0
+    dense_paras = 0
+    prose_chunks: list[str] = []
+    cur_sec = ""
+    for raw_line in no_links.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("## "):
+            cur_sec = line[3:].strip().lower()
+            continue
+        if any(k in cur_sec for k in skip_sections):
+            continue
+        is_list = bool(LIST_START.match(raw_line))
+        clean = re.sub(r"^\s*([-*+]|\d+\.)\s+", "", raw_line).replace("**", "").strip()
+        if not clean:
+            continue
+        prose_chunks.append(clean)
+        if is_list and clean.count("(") > 2:
+            paren_bullets += 1
+        elif not is_list and len(FIGURE_ALL.findall(clean)) > 12:
+            dense_paras += 1
+        for s in _split_sentences(clean):
+            # Ignore short prefixes like "Read." and split decimal/abbreviated dots safely.
+            wc = len(re.findall(r"[A-Za-z0-9]+(?:['’\-/][A-Za-z0-9]+)*", s))
+            if wc > 32:
+                long_sents.append(f"{wc}w: {s[:55]}…")
+
+    if prose_chunks:
+        all_sents = [
+            len(re.findall(r"[A-Za-z0-9]+(?:['’\-/][A-Za-z0-9]+)*", s))
+            for ch in prose_chunks
+            for s in _split_sentences(ch)
+        ]
+        all_sents = [n for n in all_sents if n >= 4]
+        if all_sents:
+            mean_w = sum(all_sents) / len(all_sents)
+            if mean_w > 22.0:
+                warns.append(f"Average sentence is {mean_w:.1f} words (aim ≤22w; split stacked clauses so the takeaway stands out).")
+    if long_sents:
+        warns.append(f"{len(long_sents)} sentence(s) exceed 32 words — trim or split: " + " | ".join(long_sents[:3]))
+    if paren_bullets:
+        warns.append(f"{paren_bullets} bullet(s) pack more than 2 parenthetical asides — fold or move extra detail to tables.")
+    if dense_paras:
+        warns.append(f"{dense_paras} paragraph(s) pack more than 12 figures — explain the takeaway and drop secondary stats.")
+    return warns
 
 
 def _known_numbers(s: dict) -> set[str]:
@@ -118,6 +189,62 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
             elif spec in ("gold_fv_level", "gold_dxy"):
                 if not _has_dates((s.get("gold_fv") or {}).get("series")):
                     errors.append(f"Shortcode {{{{chart:{spec}}}}} has no 'series' data in snapshot.json")
+            elif spec == "gold_waterfall":
+                attr = ((s.get("gold_fv") or {}).get("chg26w_fit") or {}).get("attribution")
+                need_keys = ("intercept_pct", "dxy_pct", "real10_pct", "residual_pct", "actual_pct")
+                if not (isinstance(attr, dict) and all(
+                    isinstance(attr.get(k), (int, float)) and not isinstance(attr.get(k), bool) and math.isfinite(attr[k])
+                    for k in need_keys
+                )):
+                    errors.append("Shortcode {{chart:gold_waterfall}} has no 'chg26w_fit.attribution' data in snapshot.json")
+            elif spec == "breadth_internals":
+                bi = s.get("breadth_internals") or {}
+                hist = bi.get("history_12w") or bi.get("history") or {}
+                bks = bi.get("buckets") or bi.get("groups") or {}
+                has_h = _has_dates(hist) and bool(hist.get("pct_200d") or hist.get("pct_above_200d") or hist.get("values"))
+                has_b = any(isinstance(bks.get(k), dict) for k in ("sectors", "industries", "megacaps", "megacap_tech"))
+                if not (has_h or has_b):
+                    errors.append("Shortcode {{chart:breadth_internals}} has no breadth internals data in snapshot.json")
+            elif spec == "corr_regimes":
+                roll = (s.get("corr_breaks") or {}).get("rolling") or (s.get("corr_breaks") or {}).get("series") or {}
+                has_r = _has_dates(roll) and bool(
+                    roll.get("spx_ust10_26w") or roll.get("spx_ust10") or roll.get("corr_spx_ust10")
+                    or roll.get("gold_real10_26w") or roll.get("gold_real10") or roll.get("corr_gold_real10")
+                    or roll.get("gdx_gold_beta_52w") or roll.get("beta_gdx_gold") or roll.get("gdx_gold_beta")
+                )
+                if not has_r:
+                    errors.append("Shortcode {{chart:corr_regimes}} has no rolling correlation/beta data in snapshot.json")
+            elif spec == "vol_panel":
+                vc = s.get("vol") or {}
+                ser = vc.get("series") or {}
+                vr = vc.get("vix_vix3m") or {}
+                has_top = _has_dates(ser) and bool(ser.get("vix") or ser.get("rv20"))
+                has_bot = bool(ser.get("ratio_dates") or vr.get("dates") or ser.get("dates")) and bool(ser.get("vix_vix3m") or vr.get("values"))
+                if not (has_top or has_bot):
+                    errors.append("Shortcode {{chart:vol_panel}} has no vol surface/VRP series data in snapshot.json")
+            elif spec == "regime_heatmap":
+                tail = [h for h in (s.get("regime_history") or []) if isinstance(h, dict) and h.get("statuses")]
+                if len(tail) < 2:
+                    errors.append("Shortcode {{chart:regime_heatmap}} needs at least 2 weeks of 'regime_history' statuses in snapshot.json")
+            elif spec == "cot_phase":
+                has_pt = any(
+                    isinstance(p, dict)
+                    and isinstance(p.get("chg_4w_pct_oi"), (int, float)) and not isinstance(p.get("chg_4w_pct_oi"), bool) and math.isfinite(p["chg_4w_pct_oi"])
+                    and isinstance(p.get("price_chg_4w"), (int, float)) and not isinstance(p.get("price_chg_4w"), bool) and math.isfinite(p["price_chg_4w"])
+                    and (p.get("price_unit") or "price") == "price"
+                    for p in (s.get("positioning") or [])
+                )
+                if not has_pt:
+                    errors.append("Shortcode {{chart:cot_phase}} has no price-unit positioning phase data in snapshot.json")
+            elif spec == "z_dist":
+                zd = s.get("z_dist") if isinstance(s.get("z_dist"), dict) else {}
+                has_z = bool(zd.get("items") or zd.get("top_bottom") or zd.get("top") or zd.get("bottom")) or any(
+                    r.get("group") not in ("sectors", "industries", "regime_inputs", "breadth")
+                    and isinstance(r.get("z_1w"), (int, float)) and not isinstance(r.get("z_1w"), bool) and math.isfinite(r["z_1w"])
+                    for r in s.get("instruments", [])
+                )
+                if not has_z:
+                    errors.append("Shortcode {{chart:z_dist}} has no z-score distribution data in snapshot.json")
             continue
         parts = spec.split(":")
         if parts[0] in ("rebased", "line") and len(parts) >= 2:
@@ -384,6 +511,7 @@ def coverage_errors(s: dict, secs: dict, text: str, week_dir: Path, warnings: li
                     + " | ".join(dense[:3]))
     if text.count("{{chart:") > 7:
         warnings.append(f"{text.count('{{chart:')} charts embedded in the story; keep it to the 3–6 that carry the argument.")
+    warnings += readability_warnings(text)
 
     # Softer signals.
     if text.count("Read.") < 4:

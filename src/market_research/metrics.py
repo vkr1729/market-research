@@ -22,9 +22,18 @@ DERIVED = [
     Instrument("copper_gold", "Copper / gold ratio (x1000)", "HG=F / GC=F", "derived", "industrial", "price"),
     Instrument("us2s10s", "2s10s curve", "DGS10 - DGS2", "derived", "rates", "spread"),
     Instrument("us3m10y", "3m10y curve", "DGS10 - DGS3MO", "derived", "rates", "spread"),
+    Instrument("bfly_2s5s10s", "2s5s10s belly butterfly", "2*DGS5 - DGS2 - DGS10", "derived", "rates", "spread"),
+    Instrument("sofr_effr", "SOFR − EFFR spread", "SOFR - EFFR", "derived", "rates", "spread"),
+    Instrument("ust2_effr", "2y − EFFR policy gap", "DGS2 - EFFR", "derived", "rates", "spread"),
+    Instrument("hy_ig_ratio", "HY / IG OAS ratio", "BAMLH0A0HYM2 / BAMLC0A0CM", "derived", "credit", "price"),
+    Instrument("ccc_bb", "CCC − BB OAS decompression", "BAMLH0A3HYC - BAMLH0A1HYBB", "derived", "credit", "spread"),
+    Instrument("nifty_usd", "Nifty 50 in USD", "^NSEI / INR=X", "derived", "equities_global", "price"),
     Instrument("gdx_gold", "GDX / gold ratio (x1000)", "GDX / GC=F", "derived", "gold_miners", "price"),
     Instrument("rsp_spy", "Equal-weight vs cap-weight S&P (RSP/SPY x100)", "RSP / SPY", "derived", "breadth", "price"),
 ]
+
+# Derived diagnostic spreads/ratios kept out of notable/surprises so coverage checks stay focused.
+DIAGNOSTIC_KEYS = frozenset({"bfly_2s5s10s", "sofr_effr", "ust2_effr", "hy_ig_ratio", "ccc_bb", "nifty_usd"})
 
 CORR_KEYS = ["spx", "ndx", "rut", "sx5e", "gold", "gdx", "silver", "copper", "ust10", "real10", "dxy", "wti", "hyg"]
 
@@ -41,6 +50,12 @@ DERIVED_DEPS = {
     "copper_gold": ("copper", "gold"),
     "us2s10s": ("ust10", "ust2"),
     "us3m10y": ("ust10", "ust3m"),
+    "bfly_2s5s10s": ("ust2", "ust5", "ust10"),
+    "sofr_effr": ("sofr", "effr"),
+    "ust2_effr": ("ust2", "effr"),
+    "hy_ig_ratio": ("hy_oas", "ig_oas"),
+    "ccc_bb": ("ccc_oas", "bb_oas"),
+    "nifty_usd": ("nifty", "usdinr"),
     "gdx_gold": ("gdx", "gold"),
     "rsp_spy": ("rsp", "spy"),
 }
@@ -137,6 +152,19 @@ def add_derived(daily: pd.DataFrame) -> pd.DataFrame:
         daily["us2s10s"] = spread("ust10", "ust2")
     if {"ust10", "ust3m"} <= set(daily):
         daily["us3m10y"] = spread("ust10", "ust3m")
+    if {"ust2", "ust5", "ust10"} <= set(daily):
+        tri = daily[["ust2", "ust5", "ust10"]].dropna()
+        daily["bfly_2s5s10s"] = (2.0 * tri["ust5"] - tri["ust2"] - tri["ust10"]).reindex(daily.index)
+    if {"sofr", "effr"} <= set(daily):
+        daily["sofr_effr"] = spread("sofr", "effr")
+    if {"ust2", "effr"} <= set(daily):
+        daily["ust2_effr"] = spread("ust2", "effr")
+    if {"hy_oas", "ig_oas"} <= set(daily):
+        daily["hy_ig_ratio"] = ratio("hy_oas", "ig_oas")
+    if {"ccc_oas", "bb_oas"} <= set(daily):
+        daily["ccc_bb"] = spread("ccc_oas", "bb_oas")
+    if {"nifty", "usdinr"} <= set(daily):
+        daily["nifty_usd"] = ratio("nifty", "usdinr")
     if {"gdx", "gold"} <= set(daily):
         daily["gdx_gold"] = ratio("gdx", "gold", 1000.0)
     if {"rsp", "spy"} <= set(daily):
@@ -411,6 +439,7 @@ def build_snapshot(
     asof: pd.Timestamp,
     patched: dict[str, list[str]] | None = None,
     cfg: dict | None = None,
+    prev_snapshot: dict | None = None,
 ) -> tuple[dict, pd.DataFrame]:
     """Compute the full weekly snapshot. Returns (snapshot dict, weekly closes frame)."""
     from . import analytics  # local import: analytics depends on this module
@@ -465,6 +494,7 @@ def build_snapshot(
     miners = {k: beta(weekly[k], weekly["gold"], asof) for k in ("gdx", "gdxj") if {k, "gold"} <= set(weekly)}
     history = analytics.regime_history(daily, asof)
 
+    screen_keys = [r["key"] for r in screen]
     snapshot = {
         "week": iso_week_label(asof),
         "asof": asof.strftime("%Y-%m-%d"),
@@ -472,11 +502,17 @@ def build_snapshot(
         "groups": groups,
         "instruments": rows,
         "notable": [r["key"] for r in sorted(
-            (r for r in rows if r.get("notable") and r["group"] not in ("regime_inputs", "breadth")), key=lambda r: -abs(r["z_1w"]))],
+            (r for r in rows if r.get("notable") and r["group"] not in ("regime_inputs", "breadth")
+             and r["key"] not in DIAGNOSTIC_KEYS), key=lambda r: -abs(r["z_1w"]))],
         "breadth": {"sectors_up": sum(r["chg_1w"] > 0 for r in sectors), "sectors_total": len(sectors)},
         "decomp_10y": {"nominal_bp": decomp["ust10"], "real_bp": decomp["real10"], "breakeven_bp": decomp["be10"]},
         "curve": curve_snapshots(daily, instruments, asof),
         "correlation": correlation(weekly, units, asof),
+        "corr_breaks": analytics.corr_breaks(weekly, units, asof),
+        "vol": analytics.vol_context(daily, asof),
+        "breadth_internals": analytics.breadth_internals(daily, weekly, asof),
+        "rotation_trails": analytics.rotation_trails(daily, daily["spx"], screen_keys, asof) if "spx" in daily else {},
+        "z_dist": analytics.z_distribution(rows),
         "regime": regime_signals(daily, by_key, asof),
         "regime_history": history,
         "regime_flips": analytics.regime_flips(history),
@@ -487,9 +523,11 @@ def build_snapshot(
             daily, weekly, cfg.get("diversification", {}).get("base", []),
             cfg.get("diversification", {}).get("candidates", []), asof, {r["key"]: r["label"] for r in rows}),
         "watchlist": cfg.get("watchlist", {}),
-        "screen": [r["key"] for r in screen],
+        "screen": screen_keys,
         "miners_beta": miners,
         "prelim": patched,
         "warnings": warnings,
     }
+    snapshot["contradictions"] = analytics.contradictions(snapshot)
+    snapshot["wow_ledger"] = analytics.wow_ledger(snapshot, prev_snapshot)
     return to_jsonable(snapshot), weekly

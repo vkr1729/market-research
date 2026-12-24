@@ -376,7 +376,24 @@ source = "fred"
 group = "rates"
 unit = "yield"
 
+[[instrument]]
+key = "tp10"
+label = "10-year term premium (Kim-Wright)"
+symbol = "THREEFYTP10"
+source = "fred"
+group = "rates"
+unit = "yield"
+
+[[instrument]]
+key = "be5y5y"
+label = "5y5y forward inflation"
+symbol = "T5YIFR"
+source = "fred"
+group = "rates"
+unit = "yield"
+
 # ---------------- Credit ----------------
+# Note: ICE BofA licensing caps FRED BAMLH0A* series to rolling 3 years (no 10y lookbacks).
 [[instrument]]
 key = "ig_oas"
 label = "US IG corporate OAS"
@@ -389,6 +406,22 @@ unit = "spread"
 key = "hy_oas"
 label = "US high-yield OAS"
 symbol = "BAMLH0A0HYM2"
+source = "fred"
+group = "credit"
+unit = "spread"
+
+[[instrument]]
+key = "bb_oas"
+label = "US BB corporate OAS"
+symbol = "BAMLH0A1HYBB"
+source = "fred"
+group = "credit"
+unit = "spread"
+
+[[instrument]]
+key = "ccc_oas"
+label = "US CCC & lower OAS"
+symbol = "BAMLH0A3HYC"
 source = "fred"
 group = "credit"
 unit = "spread"
@@ -448,6 +481,15 @@ key = "wti"
 label = "WTI crude ($/bbl, front fut.)"
 symbol = "CL=F"
 source = "yf"
+group = "context"
+unit = "price"
+
+# FRED H.10 broad trade-weighted USD (lags ~1 week; removes DXY's 57.6% EUR weight).
+[[instrument]]
+key = "broad_usd"
+label = "Broad trade-weighted USD"
+symbol = "DTWEXBGS"
+source = "fred"
 group = "context"
 unit = "price"
 
@@ -671,6 +713,38 @@ source = "yf"
 group = "regime_inputs"
 unit = "price"
 
+[[instrument]]
+key = "move"
+label = "MOVE Index (Treasury vol)"
+symbol = "^MOVE"
+source = "yf"
+group = "regime_inputs"
+unit = "price"
+
+[[instrument]]
+key = "vvix"
+label = "VVIX (vol-of-vol)"
+symbol = "^VVIX"
+source = "yf"
+group = "regime_inputs"
+unit = "price"
+
+[[instrument]]
+key = "vix9d"
+label = "VIX 9-day"
+symbol = "^VIX9D"
+source = "yf"
+group = "regime_inputs"
+unit = "price"
+
+[[instrument]]
+key = "vix6m"
+label = "VIX 6-month"
+symbol = "^VIX6M"
+source = "yf"
+group = "regime_inputs"
+unit = "price"
+
 # ---------------- Watchlist & diversification additions ----------------
 [[instrument]]
 key = "nifty"
@@ -849,4 +923,85 @@ dataset = "gpe5-46if"
 code = "13874A"
 long = "asset_mgr_positions_long"
 short = "asset_mgr_positions_short"
+oi = "open_interest_all"
+
+[[cot]]
+key = "silver_mm"
+label = "Silver: managed money net"
+dataset = "72hh-3qpy"
+code = "084691"
+long = "m_money_positions_long_all"
+short = "m_money_positions_short_all"
+oi = "open_interest_all"
+
+[[cot]]
+key = "copper_mm"
+label = "Copper: managed money net"
+dataset = "72hh-3qpy"
+code = "085692"
+long = "m_money_positions_long_all"
+short = "m_money_positions_short_all"
+oi = "open_interest_all"
+
+[[cot]]
+key = "wti_mm"
+label = "WTI crude: managed money net"
+dataset = "72hh-3qpy"
+code = "067651"
+long = "m_money_positions_long_all"
+short = "m_money_positions_short_all"
+oi = "open_interest_all"
+
+[[cot]]
+key = "ust2_lev"
+label = "2y T-note: leveraged funds net"
+dataset = "gpe5-46if"
+code = "042601"
+long = "lev_money_positions_long"
+short = "lev_money_positions_short"
+oi = "open_interest_all"
+
+[[cot]]
+key = "ust30_lev"
+label = "30y T-bond: leveraged funds net"
+dataset = "gpe5-46if"
+code = "020601"
+long = "lev_money_positions_long"
+short = "lev_money_positions_short"
+oi = "open_interest_all"
+
+[[cot]]
+key = "jpy_lev"
+label = "JPY futures: leveraged funds net"
+dataset = "gpe5-46if"
+code = "097741"
+long = "lev_money_positions_long"
+short = "lev_money_positions_short"
+oi = "open_interest_all"
+
+[[cot]]
+key = "dxy_lev"
+label = "DXY futures: leveraged funds net"
+dataset = "gpe5-46if"
+code = "098662"
+long = "lev_money_positions_long"
+short = "lev_money_positions_short"
+oi = "open_interest_all"
+
+[[cot]]
+key = "ndx_lev"
+label = "Nasdaq 100 e-mini: leveraged funds net"
+dataset = "gpe5-46if"
+code = "209742"
+long = "lev_money_positions_long"
+short = "lev_money_positions_short"
+oi = "open_interest_all"
+
+[[cot]]
+key = "vix_lev"
+label = "VIX futures: leveraged funds net"
+dataset = "gpe5-46if"
+code = "1170E1"
+long = "lev_money_positions_long"
+short = "lev_money_positions_short"
 oi = "open_interest_all"

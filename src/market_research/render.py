@@ -33,9 +33,9 @@ WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
 ALLOWED_MD_TAGS = {
     "p", "br", "hr", "strong", "b", "em", "i", "code", "pre", "blockquote",
     "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "a",
-    "table", "thead", "tbody", "tr", "th", "td", "sup", "sub", "del", "s", "span", "div",
+    "table", "thead", "tbody", "tr", "th", "td", "sup", "sub", "del", "s", "span", "div", "abbr",
 }
-ALLOWED_MD_ATTRS = {"a": {"href", "title"}, "th": {"align"}, "td": {"align"}}
+ALLOWED_MD_ATTRS = {"a": {"href", "title"}, "abbr": {"title"}, "th": {"align"}, "td": {"align"}}
 ALLOWED_URL_SCHEMES = {"http", "https"}
 
 
@@ -60,6 +60,7 @@ def clean_html(raw_html: str) -> str:
         clean_content_tags={"script", "style"},
     )
 
+
 # narrative.md "## Heading" -> section id. First keyword match wins, so order matters.
 NARRATIVE_SECTIONS = [
     ("thesis", ("thesis",)),
@@ -82,39 +83,47 @@ REQUIRED_SECTIONS = ["thesis", "brief", "timeline", "transmission", "watchlist",
                      "macro", "regime", "equities", "tech", "setups", "metals", "deepdive", "calendar", "sources"]
 
 CHART_TITLES = {
-    "week_context": "This week in context: last ~6 weeks, daily, with the story's events marked",
-    "equities": "Major indices, last 52 weeks (rebased to 100)",
-    "breadth": "Breadth: equal-weight vs cap-weight S&P 500, 2 years",
-    "tech_1w": "Top tech stocks — 1-week change",
-    "tech_1y": "AI mega-caps, last 52 weeks (rebased to 100)",
-    "rotation": "Rotation map: 13-week vs 4-week strength vs the S&P 500 (colour = setup)",
-    "miners": "GDX, GDXJ and gold, last 52 weeks (rebased to 100)",
-    "gdx_gold": "GDX / gold ratio, 2 years (rising = miners beating the metal)",
-    "gold_real": "Gold vs 10-year real yield (inverted), 2 years",
-    "gold_silver": "Gold / silver ratio, 2 years",
-    "copper_gold": "Copper/gold ratio vs 10-year yield, 2 years",
-    "curve": "US Treasury curve: now vs 1W / 1M / 1Y ago",
-    "decomp": "What moved the 10-year this week",
-    "credit": "Corporate credit spreads (OAS), 2 years",
-    "corr": "Correlation of weekly moves, last 26 weeks",
-    "fed_path": "Fed path priced by futures: average policy rate by month",
-    "regime_history": "Regime score by week vs the S&P 500",
-    "cot_gold_mm": "Gold: managed-money net position (% of open interest), 3 years",
-    "cot_ust10_lev": "10y T-note: leveraged-fund net position (% of OI), 3 years",
-    "cot_es_lev": "S&P e-mini: leveraged-fund net position (% of OI), 3 years",
-    "cot_es_am": "S&P e-mini: asset-manager net position (% of OI), 3 years",
-    "funding": "Overnight funding: SOFR − IORB (bp, hollow = turn/tax) & SRF accepted ($B)",
-    "reserves_gdp": "Bank reserves as % of nominal GDP (lagged BEA Advance)",
-    "net_liquidity": "Fed Net Liquidity (WALCL − WDTGAL − WLRRAL, Wednesday levels)",
-    "curve_2s10s": "2s10s Treasury curve spread (bp), 2 years",
-    "gold_fv": "Gold 6-month (Δ26w) real move vs 2010–2021 model (%)",
-    "gold_fv_level": "Gold vs Pre-2022 Macro Benchmark (DXY + real 10Y, CPI-adjusted 2010–2021 fit)",
-    "gold_dxy": "Gold (CPI-adjusted) vs US Dollar Index (inverted), ~4 years",
+    "week_context": "6-week daily cross-asset tape with dated event markers (Equities / Rates & FX / Stress & Metals)",
+    "z_dist": "Universe 1W z-score dispersion (trailing 52w σ; dashed ±2σ)",
+    "equities": "Major indices, last 52 weeks (rebased = 100)",
+    "breadth": "Breadth: RSP / SPY × 100 (2y)",
+    "breadth_internals": "Breadth internals: % > 50d / > 200d (12w path & group snapshot)",
+    "tech_1w": "Mega-cap tech — 1W Δ (%)",
+    "tech_1y": "AI mega-caps, last 52 weeks (rebased = 100)",
+    "rotation": "RRG rotation map: RS 13w vs RS 4w vs SPX (4w breadcrumb trails)",
+    "miners": "GDX, GDXJ and gold, last 52 weeks (rebased = 100)",
+    "gdx_gold": "GDX / gold ratio × 1000 (2y)",
+    "gold_real": "Gold vs 10y real yield (inverted, 2y)",
+    "gold_silver": "Gold / silver ratio (2y)",
+    "copper_gold": "Copper / gold ratio vs UST 10y (2y)",
+    "curve": "US Treasury curve snapshots & Δ1W / Δ1M tenor changes (bp)",
+    "decomp": "10y decomposition: nominal = real + breakeven (1W Δ, bp)",
+    "credit": "Corporate credit OAS (IG / BB / HY, 2y)",
+    "corr": "26w rolling return correlation matrix",
+    "corr_regimes": "Correlation-regime shifts: 26w ρ(SPX, UST10), ρ(Gold, Real10) & 52w β(GDX, Gold)",
+    "fed_path": "CBOT 30-day fed funds futures: implied policy path",
+    "regime_history": "Regime score (−8…+8) vs S&P 500 (52w)",
+    "regime_heatmap": "Regime cascade heatmap: signal state by week (trailing 12 Fridays)",
+    "vol_panel": "Vol surface & VRP: VIX vs SPX RV20 (+ MOVE) & VIX/VIX3M ratio",
+    "cot_gold_mm": "Gold: managed-money net pos. (% OI, 3y)",
+    "cot_ust10_lev": "10y T-note: leveraged-fund net pos. (% OI, 3y)",
+    "cot_es_lev": "S&P e-mini: leveraged-fund net pos. (% OI, 3y)",
+    "cot_es_am": "S&P e-mini: asset-manager net pos. (% OI, 3y)",
+    "cot_phase": "CFTC Δ4w positioning vs 4w underlying move (quadrant phase)",
+    "funding": "Funding plumbing: SOFR − IORB (bp), SRF accepted ($B) & dispersion",
+    "reserves_gdp": "Reserves / nominal GDP (%, H.4.1 weekly avg vs lagged BEA GDP)",
+    "net_liquidity": "Fed Net Liquidity: WALCL − WDTGAL − WLRRAL ($T)",
+    "curve_2s10s": "2s10s Treasury curve spread (bp, 2y)",
+    "gold_fv": "Gold Δ26w real-return OLS vs 2010–21 fit (%)",
+    "gold_waterfall": "Gold Δ26w factor attribution waterfall (pp)",
+    "gold_fv_level": "Gold vs Pre-2022 Macro Benchmark (DXY + real 10Y, constant $)",
+    "gold_dxy": "Gold (CPI-adjusted $/oz) vs DXY (inverted, ~4y)",
 }
 
 LIST_ITEM = re.compile(r"^\s*([-*+]|\d+\.)\s")
 SHORTCODE = re.compile(r"^\s*\{\{chart:([^}|]+)(?:\|([^}]*))?\}\}\s*$")
 ISO_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+THREAD_SEVERITY = {"resolved": 0, "fading": 1, "stable": 2, "building": 3, "escalating": 4}
 
 
 # ---------------- markdown helpers ----------------
@@ -212,7 +221,7 @@ def _v(x):
     """Template values may be missing (jinja Undefined) or NaN; treat both as None."""
     if isinstance(x, Undefined):
         return None
-    if isinstance(x, float) and math.isnan(x):
+    if isinstance(x, float) and (math.isnan(x) or math.isinf(x)):
         return None
     return x
 
@@ -284,8 +293,13 @@ def trend_tag(row: dict) -> str:
     return "Recovering" if v50 > 0 else "Downtrend"
 
 
+def sort_key_num(val) -> str:
+    v = _v(val)
+    return "" if v is None else f"{float(v):.6f}"
+
+
 def sparkline(values: list[float | None], width: int = 140, height: int = 34) -> str:
-    pts = [v for v in values if v is not None and not (isinstance(v, float) and math.isnan(v))]
+    pts = [v for v in values if v is not None and not (isinstance(v, float) and (math.isnan(v) or math.isinf(v)))]
     if len(pts) < 2:
         return ""
     lo, hi = min(pts), max(pts)
@@ -295,7 +309,151 @@ def sparkline(values: list[float | None], width: int = 140, height: int = 34) ->
     trend = "up" if pts[-1] >= pts[0] else "dn"
     return (f'<svg class="spark {trend}" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
             f'aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="1.6" '
-            f'points="{coords}"/></svg>')
+            f'stroke-linecap="round" stroke-linejoin="round" points="{coords}"/></svg>')
+
+
+# ---------------- cockpit / storytelling helpers ----------------
+def _pct_52w(row: dict) -> float | None:
+    last, lo, hi = _v(row.get("last")), _v(row.get("lo_52w")), _v(row.get("hi_52w"))
+    if last is None or lo is None or hi is None or hi <= lo:
+        return None
+    return max(0.0, min(100.0, (last - lo) / (hi - lo) * 100.0))
+
+
+def _scorecard_matrix(keys: list[str], by_key: dict, weekly: pd.DataFrame) -> list[dict]:
+    out = []
+    for k in keys:
+        r = by_key.get(k)
+        if not r:
+            continue
+        sp = sparkline(list(weekly[k].dropna().tail(12)), width=78, height=22) if k in weekly else ""
+        z = _v(r.get("z_1w"))
+        heat = "heat-hi" if (z is not None and abs(z) >= 2.0) else ("heat-md" if (z is not None and abs(z) >= 1.5) else "")
+        out.append({"row": r, "pct_52w": _pct_52w(r), "spark_12w": sp, "heat": heat})
+    return out
+
+
+def _wow_fallback(snapshot: dict, prev_snap: dict | None) -> list[dict]:
+    """Lightweight WoW State-Change Ledger when snapshot.json has no precomputed wow_ledger."""
+    if not isinstance(prev_snap, dict):
+        return []
+    rows: list[dict] = []
+    pr, cr = prev_snap.get("regime") or {}, snapshot.get("regime") or {}
+    if cr.get("score") is not None and pr.get("score") is not None:
+        d = int(cr["score"]) - int(pr["score"])
+        flips = len(snapshot.get("regime_flips") or [])
+        rows.append({
+            "metric": "Market regime",
+            "prev": f"{pr.get('label', '–')} ({pr['score']:+d})",
+            "cur": f"{cr.get('label', '–')} ({cr['score']:+d})",
+            "delta": f"{d:+d}",
+            "note": f"{flips} flip(s)" if flips else "unchanged",
+            "tone": "up" if d > 0 else ("dn" if d < 0 else "flat"),
+        })
+    pl, cl = prev_snap.get("liquidity") or {}, snapshot.get("liquidity") or {}
+    if cl.get("score") is not None and pl.get("score") is not None:
+        d = int(cl["score"]) - int(pl["score"])
+        rows.append({
+            "metric": "Liquidity plumbing",
+            "prev": f"{pl.get('label', '–')} ({pl['score']:+d})",
+            "cur": f"{cl.get('label', '–')} ({cl['score']:+d})",
+            "delta": f"{d:+d}",
+            "note": (cl.get("curve_regime") or {}).get("label", ""),
+            "tone": "up" if d > 0 else ("dn" if d < 0 else "flat"),
+        })
+    p_by = {r["key"]: r for r in prev_snap.get("instruments", []) if isinstance(r, dict) and r.get("key")}
+    c_by = {r["key"]: r for r in snapshot.get("instruments", []) if isinstance(r, dict) and r.get("key")}
+    for k, label in (("spx", "S&P 500"), ("ust10", "UST 10Y"), ("us2s10s", "2s10s spread"),
+                     ("hy_oas", "HY OAS"), ("vix", "VIX"), ("dxy", "DXY"), ("gold", "Gold"), ("gdx", "GDX"), ("nifty", "Nifty 50")):
+        p, c = p_by.get(k), c_by.get(k)
+        if not p or not c or _v(c.get("last")) is None or _v(p.get("last")) is None:
+            continue
+        unit = c.get("unit", "price")
+        chg = _v(c.get("chg_1w"))
+        rows.append({
+            "metric": label,
+            "prev": fmt_level(p),
+            "cur": fmt_level(c),
+            "delta": fmt_chg(chg, unit),
+            "note": fmt_z(c.get("z_1w")),
+            "tone": chg_class(chg, unit),
+        })
+    return rows
+
+
+def _thread_ribbons(threads: list[dict]) -> tuple[list[str], list[dict]]:
+    if not threads:
+        return [], []
+    all_weeks: list[str] = sorted({
+        str(u.get("week"))
+        for t in threads if isinstance(t, dict)
+        for u in (t.get("updates") or []) if isinstance(u, dict) and u.get("week")
+    })
+    recent_weeks = all_weeks[-6:]
+    enriched = []
+    for t in threads:
+        if not isinstance(t, dict):
+            continue
+        ups = [u for u in (t.get("updates") or []) if isinstance(u, dict)]
+        by_w = {str(u.get("week")): str(u.get("status", "stable")) for u in ups if u.get("week")}
+        ribbon = [{"week": w, "short": w[-3:], "status": by_w.get(w)} for w in recent_weeks]
+        prev_st = ups[-2].get("status") if len(ups) >= 2 else None
+        cur_st = t.get("status") or (ups[-1].get("status") if ups else "stable")
+        delta_tag = None
+        if len(ups) == 1:
+            delta_tag = "new"
+        elif prev_st and prev_st != cur_st:
+            p_sev = THREAD_SEVERITY.get(prev_st, 2)
+            c_sev = THREAD_SEVERITY.get(cur_st, 2)
+            if c_sev > p_sev:
+                delta_tag = "escalated"
+            elif c_sev < p_sev:
+                delta_tag = "cooled"
+        enriched.append(t | {"ribbon": ribbon, "prev_status": prev_st, "delta_tag": delta_tag})
+    return recent_weeks, enriched
+
+
+def _fc_accountability(fc: dict | None, fc_scores: dict | None, fc_last: list[dict]) -> dict | None:
+    if not fc_scores and not fc_last:
+        return None
+    sm = (fc_scores or {}).get("summary") or {}
+    by_driver = (fc_scores or {}).get("by_driver") or {}
+    weakest_driver = None
+    weakest_brier = None
+    for drv, stats in by_driver.items():
+        if isinstance(stats, dict) and stats.get("n") and _v(stats.get("brier")) is not None:
+            b = float(stats["brier"])
+            if weakest_brier is None or b > weakest_brier:
+                weakest_brier = b
+                weakest_driver = drv
+    last_hits = sum(1 for r in fc_last if r.get("hit")) if fc_last else None
+    tight_inv = 0
+    if isinstance(fc, dict):
+        for c in fc.get("calls") or []:
+            inv = str(c.get("invalidation") or "")
+            if inv and ("1σ" in inv or "sigma" in inv.lower() or "close " in inv.lower()):
+                tight_inv += 1
+    if not sm.get("n") and not fc_last:
+        return {
+            "total_n": 0,
+            "pending": (fc_scores or {}).get("pending", 0),
+            "last_hits": None,
+            "last_n": 0,
+            "active_calls": len((fc or {}).get("calls") or []),
+            "tight_inv": tight_inv,
+        }
+    return {
+        "total_n": int(sm.get("n") or 0),
+        "hit": _v(sm.get("hit")),
+        "skill_base": _v(sm.get("skill_base")),
+        "skill_mom": _v(sm.get("skill_mom")),
+        "pending": int((fc_scores or {}).get("pending") or 0),
+        "last_hits": last_hits,
+        "last_n": len(fc_last),
+        "weakest_driver": weakest_driver.replace("_", " ") if weakest_driver else None,
+        "weakest_brier": weakest_brier,
+        "tight_inv": tight_inv,
+    }
 
 
 # ---------------- week discovery ----------------
@@ -417,11 +575,14 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
     idx = weeks.index(week_dir.name) if week_dir.name in weeks else -1
     prev_week = weeks[idx - 1] if idx > 0 else None
     next_week = weeks[idx + 1] if 0 <= idx < len(weeks) - 1 else None
+    prev_snap = read_json(reports / prev_week / "snapshot.json") if prev_week else None
 
-    threads = read_json(week_dir / "threads.json")
+    threads_raw = read_json(week_dir / "threads.json")
     threads_carried = False
-    if threads is None and prev_week:
-        threads, threads_carried = read_json(reports / prev_week / "threads.json"), True
+    if threads_raw is None and prev_week:
+        threads_raw, threads_carried = read_json(reports / prev_week / "threads.json"), True
+    thread_weeks, thread_rows = _thread_ribbons((threads_raw or {}).get("threads", []))
+
     watch = read_json(week_dir / "watch.json", {}) or {}
     wl = snapshot.get("watchlist") or {}
 
@@ -444,35 +605,52 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
         fc_grid = list(grid.items())
     prev_asof = (pd.Timestamp(snapshot["asof"]) - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
     fc_last = [r for r in (fc_scores or {}).get("resolved", []) if r.get("issued") == prev_asof and r["horizon"] == "1W"]
+    fc_acct = _fc_accountability(fc, fc_scores, fc_last)
+
+    wow_ledger = snapshot.get("wow_ledger")
+    if not isinstance(wow_ledger, list):
+        wow_ledger = _wow_fallback(snapshot, prev_snap)
+
+    liq = snapshot.get("liquidity")
+    sofr_rates = snapshot.get("sofr_rates") or (liq.get("sofr_rates") if isinstance(liq, dict) else None)
+    pos_list = snapshot.get("positioning", [])
+    cot_phase_rows = [p for p in pos_list if isinstance(p, dict) and p.get("quadrant")]
 
     deep_heading = sections.get("deepdive", {}).get("heading", "Deep dive")
     deep_title = deep_heading.split(":", 1)[1].strip() if ":" in deep_heading else ""
-    macro_charts = len(({"fed_path", "curve", "credit", "funding", "reserves_gdp"} & set(figs)) | story.section_charts.get("macro", set()))
-    regime_charts = len(({"regime_history"} & set(figs)) | story.section_charts.get("regime", set()))
-    eq_charts = len(({"equities", "breadth", "tech_1w", "tech_1y", "rotation"} & set(figs))
-                    | story.section_charts.get("equities", set())
-                    | story.section_charts.get("tech", set())
-                    | story.section_charts.get("setups", set()))
-    metals_charts = len(({"gold_real", "miners", "gdx_gold", "cot_gold_mm", "gold_fv"} & set(figs))
-                        | story.section_charts.get("metals", set()))
-    macro_tables = 3 if isinstance(snapshot.get("liquidity"), dict) else 2
+    macro_set = ({"fed_path", "curve", "credit", "funding", "reserves_gdp", "cot_phase"} & set(figs))
+    regime_set = ({"regime_history", "regime_heatmap", "vol_panel", "corr_regimes"} & set(figs))
+    eq_set = ({"equities", "breadth", "breadth_internals", "tech_1w", "tech_1y", "rotation"} & set(figs))
+    metals_set = ({"gold_real", "miners", "gdx_gold", "cot_gold_mm", "gold_fv", "gold_waterfall"} & set(figs))
+    builtin_rendered = (
+        {"week_context", "z_dist", "net_liquidity", "curve_2s10s", "gold_fv_level", "gold_dxy", "corr", "gold_silver", "copper_gold"}
+        | macro_set | regime_set | eq_set | metals_set
+    )
+    deep_extra = story.section_charts.get("deepdive", set()) - builtin_rendered
+    macro_charts = len(macro_set | (story.section_charts.get("macro", set()) - builtin_rendered))
+    regime_charts = len(regime_set | (story.section_charts.get("regime", set()) - builtin_rendered))
+    eq_charts = len(eq_set | (story.section_charts.get("equities", set()) - builtin_rendered)
+                    | (story.section_charts.get("tech", set()) - builtin_rendered)
+                    | (story.section_charts.get("setups", set()) - builtin_rendered))
+    metals_charts = len(metals_set | (story.section_charts.get("metals", set()) - builtin_rendered))
+    macro_tables = 3 if isinstance(liq, dict) else 2
     section_minutes = {
         "onepage": minutes(story.words("thesis") + story.words("brief") + story.words("timeline")
-                           + story.words("transmission"), 1 + bool(mind_src) + bool(causal_src), 2),
+                           + story.words("transmission"), 1 + int("z_dist" in figs) + bool(mind_src) + bool(causal_src), 2),
         "watchlist": minutes(story.words("watchlist") + story.words("diversification"), 0, 2),
         "macro": minutes(story.words("macro"), macro_charts, macro_tables),
         "regime": minutes(story.words("regime"), regime_charts, 1),
         "equities": minutes(story.words("equities") + story.words("tech") + story.words("setups"), eq_charts, 3),
         "metals": minutes(story.words("metals"), metals_charts, 1),
-        "deepdive": minutes(story.words("deepdive"), len(story.section_charts.get("deepdive", set()))),
+        "deepdive": minutes(story.words("deepdive"), len(deep_extra)),
         "threads": minutes(sum(len((t.get("updates") or [{}])[-1].get("text", "").split())
-                               for t in (threads or {}).get("threads", [])), 0, 0),
+                               for t in thread_rows), 0, 0),
         "calendar": minutes(story.words("calendar"), 0, 1),
     }
 
     env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "j2"]))
     env.filters.update(level=fmt_level, chg=fmt_chg, cls=chg_class, z=fmt_z, pct=fmt_pct, num=fmt_num,
-                       wlevel=fmt_watch_level, dist=fmt_distance, trend=trend_tag)
+                       wlevel=fmt_watch_level, dist=fmt_distance, trend=trend_tag, sortnum=sort_key_num)
     env.globals.update(figure=figure_html, titles=CHART_TITLES, spark_svg=sparkline)
     tpl = env.get_template("dashboard.html.j2")
 
@@ -486,6 +664,7 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
         s=snapshot, groups=groups, group_labels=snapshot["groups"]["labels"], group_order=snapshot["groups"]["order"],
         by_key=by_key, units=units,
         scorecard=[by_key[k] for k in SCORECARD if k in by_key],
+        scorecard_matrix=_scorecard_matrix(SCORECARD, by_key, weekly),
         surprises=[by_key[k] for k in snapshot.get("surprises", []) if k in by_key],
         screen=analytics.sector_view(rows),
         regime=snapshot.get("regime"), flips={f["name"]: f for f in snapshot.get("regime_flips", [])},
@@ -497,22 +676,29 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
         deep_title=deep_title, used=story.used,
         watchlist_featured=[by_key[k] for k in wl.get("featured", []) if k in by_key],
         watchlist_rows=[by_key[k] for k in wl.get("rows", []) if k in by_key],
-        spark=spark, threads=(threads or {}).get("threads", []), threads_carried=threads_carried,
+        spark=spark, threads=thread_rows, thread_weeks=thread_weeks, threads_carried=threads_carried,
         watch_next=analytics.watch_distance(watch.get("items", []), by_key, units),
         scorecard_prev=snapshot.get("watch_scorecard", {}),
-        positioning={p["key"]: p for p in snapshot.get("positioning", [])},
+        positioning={p["key"]: p for p in pos_list if isinstance(p, dict) and p.get("key")},
+        cot_phase_rows=cot_phase_rows,
         macro=snapshot.get("macro", []), fed=snapshot.get("fed_path"),
-        liquidity=snapshot.get("liquidity"), gold_fv=snapshot.get("gold_fv"),
+        liquidity=liq, sofr_rates=sofr_rates, gold_fv=snapshot.get("gold_fv"),
+        vol_context=snapshot.get("vol") or snapshot.get("vol_context"),
+        corr_breaks=snapshot.get("corr_breaks"),
+        breadth_internals=snapshot.get("breadth_internals"),
+        contradictions=snapshot.get("contradictions") or [],
+        wow_ledger=wow_ledger,
         divers=snapshot.get("diversification", {}),
         minutes=section_minutes, total_minutes=sum(section_minutes.values()),
         prev_week=prev_week, next_week=next_week, playbook=playbook_html,
         plotly_url=charts.PLOTLYJS_URL, plotly_sri=charts.PLOTLYJS_SRI, unknown_shortcodes=story.unknown_shortcodes,
         mind_src=mind_src, causal_src=causal_src, causal_events=causal_events, causal_mapped=bool(smap.get("causal")),
         mermaid_url=MERMAID_URL, mermaid_sri=MERMAID_SRI,
-        fc=fc, fc_grid=fc_grid, fc_scores=fc_scores, fc_last=fc_last, fc_horizons=list(forecast.HORIZONS),
-        fc_conf=forecast.confidence,
+        fc=fc, fc_grid=fc_grid, fc_scores=fc_scores, fc_last=fc_last, fc_acct=fc_acct,
+        fc_horizons=list(forecast.HORIZONS), fc_conf=forecast.confidence,
     )
-    fig_json = {k: charts.to_json(f) for k, f in figs.items()}
+    serialize_ids = builtin_rendered | story.used
+    fig_json = {k: charts.to_json(f) for k, f in figs.items() if k in serialize_ids}
     return tpl, fig_json, ctx
 
 

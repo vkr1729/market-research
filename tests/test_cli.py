@@ -82,6 +82,7 @@ def test_cli_fetch_and_forecast_commands(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sources, "fetch_cot", lambda *a: (_ for _ in ()).throw(RuntimeError("cot down")))
     monkeypatch.setattr(sources, "fetch_fred_liquidity", lambda *a, **kw: pd.DataFrame())
     monkeypatch.setattr(sources, "fetch_nyfed_srf", lambda *a, **kw: pd.DataFrame(columns=["accepted_b"]))
+    monkeypatch.setattr(sources, "fetch_nyfed_sofr_rates", lambda *a, **kw: pd.DataFrame(columns=sources.SOFR_RATES_COLS))
     monkeypatch.setattr(sources, "fetch_gold_macro_history", lambda *a, **kw: {
         "gold": pd.Series(dtype="float64"), "dxy": pd.Series(dtype="float64"),
         "real10": pd.Series(dtype="float64"), "cpi": pd.Series(dtype="float64"),

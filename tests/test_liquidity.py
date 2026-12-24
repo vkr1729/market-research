@@ -356,6 +356,34 @@ def test_populated_render_all_6_charts_and_public_isolation(tmp_path, sample_w48
     assert "Mid-week pulse" not in outs[1].read_text()
 
 
+def test_readability_warnings_soft_and_targeted():
+    prose = (
+        "## Thesis\n"
+        "A short thesis keeps the takeaway crystal clear.\n\n"
+        "## Macro & the Fed\n"
+        "SOFR moved up sharply alongside OAS and CDS without any explanation anywhere in the opening sentence, "
+        "and furthermore the entire discussion stretched far beyond thirty-two words with extra clauses piled on top of one another.\n"
+        "- Dense aside bullet (a) (b) (c).\n"
+        "This paragraph packs $1,000 and $2,000 and $3,000 and $4,000 and $5,000 and $6,000 and $7,000 and "
+        "$8,000 and $9,000 and $10,000 and $11,000 and $12,000 and $13,000.\n"
+    )
+    warns = check.readability_warnings(prose)
+    joined = " | ".join(warns)
+    assert "Average sentence" in joined
+    assert "exceed 32 words" in joined
+    assert "parenthetical" in joined
+    assert "12 figures" in joined
+    assert "Define unusual term" not in joined
+
+    clean = (
+        "## Macro & the Fed\n"
+        "Stocks rose while bond yields climbed. "
+        "High-yield OAS (extra yield corporate bonds pay over Treasuries) tightened slightly. "
+        "Overnight banks stayed calm.\n"
+    )
+    assert check.readability_warnings(clean) == []
+
+
 def test_twist_curve_and_gdp_band_without_wresbal():
     asof = pd.Timestamp("2026-12-18")
     idx = pd.bdate_range("2026-08-01", "2026-12-18")
@@ -395,7 +423,7 @@ def test_gold_date_index_simple_rmse_pure_oos_and_gap_safety():
     assert base is not None
     # latest CPI aligned with merged row -> real == nominal
     assert base["level_fit"]["current_actual_real"] == pytest.approx(base["level_fit"]["current_actual"], rel=1e-9)
-    assert "structural central-bank buying" in base["caveat"]
+    assert "central-bank buying" in base["caveat"]
     assert f"{base['gold_inr']['usd_1w']:+.2f}" in base["known_pcts"]
     assert f"{base['gold_inr']['usd_ytd']:+.2f}" in base["known_pcts"]
 

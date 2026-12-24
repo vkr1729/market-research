@@ -91,8 +91,18 @@ def facts_text(s: dict) -> str:
     if s.get("positioning"):
         out.append("## Positioning (CFTC)")
         for p in s["positioning"]:
+            extra = []
+            if p.get("chg_4w_pct_oi") is not None:
+                extra.append(f"4w {p['chg_4w_pct_oi']:+.1f} pts")
+            if p.get("z_3y") is not None:
+                extra.append(f"z3y {p['z_3y']:+.2f}")
+            if p.get("quadrant"):
+                pu = "bp" if p.get("price_unit") == "yield" else "%"
+                px = f" ({p['price_chg_4w']:+.1f}{pu})" if p.get("price_chg_4w") is not None else ""
+                extra.append(f"{p['quadrant']}{px}")
+            ext_s = (" | " + ", ".join(extra)) if extra else ""
             out.append(f"- {p['label']}: {p['net_pct_oi']:+.1f}% of OI ({p['chg_1w_pct_oi']:+.1f} pts w/w), "
-                       f"3y percentile {p['pctile_3y']:.0f}, as of {p['date']}")
+                       f"3y pctile {p['pctile_3y']:.0f}, as of {p['date']}{ext_s}")
         out.append("")
     liq = s.get("liquidity")
     if isinstance(liq, dict):
@@ -114,6 +124,15 @@ def facts_text(s: dict) -> str:
         if any(h.get("score") is not None for h in h8):
             out.append("- 8w score path: " + ", ".join(
                 f"{h['week_end'][5:]} {h['score']:+d}" if h.get("score") is not None else f"{h['week_end'][5:]} n/a" for h in h8))
+        sr = s.get("sofr_rates") or {}
+        srl = sr.get("latest") if isinstance(sr.get("latest"), dict) else None
+        if srl:
+            turn_s = f" ({srl['turn_tag']})" if srl.get("turn_tag") else (" (turn)" if srl.get("is_turn") else "")
+            out.append(
+                f"- SOFR/TGCR ({sr.get('latest_date') or 'latest'}): p99−p1 {_f(srl.get('sofr_disp_bp'), '{:.0f}')}bp"
+                f" (P{_f(srl.get('disp_pctile_1y'), '{:.0f}')}), SOFR−TGCR {_f(srl.get('sofr_tgcr_bp'), '{:+.0f}')}bp,"
+                f" vol ${_f(srl.get('sofr_vol_b'), '{:,.0f}')}B{turn_s}"
+            )
         out.append("")
     gfv = s.get("gold_fv")
     if isinstance(gfv, dict):
@@ -121,15 +140,23 @@ def facts_text(s: dict) -> str:
         out.append(f"## Gold macro benchmark (2010–2021 real-price OLS, CPI through {gfv.get('cpi_date')})")
         c26 = gfv.get("chg26w_fit")
         if c26:
+            attr = c26.get("attribution") or {}
+            attr_txt = (
+                f" | attr int {_f(attr.get('intercept_pct'), '{:+.2f}')}%"
+                f", DXY {_f(attr.get('dxy_pct'), '{:+.2f}')}%"
+                f", real10 {_f(attr.get('real10_pct'), '{:+.2f}')}%"
+                f", attr resid {_f(attr.get('residual_pct'), '{:+.2f}')}%"
+                if attr else ""
+            )
             out.append(f"- Δ26w check (R² {_f(c26.get('r2'), '{:.2f}')}, OOS RMSE {_f(c26.get('oos_rmse_pct'), '{:.1f}')}%):"
                        f" actual {_f(c26.get('actual_26w_pct'), '{:+.2f}')}%"
-                       f" vs model {_f(c26.get('pred_26w_pct'), '{:+.2f}')}% (residual {_f(c26.get('residual_26w_pct'), '{:+.2f}')}%)")
+                       f" vs model {_f(c26.get('pred_26w_pct'), '{:+.2f}')}% (residual {_f(c26.get('residual_26w_pct'), '{:+.2f}')}%){attr_txt}")
         ood = (f" [OUT OF DOMAIN: real 10Y {_f(lf.get('current_real10'), '{:.2f}')}% outside 2010–2021 range "
                f"{_f(lf.get('train_real10_min'), '{:.2f}')}%..{_f(lf.get('train_real10_max'), '{:.2f}')}%]"
                if lf.get("out_of_domain") else "")
-        out.append(f"- Constant-$ gold ${_f(lf.get('current_actual_real'), '{:,.0f}')} vs benchmark ${_f(lf.get('current_benchmark'), '{:,.0f}')}"
-                   f" | residual {_f(lf.get('residual_pct'), '{:+.2f}')}% (R² {_f(lf.get('r2'), '{:.2f}')}, ρ₁ {_f(lf.get('rho1'), '{:.2f}')},"
-                   f" in-sample autocorr. SD {_f(lf.get('resid_sd_pct'), '{:.1f}')}%, OOS RMSE {_f(lf.get('oos_rmse_pct'), '{:.1f}')}%){ood}")
+        out.append(f"- Real gold ${_f(lf.get('current_actual_real'), '{:,.0f}')} vs 2010–2021 benchmark ${_f(lf.get('current_benchmark'), '{:,.0f}')}"
+                   f" | residual {_f(lf.get('residual_pct'), '{:+.2f}')}% (R² {_f(lf.get('r2'), '{:.2f}')}, OOS RMSE {_f(lf.get('oos_rmse_pct'), '{:.1f}')}%,"
+                   f" ρ₁ {_f(lf.get('rho1'), '{:.2f}')}, autocorr. SD {_f(lf.get('resid_sd_pct'), '{:.1f}')}%){ood}")
         ginr = gfv.get("gold_inr")
         if ginr:
             out.append(f"- Gold in INR: 1W {_f(ginr.get('inr_1w'), '{:+.2f}')}% (USD {_f(ginr.get('usd_1w'), '{:+.2f}')}%)"
@@ -147,6 +174,46 @@ def facts_text(s: dict) -> str:
         out.append("## Miner beta to gold (52w): " + ", ".join(f"{k} {v:.2f}x" for k, v in s["miners_beta"].items() if v is not None))
     b = s.get("breadth", {})
     out.append(f"## Sector breadth: {b.get('sectors_up')} of {b.get('sectors_total')} sectors up on the week")
+    bi = s.get("breadth_internals") or {}
+    if bi.get("buckets"):
+        parts = []
+        for nm in ("sectors", "industries", "megacaps"):
+            bk = bi["buckets"].get(nm)
+            if bk:
+                parts.append(f"{nm}: >50d {_f(bk.get('pct_50d'), '{:.0f}%')} ({_f(bk.get('pct_50d_4w_chg'), '{:+.0f}pp')})"
+                             f", >200d {_f(bk.get('pct_200d'), '{:.0f}%')} ({_f(bk.get('pct_200d_4w_chg'), '{:+.0f}pp')})")
+        if parts:
+            out.append("- internals (4w Δ): " + " | ".join(parts))
+        out.append(f"- 1W sector disp: SD {_f(bi.get('sector_disp_sd'), '{:.2f}%')}, MAD {_f(bi.get('sector_disp_mad'), '{:.2f}%')}"
+                   f" | avg 13w pairwise corr {_f(bi.get('avg_sector_corr_13w'), '{:.2f}')}"
+                   f" | ETF 52w Hi−Lo {_f(bi.get('etf_net_hilo'), '{:+d}')} ({bi.get('etf_hi_52w', 0)}/{bi.get('etf_lo_52w', 0)} of {bi.get('etf_universe_n', 0)})")
+    vol = s.get("vol") or {}
+    if vol.get("vix") is not None or vol.get("rv20") is not None:
+        gbits = [f"{k.upper()} {_f(v.get('last'), '{:.1f}')} ({_f(v.get('chg_1w_pts'), '{:+.1f}')} w/w, P{_f(v.get('pctile_52w'), '{:.0f}')})"
+                 for k, v in (vol.get("gauges") or {}).items() if k in ("vix9d", "vix6m", "move", "vvix")]
+        gtxt = (" | " + ", ".join(gbits)) if gbits else ""
+        out.append(f"## Vol & VRP: VIX {_f(vol.get('vix'), '{:.1f}')}, RV20 {_f(vol.get('rv20'), '{:.1f}')},"
+                   f" VRP {_f(vol.get('vrp'), '{:+.1f}')}, VIX/VIX3M {_f(vol.get('vix_vix3m_last'), '{:.2f}')}{gtxt}")
+    cb = (s.get("corr_breaks") or {}).get("breaks") or []
+    if cb:
+        out.append("## Correlation breaks (13w vs prior 52w, |Δz|≥2.0)")
+        for p in cb[:8]:
+            out.append(f"- {p['a']}/{p['b']}: {p['corr_13w']:+.2f} vs {p['corr_52w']:+.2f} (Δz {p['fisher_z']:+.2f})")
+    zd = s.get("z_dist") or {}
+    if zd.get("n"):
+        out.append(f"## Universe z-score dist (n={zd['n']}): median {_f(zd.get('median'), '{:+.2f}')},"
+                   f" IQR {_f(zd.get('iqr'), '{:.2f}')}, ≥+2σ: {zd.get('n_pos2', 0)}, ≤−2σ: {zd.get('n_neg2', 0)}")
+    ct = s.get("contradictions") or []
+    if ct:
+        out.append("## Cross-asset contradictions")
+        for x in ct:
+            out.append(f"- [{x.get('severity', 'info')}] {x['label']}: {x['detail']}")
+    wl_rows = s.get("wow_ledger") or []
+    if wl_rows:
+        out.append("## WoW state-change ledger")
+        for row in wl_rows:
+            nt = f" ({row['note']})" if row.get("note") else ""
+            out.append(f"- {row['metric']}: {row['prev']} → {row['cur']} ({row['delta']}){nt}")
     out.append("## Notable (|z|>=2): " + ", ".join(s.get("notable", [])))
     out.append("## Surprises (top |z| outside sectors): " + ", ".join(s.get("surprises", [])))
     out.append("")

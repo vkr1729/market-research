@@ -82,7 +82,8 @@ First read `content/reader_profile.md` (or `content/reader_profile.example.md` i
   - Write "and three other metals" rather than listing them all.
 - **Bold sparingly.** Bold only the one number that decides each point; about 3% of words at most.
 - Plain names, never data keys or backticks.
-- Short sentences in a sharp, calm strategist's voice. Lead each section with its takeaway.
+- Short sentences in a sharp, calm strategist's voice (≤22 words on average, max ~30; avoid >2 parentheticals per bullet). Lead each section with its takeaway.
+- Use desk terminology directly — zero textbook glosses for standard terms (`OAS`, `SOFR`, `IORB`, `SRF`, `ex-turn`, `T+1`, `CFTC`, `LME`, `VRP`, `RV20`, `MOVE`); the UI `<abbr>` tags supply hover definitions.
 - 600–1,200 words in total (hard limit 1,400).
 
 5. Write `reports/pulse/{DATE}/map.json`: a small cause-and-effect graph of **what drove what since Friday**.

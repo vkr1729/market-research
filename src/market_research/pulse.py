@@ -399,13 +399,13 @@ def divergences(rows: dict[str, dict], liquidity_ctx: dict | None = None) -> lis
             if (si_med is not None and si_med > 5) or (srf_ex is not None and srf_ex > 10):
                 parts = []
                 if si_med is not None and si_med > 5:
-                    parts.append(f"SOFR−IORB {si_med:+.1f} bp ex-turn")
+                    parts.append(f"SOFR minus IORB {si_med:+.1f} bp on normal days")
                 if srf_ex is not None and srf_ex > 10:
-                    parts.append(f"SRF ${srf_ex:.1f}B ex-turn")
+                    parts.append(f"SRF ${srf_ex:.1f}B on normal days")
                 confirms.append("funding stress (" + ", ".join(parts) + ")")
         vix_last, vix3m_last = rows.get("vix", {}).get("last"), rows.get("vix3m", {}).get("last")
         if vix_last is not None and vix3m_last and vix3m_last > 0 and (vix_last / vix3m_last) > 1.0:
-            confirms.append(f"VIX/VIX3M {vix_last / vix3m_last:.2f} (backwardation)")
+            confirms.append(f"VIX/VIX3M {vix_last / vix3m_last:.2f} (inverted fear curve)")
         if spx is not None and spx < -2.0:
             confirms.append(f"S&P 500 {spx:+.2f}%")
         if hy is not None and hy >= 8:
@@ -414,7 +414,7 @@ def divergences(rows: dict[str, dict], liquidity_ctx: dict | None = None) -> lis
             rate_note = f"; note real 10Y also {real:+.0f} bp (rate shock overlap)" if (real is not None and real > 10) else ""
             add("gold_cash_crunch", "Gold cash-crunch selling",
                 f"Gold {gold:+.2f}% (z {gold_z:+.1f}) alongside {len(confirms)} stress checks: "
-                f"{', '.join(confirms)}{rate_note}. Note SOFR/IORB/HY lag T+1 vs same-day gold/VIX",
+                f"{', '.join(confirms)}{rate_note}. Note SOFR/IORB/HY lag equities and gold by one day",
                 "Easing funding stress, VIX term structure back below 1.0, or stabilizing credit",
                 typ="Cash crunch", rule="cash_crunch")
     return out
@@ -741,7 +741,7 @@ def facts_text(p: dict) -> str:
                 f"${_fn(lc.get('srf_b'), '{:.2f}')}B latest {lc.get('srf_date', '')}{tt}{prx}"
             )
         if bits:
-            out += ["## Funding plumbing (T+1 lag on SOFR/IORB vs same-day gold/VIX): " + " | ".join(bits), ""]
+            out += ["## Funding plumbing (SOFR/IORB lag same-day gold/VIX by 1 day; 'ex-turn' excludes month/quarter-end & tax days): " + " | ".join(bits), ""]
     order = p["groups"]["order"]
     labels = p["groups"]["labels"]
     out.append("## All instruments (WTD since Friday)")
@@ -883,6 +883,8 @@ def check(pdir: Path) -> tuple[list[str], list[str]]:
     missing = sorted({m.replace("−", "-") for m in PCT.findall(plain)} - known)
     if missing:
         warnings.append("Percentages not found in the pulse snapshot (check them): " + ", ".join(missing[:8]))
+    from .check import readability_warnings
+    warnings += readability_warnings(text, skip_sections=("sources",))
     return errors, warnings
 
 

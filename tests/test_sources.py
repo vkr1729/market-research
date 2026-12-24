@@ -337,3 +337,207 @@ def test_fetch_fred_liquidity_reuses_existing_sofr(monkeypatch):
         existing_sofr=pd.Series([float("nan")], index=pd.to_datetime(["2026-11-27"])),
     )
     assert "SOFR" in fetched
+
+
+def test_parse_and_fetch_nyfed_sofr_rates(monkeypatch):
+    sofr_payload = {
+        "refRates": [
+            {
+                "effectiveDate": "2026-12-23",
+                "type": "SOFR",
+                "percentRate": 4.19,
+                "percentPercentile1": 4.12,
+                "percentPercentile25": 4.17,
+                "percentPercentile75": 4.25,
+                "percentPercentile99": 4.27,
+                "volumeInBillions": 3241,
+            },
+            {
+                "effectiveDate": "2026-12-22",
+                "type": "SOFR",
+                "percentRate": 4.17,
+                "percentPercentile1": 4.12,
+                "percentPercentile25": 4.15,
+                "percentPercentile75": 4.23,
+                "percentPercentile99": 4.25,
+                "volumeInBillions": 3255,
+            },
+            {"effectiveDate": "2026-12-21", "type": "EFFR", "percentRate": 4.20},
+            {"effectiveDate": "bad-date", "type": "SOFR", "percentRate": 4.20},
+        ]
+    }
+    tgcr_payload = {
+        "refRates": [
+            {"effectiveDate": "2026-12-23", "type": "TGCR", "percentRate": 4.17},
+        ]
+    }
+
+    df = sources.parse_nyfed_sofr_rates(sofr_payload, tgcr_payload)
+    assert list(df.columns) == sources.SOFR_RATES_COLS
+    assert list(df.index) == list(pd.to_datetime(["2026-12-22", "2026-12-23"]))
+    row = df.loc[pd.Timestamp("2026-12-23")]
+    assert row["sofr_p1"] == pytest.approx(4.12)
+    assert row["sofr_p25"] == pytest.approx(4.17)
+    assert row["sofr_p75"] == pytest.approx(4.25)
+    assert row["sofr_p99"] == pytest.approx(4.27)
+    assert row["sofr_vol_b"] == pytest.approx(3241.0)
+    assert row["tgcr"] == pytest.approx(4.17)
+    assert row["sofr_disp_bp"] == pytest.approx(15.0)
+    assert row["sofr_tgcr_bp"] == pytest.approx(2.0)
+    # Missing TGCR row leaves SOFR dispersion intact and TGCR spread NaN
+    row_prev = df.loc[pd.Timestamp("2026-12-22")]
+    assert row_prev["sofr_disp_bp"] == pytest.approx(13.0)
+    assert pd.isna(row_prev["tgcr"]) and pd.isna(row_prev["sofr_tgcr_bp"])
+
+    # Empty / malformed payloads return empty DataFrame with expected columns
+    empty = sources.parse_nyfed_sofr_rates({"refRates": []}, None)
+    assert empty.empty and list(empty.columns) == sources.SOFR_RATES_COLS
+    bad = sources.parse_nyfed_sofr_rates({"refRates": "nope"}, {"refRates": 123})
+    assert bad.empty and list(bad.columns) == sources.SOFR_RATES_COLS
+
+    # fetch_nyfed_sofr_rates tolerates TGCR failure and filters date bounds
+    def fake_stream(url, *, params=None, max_bytes=sources.NYFED_MAX_BYTES, timeout=12):
+        assert params == {"startDate": "2026-12-23", "endDate": "2026-12-23"}
+        if "tgcr" in url:
+            raise RuntimeError("NY Fed API invalid JSON: boom")
+        return sofr_payload
+
+    monkeypatch.setattr(sources, "_stream_json", fake_stream)
+    fetched = sources.fetch_nyfed_sofr_rates(pd.Timestamp("2026-12-23"), pd.Timestamp("2026-12-23"))
+    assert list(fetched.index) == [pd.Timestamp("2026-12-23")]
+    assert fetched.loc[pd.Timestamp("2026-12-23"), "sofr_disp_bp"] == pytest.approx(15.0)
+    assert pd.isna(fetched.loc[pd.Timestamp("2026-12-23"), "tgcr"])
+
+    # Invalid JSON from SOFR endpoint bubbles up for cli.py optional warning
+    monkeypatch.setattr(sources, "_stream_json", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("NY Fed API invalid JSON")))
+    with pytest.raises(RuntimeError, match="invalid JSON"):
+        sources.fetch_nyfed_sofr_rates(pd.Timestamp("2026-12-22"), pd.Timestamp("2026-12-23"))
+
+
+def test_nyfed_sofr_rates_tgcr_warning_and_duplicate_revisions(monkeypatch):
+    # Revised row ("R") wins over unrevised row regardless of arrival order, and emits warning when problems given.
+    orig = {
+        "effectiveDate": "2026-12-23", "type": "SOFR", "percentRate": 4.19,
+        "percentPercentile1": 4.12, "percentPercentile25": 4.17, "percentPercentile75": 4.25,
+        "percentPercentile99": 4.27, "volumeInBillions": 3241, "revisionIndicator": "",
+    }
+    rev = dict(orig, percentRate=4.21, percentPercentile99=4.30, revisionIndicator="R")
+
+    probs1: list[str] = []
+    df1 = sources.parse_nyfed_sofr_rates({"refRates": [orig, rev]}, problems=probs1)
+    assert df1.loc[pd.Timestamp("2026-12-23"), "sofr"] == pytest.approx(4.21)
+    assert df1.loc[pd.Timestamp("2026-12-23"), "sofr_disp_bp"] == pytest.approx(18.0)
+    assert len(probs1) == 1 and "duplicate effectiveDate 2026-12-23" in probs1[0] and "R" in probs1[0]
+
+    probs2: list[str] = []
+    df2 = sources.parse_nyfed_sofr_rates({"refRates": [rev, orig]}, problems=probs2)
+    assert df2.loc[pd.Timestamp("2026-12-23"), "sofr"] == pytest.approx(4.21)
+    assert df2.loc[pd.Timestamp("2026-12-23"), "sofr_disp_bp"] == pytest.approx(18.0)
+    assert len(probs2) == 1 and "R" in probs2[0]
+
+    # When both lack "R", the later row wins cleanly.
+    later = dict(orig, percentRate=4.20)
+    df3 = sources.parse_nyfed_sofr_rates({"refRates": [orig, later]})
+    assert df3.loc[pd.Timestamp("2026-12-23"), "sofr"] == pytest.approx(4.20)
+
+    # Failed TGCR fetch appends warning to problems instead of swallowing silently.
+    def fake_stream(url, *, params=None, max_bytes=sources.NYFED_MAX_BYTES, timeout=12):
+        if "tgcr" in url:
+            raise RuntimeError("HTTP 503")
+        return {"refRates": [orig]}
+
+    monkeypatch.setattr(sources, "_stream_json", fake_stream)
+    probs_tgcr: list[str] = []
+    out = sources.fetch_nyfed_sofr_rates(pd.Timestamp("2026-12-23"), pd.Timestamp("2026-12-23"), problems=probs_tgcr)
+    assert out.loc[pd.Timestamp("2026-12-23"), "sofr_disp_bp"] == pytest.approx(15.0)
+    assert pd.isna(out.loc[pd.Timestamp("2026-12-23"), "tgcr"])
+    assert len(probs_tgcr) == 1 and "TGCR" in probs_tgcr[0] and "HTTP 503" in probs_tgcr[0]
+
+
+def test_fetch_cot_isolates_per_contract_errors(monkeypatch):
+    class _Resp:
+        def __init__(self, code=200, rows=None):
+            self.status_code = code
+            self._rows = rows or []
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                r = requests.Response()
+                r.status_code = self.status_code
+                raise requests.HTTPError(f"HTTP {self.status_code}", response=r)
+
+        def json(self):
+            return self._rows
+
+    class _Sess:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None, timeout=None):
+            if "BAD" in params["$where"]:
+                return _Resp(500)
+            return _Resp(200, [{"report_date_as_yyyy_mm_dd": "2026-12-21T00:00:00", "long": "200", "short": "50", "oi": "1000"}])
+
+    monkeypatch.setattr(sources, "_session", _Sess)
+    probs: list[str] = []
+    specs = [
+        {"key": "bad_c", "dataset": "gpe5-46if", "code": "BAD", "long": "long", "short": "short", "oi": "oi"},
+        {"key": "ok_c", "dataset": "72hh-3qpy", "code": "084691", "long": "long", "short": "short", "oi": "oi"},
+    ]
+    out = sources.fetch_cot(specs, pd.Timestamp("2026-12-01"), probs)
+    assert list(out.keys()) == ["ok_c"]
+    assert out["ok_c"]["net_pct_oi"].iloc[0] == pytest.approx(15.0)
+    assert len(probs) == 1 and "bad_c" in probs[0]
+
+    # When every contract fails, raise RuntimeError
+    with pytest.raises(RuntimeError, match="bad_c"):
+        sources.fetch_cot(specs[:1], pd.Timestamp("2026-12-01"))
+
+
+def test_universe_toml_loads_with_unique_keys_and_tier1_additions():
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "config" / "universe.toml"
+    insts, groups = sources.load_universe(path)
+    cfg = sources.load_config(path)
+
+    keys = [i.key for i in insts]
+    assert len(keys) == len(set(keys))
+    by_key = {i.key: i for i in insts}
+    for k in ("move", "vvix", "vix9d", "vix6m"):
+        assert by_key[k].group == "regime_inputs" and by_key[k].source == "yf"
+    for k, grp, unit in (
+        ("tp10", "rates", "yield"),
+        ("be5y5y", "rates", "yield"),
+        ("ccc_oas", "credit", "spread"),
+        ("bb_oas", "credit", "spread"),
+        ("broad_usd", "context", "price"),
+    ):
+        assert by_key[k].source == "fred" and by_key[k].group == grp and by_key[k].unit == unit
+        assert by_key[k].tenor is None
+    assert "regime_inputs" in groups["order"]
+
+    cot = cfg["cot"]
+    cot_keys = [c["key"] for c in cot]
+    assert len(cot_keys) == len(set(cot_keys))
+    expected_cot = {
+        "gold_mm": ("72hh-3qpy", "088691"),
+        "ust10_lev": ("gpe5-46if", "043602"),
+        "es_lev": ("gpe5-46if", "13874A"),
+        "es_am": ("gpe5-46if", "13874A"),
+        "silver_mm": ("72hh-3qpy", "084691"),
+        "copper_mm": ("72hh-3qpy", "085692"),
+        "wti_mm": ("72hh-3qpy", "067651"),
+        "ust2_lev": ("gpe5-46if", "042601"),
+        "ust30_lev": ("gpe5-46if", "020601"),
+        "jpy_lev": ("gpe5-46if", "097741"),
+        "dxy_lev": ("gpe5-46if", "098662"),
+        "ndx_lev": ("gpe5-46if", "209742"),
+        "vix_lev": ("gpe5-46if", "1170E1"),
+    }
+    by_cot = {c["key"]: c for c in cot}
+    for k, (ds, code) in expected_cot.items():
+        assert by_cot[k]["dataset"] == ds and by_cot[k]["code"] == code
