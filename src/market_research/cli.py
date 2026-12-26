@@ -5,9 +5,13 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import math
 import os
 import posixpath
+import re
+import shutil
 import socket
+import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -427,7 +431,49 @@ def cmd_resolve(urls: list[str]) -> None:
                 close()
 
 
-def cmd_video(sub: str, asof: pd.Timestamp) -> int:
+def _probe_media_duration_s(path: Path) -> float:
+    out = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    return float(out)
+
+
+def _check_render_assets(script: dict, video_root: Path, only_act: str | None) -> list[str]:
+    missing: list[str] = []
+    veo_dir = video_root / "public" / "veo"
+    backdrops_dir = video_root / "public" / "backdrops"
+    if not (backdrops_dir / "backdrop_rates_macro.jpg").exists():
+        missing.append("video/public/backdrops/backdrop_rates_macro.jpg")
+    for act in script.get("acts", []):
+        if only_act is not None and str(act.get("act")) != only_act:
+            continue
+        act_theme = act.get("veo_theme")
+        for beat in act.get("beats", []):
+            if beat.get("layout") == "D":
+                theme = beat.get("veo_theme") or act_theme
+                if theme == "opening_horizon" and not (veo_dir / f"{theme}.mp4").exists():
+                    rel = f"video/public/veo/{theme}.mp4"
+                    if rel not in missing:
+                        missing.append(rel)
+    return missing
+
+
+def _display_path(path: Path) -> Path:
+    try:
+        return path.relative_to(ROOT)
+    except ValueError:
+        return path
+
+
+def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None = None) -> int:
     from .video import bundle as vbundle, config as vcfg, script_check
 
     wd = week_dir(asof)
@@ -441,7 +487,7 @@ def cmd_video(sub: str, asof: pd.Timestamp) -> int:
         script_path = wd / "video" / "video_script.json"
         snap_path = wd / "snapshot.json"
         if not script_path.exists():
-            print(f"ERROR Missing {script_path.relative_to(ROOT)}")
+            print(f"ERROR Missing {_display_path(script_path)}")
             return 1
         errors, warnings = script_check.check_script_file(script_path, snap_path, cfg.episode)
         for w in warnings:
@@ -460,9 +506,260 @@ def cmd_video(sub: str, asof: pd.Timestamp) -> int:
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-        print(f"Wrote {out_path.relative_to(ROOT)} ({out_path.stat().st_size:,} bytes, schema v{data['schema_version']})")
+        print(f"Wrote {_display_path(out_path)} ({out_path.stat().st_size:,} bytes, schema v{data['schema_version']})")
         return 0
-    print(f"`mr video-{sub}` is not implemented yet (scheduled for Phases 2–4).")
+    if sub == "assets":
+        from .video import assets as vassets, gcp
+
+        raw_themes = getattr(args, "themes", None) if args is not None else None
+        themes = tuple(t.strip() for item in raw_themes for t in str(item).split(",") if t.strip()) if raw_themes else ("opening_horizon",)
+        for theme in themes:
+            if theme not in vassets.VEO_PROMPTS:
+                print(f"ERROR Unknown Veo theme {theme!r}; expected one of {sorted(vassets.VEO_PROMPTS)}")
+                return 1
+        pool = gcp.VertexClientPool(cfg)
+        pub_veo = ROOT / "video" / "public" / "veo"
+        for theme in themes:
+            p = vassets.ensure_veo_clip(theme, pool, cfg, public_veo_dir=pub_veo, week=wd.name)
+            print(f"Veo clip ready: {p}")
+        return 0
+    if sub == "build":
+        from .video import align as valign, audio_mix, tts as vtts
+
+        skip_tts = bool(getattr(args, "skip_tts", False)) if args is not None else False
+        audio_only = bool(getattr(args, "audio_only", False)) if args is not None else False
+        skip_render = bool(getattr(args, "skip_render", False)) if args is not None else False
+        no_whisper = bool(getattr(args, "no_whisper", False)) if args is not None else False
+        raw_act = getattr(args, "act", None) if args is not None else None
+        only_act = str(raw_act).strip() if raw_act is not None else None
+
+        vdir = wd / "video"
+        script_path = vdir / "video_script.json"
+        if not script_path.exists():
+            print(f"ERROR Missing {_display_path(script_path)}")
+            return 1
+        errors, warnings = script_check.check_script_file(script_path, wd / "snapshot.json", cfg.episode)
+        for w in warnings:
+            print(f"WARN  {w}")
+        if errors:
+            for e in errors:
+                print(f"ERROR {e}")
+            return 1
+        script = json.loads(script_path.read_text(encoding="utf-8"))
+        if only_act is not None:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", only_act):
+                print(f"ERROR Invalid --act value: {only_act!r}")
+                return 1
+            valid_acts = {str(a.get("act")) for a in script.get("acts", [])}
+            if only_act not in valid_acts:
+                print(f"ERROR Act {only_act!r} not found in script acts {sorted(valid_acts)}")
+                return 1
+
+        manifest_path = vdir / "tts_manifest.json"
+        if skip_tts:
+            if not manifest_path.exists():
+                print(f"ERROR --skip-tts specified but missing {_display_path(manifest_path)}")
+                return 1
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"ERROR Failed to read {_display_path(manifest_path)}: {exc}")
+                return 1
+            print(f"Reusing TTS manifest: {_display_path(manifest_path)}")
+        else:
+            manifest = vtts.synthesize_script_turns(script, cfg, vdir)
+            print(f"TTS done: {manifest['cache_hits']} cached, {manifest['cache_misses']} synthesized")
+
+        timeline = valign.align_manifest(manifest, vdir, cfg.episode, use_whisper=not no_whisper)
+        words = json.loads((vdir / "words.json").read_text(encoding="utf-8"))
+        prev_wd = week_dir(asof - pd.Timedelta(days=7))
+        bundle_data = vbundle.build_episode_bundle(
+            wd, prev_week_dir=prev_wd if prev_wd.exists() else None, script=script, words=words, cfg=cfg.episode
+        )
+        bundle_path = vdir / "episode_bundle.json"
+        bundle_path.parent.mkdir(parents=True, exist_ok=True)
+        bundle_path.write_text(json.dumps(bundle_data, separators=(",", ":")), encoding="utf-8")
+
+        mix_wav = audio_mix.build_final_mix(timeline, vdir)
+        total_frames = int(timeline["duration_in_frames"])
+        print(f"Audio mix ready: {_display_path(mix_wav)} ({total_frames} frames @ {cfg.episode.fps} fps)")
+
+        video_root = ROOT / "video"
+        staged_bundle = video_root / "public" / "episode" / "episode_bundle.json"
+        staged_bundle.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(bundle_path, staged_bundle)
+
+        props_path = video_root / "out" / "props.json"
+        props_path.parent.mkdir(parents=True, exist_ok=True)
+        props: dict[str, object] = {"bundle": bundle_data, "totalFrames": total_frames}
+        if only_act is not None:
+            props["onlyAct"] = only_act
+        backdrops_dir = video_root / "public" / "backdrops"
+        if backdrops_dir.exists():
+            props["backdrops"] = sorted(p.name for p in backdrops_dir.glob("*.jpg"))
+        veo_dir = video_root / "public" / "veo"
+        if veo_dir.exists():
+            props["availableVeo"] = sorted(p.stem for p in veo_dir.glob("*.mp4") if not p.name.startswith("."))
+        props_path.write_text(json.dumps(props, separators=(",", ":")), encoding="utf-8")
+        print(f"Staged {_display_path(staged_bundle)} and {_display_path(props_path)}")
+
+        if audio_only:
+            return 0
+
+        raw_rel = f"out/preview_act{only_act}.mp4" if only_act is not None else "out/raw_video.mp4"
+        raw_mp4 = video_root / raw_rel
+        if not skip_render:
+            missing_assets = _check_render_assets(script, video_root, only_act)
+            if missing_assets:
+                for asset in missing_assets:
+                    print(f"ERROR Missing required render asset: {asset}")
+                return 1
+            render_cmd = [
+                "npx", "remotion", "render", "src/index.ts", "Episode", raw_rel,
+                "--props=out/props.json",
+                "--muted",
+                "--codec=h264",
+                "--crf=19",
+                "--pixel-format=yuv420p",
+                "--color-space=bt709",
+                "--concurrency=2",
+            ]
+            try:
+                subprocess.run(render_cmd, cwd=video_root, check=True)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(f"ERROR Remotion render failed: {exc}")
+                return 1
+            print(f"Rendered muted video: {_display_path(raw_mp4)}")
+
+        if only_act is not None:
+            print(f"Act {only_act} preview ready (skipping full-episode audio mux): {_display_path(raw_mp4)}")
+            return 0
+
+        if not raw_mp4.exists():
+            print(f"ERROR Missing raw video for mux: {_display_path(raw_mp4)}")
+            return 1
+
+        try:
+            v_dur = _probe_media_duration_s(raw_mp4)
+            a_dur = _probe_media_duration_s(mix_wav)
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            print(f"ERROR ffprobe duration check failed: {exc}")
+            return 1
+
+        if not (math.isfinite(v_dur) and math.isfinite(a_dur) and abs(v_dur - a_dur) < 0.05):
+            print(
+                f"ERROR Duration mismatch: video={v_dur:.4f}s vs audio={a_dur:.4f}s "
+                f"(diff={abs(v_dur - a_dur):.4f}s >= 0.05s)"
+            )
+            return 1
+
+        final_mp4 = vdir / "final.mp4"
+        tmp_mp4 = vdir / ".final.tmp.mp4"
+        mux_cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(raw_mp4),
+            "-i", str(mix_wav),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            "-movflags", "+faststart",
+            "-f", "mp4",
+            str(tmp_mp4),
+        ]
+        try:
+            subprocess.run(mux_cmd, check=True)
+            tmp_mp4.replace(final_mp4)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"ERROR ffmpeg mux failed: {exc}")
+            return 1
+        finally:
+            tmp_mp4.unlink(missing_ok=True)
+        print(f"Final video ready: {_display_path(final_mp4)} (video={v_dur:.3f}s, audio={a_dur:.3f}s)")
+        return 0
+    if sub == "publish":
+        from . import publish as pubmod
+        from .video import youtube
+
+        vdir = wd / "video"
+        mp4 = vdir / "final.mp4"
+        script_path = vdir / "video_script.json"
+        chapters = (vdir / "chapters.txt").read_text(encoding="utf-8") if (vdir / "chapters.txt").exists() else ""
+        script = read_json(script_path, {}) or {}
+        if not isinstance(script, dict):
+            script = {}
+        title = str(script.get("selected_title") or f"{wd.name} Macro Briefing")
+        desc = youtube.build_description(
+            summary=title,
+            chapters_text=chapters,
+            dashboard_url=cfg.youtube.dashboard_url,
+            week=wd.name,
+        )
+        req_privacy = getattr(args, "privacy", None) if args is not None else None
+        privacy = req_privacy if req_privacy in ("private", "unlisted", "public") else cfg.youtube.default_privacy
+        if privacy not in ("private", "unlisted", "public"):
+            print(f"ERROR Invalid privacy setting: {privacy!r}")
+            return 1
+
+        approve = bool(getattr(args, "approve", False)) if args is not None else False
+        force_dry = bool(getattr(args, "dry_run", False)) if args is not None else False
+        skip_deploy = bool(getattr(args, "skip_deploy", False)) if args is not None else False
+        dry_run = force_dry or (not approve)
+
+        if not dry_run and not mp4.exists():
+            print(f"ERROR Missing {_display_path(mp4)} for live upload (run `mr video-build` first).")
+            return 1
+
+        thumb_png = vdir / "thumbnail.png"
+        thumb_jpg = vdir / "video_thumb.jpg"
+        max_thumb_bytes = 2 * 1024 * 1024
+        thumb_path: Path | None = None
+        if thumb_png.exists() and thumb_png.stat().st_size <= max_thumb_bytes:
+            thumb_path = thumb_png
+        elif thumb_jpg.exists() and thumb_jpg.stat().st_size <= max_thumb_bytes:
+            if thumb_png.exists():
+                print(
+                    f"WARN  {thumb_png.name} exceeds 2 MB ({thumb_png.stat().st_size:,} bytes); "
+                    f"using {thumb_jpg.name} ({thumb_jpg.stat().st_size:,} bytes)."
+                )
+            thumb_path = thumb_jpg
+        elif thumb_png.exists() or thumb_jpg.exists():
+            print("ERROR Thumbnail exceeds YouTube 2 MB limit (neither thumbnail.png nor video_thumb.jpg fits).")
+            return 1
+
+        res = youtube.upload_episode(
+            video_path=mp4,
+            thumbnail_path=thumb_path,
+            captions_path=vdir / "captions.srt",
+            title=title,
+            description=desc,
+            tags=["macroeconomics", "markets", "rates", "gold", "equities", "liquidity"],
+            privacy=privacy,
+            cfg=cfg.youtube,
+            out_manifest=vdir / "published.json",
+            week=wd.name,
+            dry_run=dry_run,
+        )
+        print(json.dumps(res, indent=2))
+        if res.get("dry_run"):
+            if not approve:
+                print("Dry-run only (pass --approve to perform a live YouTube upload).")
+            return 0
+        if res.get("privacy_actual") == "private":
+            print(
+                "WARNING [YouTube API Compliance Audit]: Upload is locked to 'private' "
+                f"(requested {res.get('privacy_requested')!r}). "
+                "Aborting Vercel redeploy so the public dashboard does not embed a private video link. "
+                "Complete the YouTube API Compliance Audit before deploying publicly."
+            )
+            return 0
+        if skip_deploy:
+            print("Skipping Vercel redeploy (--skip-deploy).")
+            return 0
+        files, latest = pubmod.build_site()
+        state = pubmod.deploy_vercel(pubmod.SITE_DIR, latest_week=latest)
+        print(f"Redeployed {len(files)} file(s) to {state['url']}")
+        return 0
+    print(f"Unknown video subcommand: {sub}")
     return 1
 
 
@@ -492,6 +789,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--email", action="store_true", help="Send the weekly summary email after `mr publish`")
     parser.add_argument("--force", action="store_true", help="Bypass schedule-window and idempotency guards in `mr auto-weekly`")
     parser.add_argument("--mode", choices=["weekly", "pulse"], help="Explicit verification mode for `mr verify`")
+    parser.add_argument("--privacy", choices=["private", "unlisted", "public"], help="YouTube privacy for `mr video-publish` (default: config)")
+    parser.add_argument("--approve", action="store_true", help="Required confirmation to perform live upload in `mr video-publish`")
+    parser.add_argument("--dry-run", action="store_true", help="Force dry-run mode in `mr video-publish`")
+    parser.add_argument("--skip-deploy", action="store_true", help="Skip Vercel redeploy after `mr video-publish`")
+    parser.add_argument("--skip-tts", action="store_true", help="Reuse existing tts_manifest.json in `mr video-build`")
+    parser.add_argument("--audio-only", action="store_true", help="Stop `mr video-build` after audio mix + staging bundle/props")
+    parser.add_argument("--skip-render", action="store_true", help="Skip Remotion render in `mr video-build` and mux existing raw_video.mp4")
+    parser.add_argument("--no-whisper", action="store_true", help="Skip faster-whisper alignment in `mr video-build`")
+    parser.add_argument("--act", help="Render preview for a single act (e.g. 1) in `mr video-build`")
+    parser.add_argument("--themes", nargs="+", help="Veo themes for `mr video-assets` (default: opening_horizon)")
     args = parser.parse_args(argv)
     if os.environ.get("MR_AGENT_RUN") == "1" and args.command in AGENT_BLOCKED_COMMANDS:
         raise SystemExit(f"`mr {args.command}` is blocked during agent runs (MR_AGENT_RUN=1).")
@@ -543,7 +850,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command.startswith("forecast-"):
         raise SystemExit(cmd_forecast(args.command[9:], asof))
     if args.command.startswith("video-"):
-        raise SystemExit(cmd_video(args.command[6:], asof))
+        raise SystemExit(cmd_video(args.command[6:], asof, args=args))
     if args.command == "facts":
         cmd_facts(asof)
         return

@@ -576,6 +576,31 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
   {% endif %}
 </section>
 
+{# ------------------------------ Optional Video Card ------------------------------ #}
+{% if published_video %}
+<section id="video-briefing" style="margin:18px 0">
+  <div class="card" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 16px">
+    {% if mode in ('local', 'public') %}
+    {% set vthumb = published_video.thumb_local_rel if mode == 'local' else published_video.thumb_public_rel %}
+    <div id="yt-facade" data-yt-id="{{ published_video.video_id }}" data-yt-title="{{ published_video.title }}" style="position:relative;width:320px;max-width:100%;aspect-ratio:16/9;background:#0b0e14;border-radius:10px;overflow:hidden;cursor:pointer">
+      {% if vthumb %}<img src="{{ vthumb }}" alt="{{ published_video.title }}" style="width:100%;height:100%;object-fit:cover;display:block">{% endif %}
+      <button type="button" aria-label="Play video briefing" style="position:absolute;inset:0;margin:auto;width:62px;height:44px;border:0;border-radius:10px;background:rgba(11,14,20,0.82);color:#fff;font-size:20px;cursor:pointer">▶</button>
+    </div>
+    <script>
+      (function(){var el=document.getElementById('yt-facade');if(!el)return;el.addEventListener('click',function(){var id=el.getAttribute('data-yt-id');if(!id||!/^[A-Za-z0-9_-]{11}$/.test(id))return;var f=document.createElement('iframe');f.src='https://www.youtube-nocookie.com/embed/'+encodeURIComponent(id)+'?autoplay=1&rel=0';f.title=el.getAttribute('data-yt-title')||'Weekly Market Briefing';f.allow='accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture';f.allowFullscreen=true;f.setAttribute('referrerpolicy','strict-origin-when-cross-origin');f.style.cssText='width:100%;height:100%;border:0';el.textContent='';el.appendChild(f);});})();
+    </script>
+    {% else %}
+    <a href="{{ published_video.url }}" rel="noopener" style="font-weight:600">▶ Watch video briefing on YouTube →</a>
+    {% endif %}
+    <div>
+      <div style="font-size:0.78rem;text-transform:uppercase;letter-spacing:0.06em;opacity:0.7">Video Briefing</div>
+      <div style="font-size:1.02rem;font-weight:700;margin:4px 0">{{ published_video.title }}</div>
+      <a href="{{ published_video.url }}" rel="noopener" style="font-size:0.86rem">Open on YouTube →</a>
+    </div>
+  </div>
+</section>
+{% endif %}
+
 {# ------------------------------ 2. Watchlist ------------------------------ #}
 <section id="watchlist">
   <h2><span class="h2-l"><span class="sec-n">02</span>{% if mode == 'public' %}Market focus{% else %}Your watchlist{% endif %}</span> {{ mins('watchlist') }}</h2>

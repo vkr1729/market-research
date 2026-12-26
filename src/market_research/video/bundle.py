@@ -72,28 +72,60 @@ def _remap_text(text: str) -> str:
     return out
 
 
+_TEXT_FIELDS = ("label", "detail", "title", "text", "summary", "note", "mechanism")
+
+
+def _sanitize_text_fields(obj: dict[str, Any]) -> None:
+    for key in _TEXT_FIELDS:
+        if isinstance(obj.get(key), str):
+            obj[key] = _remap_text(obj[key])
+
+
 def _sanitize_storymap(storymap: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Remap legacy `'Your holdings'` labels across `mindmap` and `causal` for public-safe video."""
+    """Remap legacy `'Your holdings'` labels across `mindmap`, `causal` nodes & edges for public-safe video."""
     if not storymap or not isinstance(storymap, dict):
         return None
     cleaned = json.loads(json.dumps(storymap))
     mm = cleaned.get("mindmap")
     if isinstance(mm, dict):
+        if isinstance(mm.get("center"), str):
+            mm["center"] = _remap_text(mm["center"])
         for branch in mm.get("branches") or []:
             if isinstance(branch, dict):
                 lbl = str(branch.get("label", "")).strip()
                 if lbl.lower() in DEFAULT_HOLDINGS_REMAP:
                     branch["label"] = DEFAULT_HOLDINGS_REMAP[lbl.lower()]
+                else:
+                    _sanitize_text_fields(branch)
                 if isinstance(branch.get("items"), list):
                     branch["items"] = [_remap_text(str(x)) for x in branch["items"]]
-    for node_list in (cleaned.get("nodes"), (cleaned.get("causal") or {}).get("nodes")):
+    causal = cleaned.get("causal")
+    for node_list in (cleaned.get("nodes"), (causal if isinstance(causal, dict) else {}).get("nodes")):
         for node in node_list or []:
             if isinstance(node, dict):
                 lbl = str(node.get("label", "")).strip()
                 if lbl.lower() in DEFAULT_HOLDINGS_REMAP:
                     node["label"] = DEFAULT_HOLDINGS_REMAP[lbl.lower()]
-                if "detail" in node and isinstance(node["detail"], str):
-                    node["detail"] = _remap_text(node["detail"])
+                _sanitize_text_fields(node)
+    if isinstance(causal, dict):
+        for edge in causal.get("edges") or []:
+            if isinstance(edge, dict):
+                _sanitize_text_fields(edge)
+    return cleaned
+
+
+def _sanitize_threads(threads: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Remap legacy personal/portfolio framing across `threads.json` for public-safe video."""
+    if not threads or not isinstance(threads, dict):
+        return None
+    cleaned = json.loads(json.dumps(threads))
+    for item in cleaned.get("threads") or []:
+        if not isinstance(item, dict):
+            continue
+        _sanitize_text_fields(item)
+        for upd in item.get("updates") or []:
+            if isinstance(upd, dict):
+                _sanitize_text_fields(upd)
     return cleaned
 
 
@@ -108,17 +140,24 @@ def _strip_prev_week_bloat(prev_week: dict[str, Any] | None) -> dict[str, Any] |
 
 
 def _decimate(series: dict[str, Any] | None, max_points: int = 120) -> dict[str, Any] | None:
+    """Downsample all list fields sharing length with `dates`, preserving non-array metadata."""
     if not series or not isinstance(series, dict):
         return series
-    dates = series.get("dates") or []
-    vals = series.get("values") or []
-    if len(dates) <= max_points or len(dates) != len(vals):
+    dates = series.get("dates")
+    if not isinstance(dates, list) or len(dates) <= max_points:
         return series
-    step = max(1, len(dates) // max_points)
-    idx = list(range(0, len(dates), step))
-    if idx[-1] != len(dates) - 1:
-        idx.append(len(dates) - 1)
-    return {"dates": [dates[i] for i in idx], "values": [vals[i] for i in idx]}
+    n = len(dates)
+    step = max(1, (n + max_points - 1) // max_points)
+    idx = list(range(0, n, step))
+    if idx[-1] != n - 1:
+        idx.append(n - 1)
+    out: dict[str, Any] = {}
+    for k, v in series.items():
+        if isinstance(v, list) and len(v) == n:
+            out[k] = [v[i] for i in idx]
+        else:
+            out[k] = v
+    return out
 
 
 def build_episode_bundle(
@@ -136,7 +175,7 @@ def build_episode_bundle(
         raise FileNotFoundError(f"Missing snapshot.json in {week_dir}")
     script_data = script if script is not None else _read_json(week_dir / "video" / "video_script.json")
     storymap = _sanitize_storymap(_read_json(week_dir / "map.json"))
-    threads = _read_json(week_dir / "threads.json")
+    threads = _sanitize_threads(_read_json(week_dir / "threads.json"))
     prev_snap = _read_json(prev_week_dir / "snapshot.json") if prev_week_dir else None
 
     inst_by_key = {
@@ -166,6 +205,13 @@ def build_episode_bundle(
     gold = snap.get("gold_fv") or {}
     cot_rows = snap.get("positioning") or []
     ws = snap.get("watch_scorecard") or {}
+    ws_items = [it for it in (ws.get("items") or []) if isinstance(it, dict)]
+    ws_hit = ws.get("hit")
+    ws_total = ws.get("total")
+    if ws_total is None and ws_items:
+        ws_total = len(ws_items)
+    if ws_hit is None and ws_items:
+        ws_hit = sum(1 for it in ws_items if str(it.get("result", "")).lower() == "hit")
 
     return {
         "schema_version": ep.schema_version,
@@ -192,11 +238,11 @@ def build_episode_bundle(
         "recent_daily": snap.get("recent_daily"),
         "watch_scorecard": {
             "week": ws.get("week"),
-            "hit": ws.get("hit"),
-            "total": ws.get("total"),
+            "hit": ws_hit,
+            "total": ws_total,
             "items": [
-                it for it in (ws.get("items") or [])
-                if isinstance(it, dict) and it.get("key") in ("spx", "vix", "ust10", "hy_oas", "dxy", "gold")
+                it for it in ws_items
+                if it.get("key") in ("spx", "vix", "ust10", "hy_oas", "dxy", "gold")
             ],
         },
         "liquidity": {

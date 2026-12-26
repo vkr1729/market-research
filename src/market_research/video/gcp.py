@@ -7,7 +7,10 @@ Strictly routes through `aiplatform.googleapis.com` (`vertexai=True`). Never mut
 
 from __future__ import annotations
 
+import fcntl
 import json
+import logging
+import math
 import os
 import re
 from collections.abc import Callable
@@ -19,18 +22,55 @@ from .config import GcpProfile, ROOT, VideoConfig
 
 T = TypeVar("T")
 
+_log = logging.getLogger(__name__)
 _CLOUD_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
-_FAILOVER_MARKERS = (
-    "spend cap",
-    "budget",
-    "billing",
-    "quota exceeded",
-    "resource_exhausted",
-    "daily limit",
-    "credit",
+FX_RATES: dict[str, float] = {"USD": 1.0, "SGD": 1.32, "INR": 95.0}
+
+_STRUCTURED_NON_FAILOVER_CODES = frozenset({400, 401, 403, 404})
+_STRUCTURED_NON_FAILOVER_STATUSES = frozenset(
+    {"INVALID_ARGUMENT", "UNAUTHENTICATED", "PERMISSION_DENIED", "NOT_FOUND"}
 )
-_TRANSIENT_MARKERS = ("rate limit", "requests per minute", "try again", "deadline_exceeded")
+_STRUCTURED_FAILOVER_CODES = frozenset({402})
+_STRUCTURED_FAILOVER_REASONS = frozenset(
+    {"BILLING_DISABLED", "SPEND_CAP", "SPEND_CAP_EXCEEDED", "INSUFFICIENT_FUNDS"}
+)
+_HARD_EXHAUSTION_MARKERS = (
+    "spend cap",
+    "spend_cap",
+    "billing_disabled",
+    "billing account",
+    "billing",
+    "budget",
+    "insufficient_funds",
+    "insufficient funds",
+    "quota exceeded",
+    "quota_exceeded",
+    "daily limit",
+    "monthly limit",
+)
+_RESOURCE_EXHAUSTED_MARKERS = ("resource_exhausted", "resource exhausted")
+_TRANSIENT_RATE_MARKERS = (
+    "rate_limit_exceeded",
+    "rate limit",
+    "requests per minute",
+    "tokens per minute",
+    "per minute",
+    "deadline_exceeded",
+)
 _SECRET_KEY_RE = re.compile(r"(token|secret|authorization|api[_-]?key|password|billing[_-]?id)", re.I)
+_LOCAL_HOME_PATH_RE = re.compile(
+    r"(?:(?:file://)?/(?:home|Users|root)/[^\s'\",;:)\]}]+|[A-Za-z]:\\Users\\[^\s'\",;:)\]}]+|~/(?:[^\s'\",;:)\]}]+))"
+)
+
+
+def convert_usd(usd: float, currency: str) -> float:
+    """Convert an estimated USD cost into `currency` (`USD`, `SGD`, `INR`)."""
+    cur = (currency or "").upper()
+    if cur not in FX_RATES:
+        raise ValueError(f"Unsupported billing currency {currency!r}; expected one of {sorted(FX_RATES)}")
+    if not math.isfinite(usd) or usd < 0:
+        raise ValueError(f"est_cost_usd must be finite and non-negative (got {usd!r})")
+    return round(float(usd) * FX_RATES[cur], 6)
 
 
 class SpendBreakerError(RuntimeError):
@@ -57,39 +97,92 @@ def _month_key(ts: datetime | None = None) -> str:
     return dt.strftime("%Y-%m")
 
 
-def monthly_spend(ledger_path: Path, profile_name: str, month: str | None = None) -> float:
-    """Sum recorded estimated cost across calendar month `YYYY-MM` for `profile_name`."""
+def monthly_spend(
+    ledger_path: Path,
+    profile_name: str,
+    month: str | None = None,
+    *,
+    currency: str | None = None,
+) -> float:
+    """Sum recorded estimated cost across calendar month `YYYY-MM` for `profile_name`.
+
+    When `currency` is supplied, only rows matching that currency are summed and any
+    mismatched or corrupt ledger rows emit a warning instead of silently mixing units.
+    """
     target_month = _month_key() if month is None else month
-    if not ledger_path.exists():
+    want_cur = currency.upper() if currency else None
+    try:
+        fh = ledger_path.open("r", encoding="utf-8")
+    except FileNotFoundError:
         return 0.0
     total = 0.0
-    for line in ledger_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    with fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
         try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if row.get("profile") == profile_name and str(row.get("ts", "")).startswith(target_month):
-            val = row.get("est_cost", 0.0)
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
-                total += float(val)
+            for lineno, line in enumerate(fh, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    _log.warning("Skipping corrupt JSONL row %d in %s", lineno, ledger_path)
+                    continue
+                if not isinstance(row, dict):
+                    _log.warning("Skipping non-object JSONL row %d in %s", lineno, ledger_path)
+                    continue
+                if row.get("profile") != profile_name or not str(row.get("ts", "")).startswith(target_month):
+                    continue
+                row_cur = str(row.get("currency", "")).upper()
+                if want_cur is not None and row_cur != want_cur:
+                    _log.warning(
+                        "Skipping ledger row %d for %s: currency %r != expected %r",
+                        lineno, profile_name, row.get("currency"), currency,
+                    )
+                    continue
+                val = row.get("est_cost", 0.0)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                    total += float(val)
+                else:
+                    _log.warning("Skipping ledger row %d for %s: invalid est_cost %r", lineno, profile_name, val)
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     return round(total, 6)
 
 
+def _redact_string(val: str) -> str:
+    """Replace local home directory paths (including current user's `$HOME`) with `<local-path>`."""
+    out = val
+    try:
+        home = str(Path.home())
+    except RuntimeError:
+        home = ""
+    if home and home != "/" and home in out:
+        home_re = re.compile(re.escape(home) + r"(?:/[^\s'\",;:)\]}]*)?")
+        out = home_re.sub("<local-path>", out)
+    return _LOCAL_HOME_PATH_RE.sub("<local-path>", out)
+
+
+def _sanitize_value(val: Any) -> Any:
+    if isinstance(val, str):
+        return _redact_string(val)
+    if isinstance(val, dict):
+        return _sanitize_meta(val)
+    if isinstance(val, list):
+        return [_sanitize_value(item) for item in val]
+    return val
+
+
 def _sanitize_meta(meta: dict[str, Any] | None) -> dict[str, Any]:
-    """Strip any secret-like keys, project IDs, or home-dir paths before logging."""
+    """Strip any secret-like keys, project IDs, or local home-dir paths before logging."""
     if not meta:
         return {}
     out: dict[str, Any] = {}
     for k, v in meta.items():
-        if _SECRET_KEY_RE.search(k) or k.lower() in ("project_id", "quota_project_id"):
+        ks = str(k)
+        if _SECRET_KEY_RE.search(ks) or ks.lower() in ("project_id", "quota_project_id"):
             continue
-        if isinstance(v, str) and v.startswith("/home/"):
-            out[k] = "<local-path>"
-        else:
-            out[k] = v
+        out[ks] = _sanitize_value(v)
     return out
 
 
@@ -105,7 +198,7 @@ def record_usage(
     meta: dict[str, Any] | None = None,
     ts: datetime | None = None,
 ) -> dict[str, Any]:
-    """Append a redacted usage event to the cross-week JSONL ledger (alias-only)."""
+    """Append a redacted usage event to the cross-week JSONL ledger (locked, mode 0o600)."""
     dt = datetime.now(timezone.utc) if ts is None else ts
     entry = {
         "ts": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -119,20 +212,134 @@ def record_usage(
         "meta": _sanitize_meta(meta),
     }
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
-    with ledger_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, separators=(",", ":")) + "\n")
+    line = json.dumps(entry, separators=(",", ":")) + "\n"
+    fd = os.open(ledger_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            os.fchmod(fh.fileno(), 0o600)
+            fh.write(line)
+            fh.flush()
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     return entry
+
+
+def _extract_error_meta(exc: BaseException) -> tuple[int | None, set[str], set[str]]:
+    """Extract structured HTTP/gRPC code, status strings, and detail `reason` values."""
+    code: int | None = None
+    statuses: set[str] = set()
+    reasons: set[str] = set()
+
+    raw_code = getattr(exc, "code", None)
+    if callable(raw_code):
+        try:
+            raw_code = raw_code()
+        except Exception:  # noqa: BLE001 — ignore exotic code() callables
+            raw_code = None
+    if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+        code = raw_code
+    elif isinstance(raw_code, str):
+        statuses.add(raw_code.upper())
+        if raw_code.isdigit():
+            code = int(raw_code)
+    else:
+        name = getattr(raw_code, "name", None)
+        if isinstance(name, str):
+            statuses.add(name.upper())
+
+    status_code = getattr(exc, "status_code", None)
+    if code is None and isinstance(status_code, int) and not isinstance(status_code, bool):
+        code = status_code
+
+    raw_status = getattr(exc, "status", None)
+    if isinstance(raw_status, str):
+        statuses.add(raw_status.upper())
+
+    raw_reason = getattr(exc, "reason", None)
+    if isinstance(raw_reason, str):
+        reasons.add(raw_reason.upper())
+
+    def _walk_details(obj: Any) -> None:
+        if isinstance(obj, dict):
+            r = obj.get("reason")
+            if isinstance(r, str):
+                reasons.add(r.upper())
+            s = obj.get("status")
+            if isinstance(s, str):
+                statuses.add(s.upper())
+            for v in obj.values():
+                if isinstance(v, (dict, list)):
+                    _walk_details(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk_details(item)
+
+    _walk_details(getattr(exc, "details", None))
+    return code, statuses, reasons
+
+
+_HTTP_NON_FAILOVER_RE = re.compile(
+    r"(?:^(?:[a-z_]+:\s*)?(?:400|401|403|404)\b|\b(?:http|status|code|error)\s*[:=]?\s*(?:400|401|403|404)\b)"
+)
+_HTTP_402_RE = re.compile(
+    r"(?:^(?:[a-z_]+:\s*)?402\b|\b(?:http|status|code|error)\s*[:=]?\s*402\b)"
+)
 
 
 def is_failover_error(exc: BaseException) -> bool:
     """Return True for billing/spend-cap/quota exhaustion errors, False for 400/403/transient RPM."""
+    code, statuses, reasons = _extract_error_meta(exc)
     msg = f"{type(exc).__name__}: {exc}".lower()
-    if any(t in msg for t in ("400 ", "invalid_argument", "permission_denied", "403 ")):
-        # Do not silently fail over on bad requests or auth/IAM misconfig.
-        return "spend cap" in msg or "billing" in msg
-    if any(t in msg for t in _TRANSIENT_MARKERS) and not any(m in msg for m in ("spend cap", "budget", "daily limit", "quota exceeded")):
+    has_explicit_billing = (
+        bool(reasons & _STRUCTURED_FAILOVER_REASONS)
+        or any(
+            m in msg
+            for m in (
+                "spend cap",
+                "spend_cap",
+                "billing_disabled",
+                "billing disabled",
+                "billing not enabled",
+                "billing account",
+                "insufficient_funds",
+                "insufficient funds",
+            )
+        )
+    )
+
+    if code in _STRUCTURED_FAILOVER_CODES or bool(reasons & _STRUCTURED_FAILOVER_REASONS):
+        return True
+    if code in _STRUCTURED_NON_FAILOVER_CODES or bool(statuses & _STRUCTURED_NON_FAILOVER_STATUSES):
+        return has_explicit_billing
+
+    # Message-level fallback for non-structured exceptions (e.g. RuntimeError / ValueError).
+    if _HTTP_NON_FAILOVER_RE.search(msg) or any(t in msg for t in ("invalid_argument", "permission_denied", "unauthenticated")):
+        return has_explicit_billing
+    if _HTTP_402_RE.search(msg):
+        return True
+
+    has_hard_exhaustion = any(m in msg for m in _HARD_EXHAUSTION_MARKERS) or "QUOTA_EXCEEDED" in reasons
+    if has_hard_exhaustion:
+        return True
+
+    has_resource_exhausted = (
+        "RESOURCE_EXHAUSTED" in statuses
+        or "RESOURCE_EXHAUSTED" in reasons
+        or any(m in msg for m in _RESOURCE_EXHAUSTED_MARKERS)
+    )
+    has_rpm_transient = (
+        "RATE_LIMIT_EXCEEDED" in reasons
+        or any(m in msg for m in ("rate limit", "requests per minute", "tokens per minute", "per minute"))
+    )
+    if has_resource_exhausted:
+        # "try again" inside a generic RESOURCE_EXHAUSTED message must NOT suppress failover;
+        # only explicit per-minute rate-limit markers defer failover.
+        return not has_rpm_transient
+
+    if any(m in msg for m in _TRANSIENT_RATE_MARKERS):
         return False
-    return any(m in msg for m in _FAILOVER_MARKERS)
+    return False
 
 
 def _default_client_factory(profile: GcpProfile, location: str) -> Any:
@@ -180,24 +387,42 @@ class VertexClientPool:
         kind: str,
         model: str,
         location: str,
-        est_cost: float,
         fn: Callable[[Any, GcpProfile], T],
+        est_cost_usd: float | None = None,
+        cost_fn: Callable[[str], float] | None = None,
+        est_cost: float | None = None,
         week: str | None = None,
         month: str | None = None,
         meta: dict[str, Any] | None = None,
     ) -> tuple[T, GcpProfile]:
-        """Execute `fn(client, profile)` on the first enabled profile within its monthly breaker."""
+        """Execute `fn(client, profile)` on the first enabled profile within its monthly breaker.
+
+        Prefer `est_cost_usd` (converted per profile currency inside the loop) or `cost_fn(currency)`.
+        Legacy `est_cost` is retained only for callers already supplying profile-local currency.
+        """
         assert_vertex_only_env(self._env)
+        if est_cost_usd is None and cost_fn is None and est_cost is None:
+            raise ValueError("Must supply est_cost_usd, cost_fn, or est_cost to VertexClientPool.run().")
         profiles = self.active_profiles
         if not profiles:
             raise RuntimeError("No enabled GCP profiles with project_id configured in config/video.toml.")
 
         errors: list[str] = []
         for profile in profiles:
-            spent = monthly_spend(self.ledger_path, profile.name, month=month)
-            if spent + est_cost > profile.breaker_limit:
+            if cost_fn is not None:
+                profile_cost = float(cost_fn(profile.currency))
+            elif est_cost_usd is not None:
+                profile_cost = convert_usd(est_cost_usd, profile.currency)
+            else:
+                profile_cost = float(est_cost)  # type: ignore[arg-type]
+            if not math.isfinite(profile_cost) or profile_cost < 0:
+                raise ValueError(f"Invalid estimated cost {profile_cost!r} for profile {profile.name!r}")
+
+            spent = monthly_spend(self.ledger_path, profile.name, month=month, currency=profile.currency)
+            if spent + profile_cost > profile.breaker_limit:
                 errors.append(
-                    f"{profile.name}: monthly spend breaker reached ({spent:.2f} + {est_cost:.2f} > {profile.breaker_limit:.2f} {profile.currency})"
+                    f"{profile.name}: monthly spend breaker reached "
+                    f"({spent:.2f} + {profile_cost:.2f} > {profile.breaker_limit:.2f} {profile.currency})"
                 )
                 continue
             try:
@@ -214,7 +439,7 @@ class VertexClientPool:
                 kind=kind,
                 model=model,
                 location=location,
-                est_cost=est_cost,
+                est_cost=profile_cost,
                 week=week,
                 meta=meta,
             )

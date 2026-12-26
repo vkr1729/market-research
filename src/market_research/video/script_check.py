@@ -115,6 +115,8 @@ def _unit_tolerance(unit: str, actual: float) -> float:
         return 1.0
     if u in ("pct", "pp", "percent"):
         return 0.11
+    if u == "ratio":
+        return 0.02
     return max(0.05, abs(actual) * 0.005)
 
 
@@ -211,6 +213,7 @@ def validate_script(
         return errors, warnings
 
     total_words = 0
+    total_spoken_words = 0
     total_pause_ms = 0
     veo_est_s = 0.0
     prev_layout: str | None = None
@@ -277,10 +280,9 @@ def validate_script(
                     errors.append(f"{bid}: CotPhaseQuadrant focus_keys capped at 4 (got {len(fk)}).")
 
             pause_ms = beat.get("pause_after_ms", ep.pause_act_break_ms)
-            if isinstance(pause_ms, (int, float)) and not isinstance(pause_ms, bool):
-                total_pause_ms += int(pause_ms)
+            beat_pause_ms = int(pause_ms) if isinstance(pause_ms, (int, float)) and not isinstance(pause_ms, bool) else 0
 
-            beat_words = 0
+            beat_spoken_words = 0
             turns = beat.get("turns") or []
             for ti, turn in enumerate(turns):
                 ctx = f"{bid}.turns[{ti}]"
@@ -295,9 +297,14 @@ def validate_script(
                 if not disp or not spoken:
                     errors.append(f"{ctx}: display_text and spoken_text are both required.")
                 wc = _words(disp)
-                beat_words += wc
+                swc = _words(spoken)
+                beat_spoken_words += swc
                 act_words += wc
                 total_words += wc
+                total_spoken_words += swc
+                if ti < len(turns) - 1:
+                    next_spk = str(turns[ti + 1].get("speaker", "")).strip().lower()
+                    beat_pause_ms += ep.pause_same_speaker_ms if next_spk == spk else ep.pause_turn_handoff_ms
                 if act_id.lower() == "slate":
                     slate_text_all.append(disp)
 
@@ -322,8 +329,9 @@ def validate_script(
                     if isinstance(cited, dict):
                         _check_cited_value(cited, snapshot, ctx=ctx, errors=errors, warnings=warnings)
 
+            total_pause_ms += beat_pause_ms
             if beat_has_veo:
-                veo_est_s += beat_words / (145.0 / 60.0) + (pause_ms / 1000.0 if isinstance(pause_ms, (int, float)) else 0.0)
+                veo_est_s += beat_spoken_words / (145.0 / 60.0) + (beat_pause_ms / 1000.0)
 
         cap_key = act_id.lower()
         cap = ep.act_word_caps.get(cap_key)
@@ -341,7 +349,7 @@ def validate_script(
     if total_words > ep.max_words:
         errors.append(f"Total words {total_words} exceeds max_words {ep.max_words}.")
 
-    est_runtime_s = (total_words / (145.0 / 60.0)) + (total_pause_ms / 1000.0) + (ep.end_slate_hold_ms / 1000.0)
+    est_runtime_s = (total_spoken_words / (145.0 / 60.0)) + (total_pause_ms / 1000.0) + (ep.end_slate_hold_ms / 1000.0)
     if strict_word_floor and not (ep.target_runtime_min_s <= est_runtime_s <= ep.target_runtime_max_s):
         warnings.append(
             f"Estimated runtime {est_runtime_s / 60.0:.2f} min outside target "

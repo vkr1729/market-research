@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import html
 import json
+import logging
 import os
 import smtplib
 import socket
@@ -36,6 +37,8 @@ UNIVERSE = ROOT / "config" / "universe.toml"
 VERCEL_API = "https://api.vercel.com"
 DEFAULT_VERCEL_PROJECT = "weekly-market-dashboard"
 SGT_TZ = ZoneInfo("Asia/Singapore")
+VIDEO_ID_RE = render.VIDEO_ID_RE
+logger = logging.getLogger(__name__)
 
 
 def _load_env(env_file: Path | None = None) -> None:
@@ -222,7 +225,8 @@ def _format_scorecard_rows(snapshot: dict) -> list[dict[str, str]]:
 
 
 def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week: dict | None,
-                        fc_scores: dict | None, live_url: str | None) -> tuple[str, str]:
+                        fc_scores: dict | None, live_url: str | None,
+                        published_video: dict | None = None) -> tuple[str, str]:
     sections = render.split_sections(narrative_text) if narrative_text else {}
     thesis_raw = sections.get("thesis", {}).get("raw", "").strip()
     deep_heading = sections.get("deepdive", {}).get("heading", "").strip()
@@ -253,6 +257,21 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
             f"Archive: {archive_url}",
             "",
         ]
+    video_html = ""
+    if published_video and published_video.get("url"):
+        safe_vurl = render.safe_http_url(str(published_video["url"]))
+        if safe_vurl:
+            text_lines += [f"Watch this week's video briefing: {safe_vurl}", ""]
+            has_thumb = bool(published_video.get("thumb_public_rel") or published_video.get("thumb_rel"))
+            thumb_url = f"{safe_live_url.rstrip('/')}/{week}/video_thumb.jpg" if safe_live_url and has_thumb else ""
+            img_tag = (
+                f"<img src='{html.escape(thumb_url)}' alt='Video briefing thumbnail' style='display:block;width:100%;max-width:480px;border-radius:10px;margin:8px 0;border:1px solid #e2e3e7'>"
+                if thumb_url else ""
+            )
+            video_html = (
+                f"<div style='margin:16px 0'><a href='{html.escape(safe_vurl)}' style='color:#2563eb;font-weight:600;text-decoration:none'>"
+                f"▶ Watch this week's video briefing{img_tag}</a></div>"
+            )
     if thesis_raw:
         text_lines += ["THESIS", thesis_raw, ""]
     if deep_heading:
@@ -287,6 +306,7 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
         f"<h1 style='margin:0 0 4px;font-size:22px'>Weekly Market Dashboard &mdash; {html.escape(week)}</h1>"
         f"<p style='margin:0 0 12px;color:#6b7280'>Week ending {html.escape(snapshot['asof'])} &middot; Regime: <strong>{html.escape(regime_str)}</strong></p>"
         f"{links_html}"
+        f"{video_html}"
         f"<div style='background:#f8fafc;border:1px solid #e2e3e7;border-radius:10px;padding:14px 16px;margin:16px 0'>{thesis_html}</div>"
         f"{deep_html}"
         "<table style='border-collapse:collapse;width:100%;font-size:14px;margin:14px 0'>"
@@ -337,7 +357,10 @@ def send_email(
 
     fc_week = forecast.load_week(snapshot["asof"])
     fc_scores = forecast.load_scores()
-    text_body, html_body = _build_email_bodies(week, snapshot, narrative_text, fc_week, fc_scores, live_url)
+    published_video = render.load_published_video(wd)
+    text_body, html_body = _build_email_bodies(
+        week, snapshot, narrative_text, fc_week, fc_scores, live_url, published_video=published_video
+    )
 
     recipients = [r.strip() for r in env["RECIPIENT_EMAIL"].split(",") if r.strip()]
     msg = EmailMessage()

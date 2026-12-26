@@ -1,0 +1,28 @@
+{
+  "name": "market-research-video",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Remotion 1080p24 motion-graphics studio for weekly cross-asset market briefings",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts Episode out/episode.mp4 --codec=h264 --crf=19 --pixel-format=yuv420p --color-space=bt709 --muted --concurrency=2"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.551",
+    "@remotion/media-utils": "4.0.551",
+    "d3-scale": "^4.0.2",
+    "d3-shape": "^3.2.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "4.0.551",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/d3-scale": "^4.0.8",
+    "@types/d3-shape": "^3.1.6",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.3"
+  }
+}

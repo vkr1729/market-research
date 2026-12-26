@@ -247,3 +247,166 @@ def test_build_episode_bundle_sanitizes_holdings_splits_cot_and_strips_bloat(tmp
     # Excludes diagnostic key bfly_2s5s10s and regime_inputs vix
     assert out["z_dist"]["values"] == [0.4, 0.8]
     assert out["vol"]["csv_history"]["vvix"]["values"] == [95.2, 88.0]
+
+
+def test_vertex_pool_sgd_to_inr_cost_conversion_and_ledger_hygiene(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    cfg = vconfig.VideoConfig(
+        models=vconfig.ModelsConfig(),
+        voices=vconfig.VoicesConfig(),
+        episode=vconfig.EpisodeConfig(),
+        cache=vconfig.CacheConfig(),
+        youtube=vconfig.YouTubeConfig(),
+        gcp_profiles=(
+            vconfig.GcpProfile("acct2_sg", "proj2", "proj2", "SGD", 12.91, 8.0, "unused", enabled=True),
+            vconfig.GcpProfile("acct1_in", "proj1", "proj1", "INR", 925.0, 800.0, "unused", enabled=True),
+        ),
+    )
+    ledger = tmp_path / "usage_ledger.jsonl"
+
+    def fail_sg(client, _profile):
+        if client == "acct2_sg":
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: please try again later")
+        return "ok-in"
+
+    pool = gcp.VertexClientPool(
+        cfg, ledger_path=ledger, client_factory=lambda p, _l: p.name, env={}
+    )
+    res, used = pool.run(
+        kind="veo",
+        model="veo",
+        location="us-central1",
+        est_cost_usd=0.60,
+        fn=fail_sg,
+        month="2026-12",
+        meta={"note": f"loaded {Path.home() / '.config/adc.json'} and /Users/alice/secret.json"},
+    )
+    assert res == "ok-in"
+    assert used.name == "acct1_in"
+    rows = [json.loads(ln) for ln in ledger.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["currency"] == "INR"
+    assert rows[0]["est_cost"] == pytest.approx(0.60 * 95.0)
+    assert str(Path.home()) not in rows[0]["meta"]["note"]
+    assert "/Users/alice" not in rows[0]["meta"]["note"]
+    assert (ledger.stat().st_mode & 0o777) == 0o600
+
+    # INR spend breaker blocks at converted INR cost (NOT SGD undercount).
+    with pytest.raises(gcp.SpendBreakerError):
+        pool.run(
+            kind="veo",
+            model="veo",
+            location="us-central1",
+            est_cost_usd=8.0,  # 10.56 SGD > 8.0 and 760 INR + 57 INR = 817 > 800
+            fn=lambda c, _p: c,
+            month="2026-12",
+        )
+
+    # Corrupt row and mismatched currency row are skipped with warnings.
+    with ledger.open("a", encoding="utf-8") as fh:
+        fh.write("{not-json\n")
+        fh.write(json.dumps({
+            "ts": "2026-12-26T00:00:00Z", "profile": "acct1_in", "currency": "SGD", "est_cost": 500.0
+        }) + "\n")
+    with caplog.at_level("WARNING"):
+        spent_inr = gcp.monthly_spend(ledger, "acct1_in", month="2026-12", currency="INR")
+    assert spent_inr == pytest.approx(57.0)
+    assert any("corrupt" in rec.message.lower() for rec in caplog.records)
+    assert any("currency" in rec.message.lower() for rec in caplog.records)
+
+
+def test_is_failover_error_structured_and_markers():
+    class FakeApiError(Exception):
+        def __init__(self, msg: str, *, code: int | None = None, status: str | None = None, details=None):
+            super().__init__(msg)
+            self.code = code
+            self.status = status
+            self.details = details
+
+    assert gcp.is_failover_error(RuntimeError("429 RESOURCE_EXHAUSTED: please try again")) is True
+    assert gcp.is_failover_error(RuntimeError("402 Payment Required: insufficient_funds")) is True
+    assert gcp.is_failover_error(RuntimeError("429 Rate limit exceeded: requests per minute — try again")) is False
+    assert gcp.is_failover_error(RuntimeError("400 INVALID_ARGUMENT: bad credit card field")) is False
+    assert gcp.is_failover_error(RuntimeError("attribution credit is required")) is False
+    assert gcp.is_failover_error(
+        FakeApiError("denied", code=403, status="PERMISSION_DENIED", details=[{"reason": "BILLING_DISABLED"}])
+    ) is True
+    assert gcp.is_failover_error(
+        FakeApiError("slow down", code=429, status="RESOURCE_EXHAUSTED", details=[{"reason": "RATE_LIMIT_EXCEEDED"}])
+    ) is False
+
+
+def test_bundle_decimates_gold_and_srf_derives_scorecard_and_sanitizes_all_text(tmp_path: Path):
+    wd = tmp_path / "2026-W52"
+    wd.mkdir()
+    snap = _sample_snapshot()
+    snap["watch_scorecard"] = {
+        "week": "2026-W51",
+        "items": [
+            {"key": "spx", "result": "hit"},
+            {"key": "googl", "result": "hit"},
+            {"key": "msft", "result": "hit"},
+            *[{"key": f"x{i}", "result": "miss"} for i in range(7)],
+        ],
+    }
+    snap["gold_fv"]["series"] = {
+        "dates": [f"2024-01-{i}" for i in range(880)],
+        "actual": [float(i) for i in range(880)],
+        "benchmark": [float(i) * 0.9 for i in range(880)],
+        "dxy": [100.0 + i * 0.01 for i in range(880)],
+        "real10": [2.0 for _ in range(880)],
+    }
+    snap["liquidity"]["series"]["srf"] = {
+        "dates": [f"2025-01-{i}" for i in range(498)],
+        "accepted_b": [float(i) for i in range(498)],
+        "turns": [i % 2 for i in range(498)],
+        "latest_offering_rate": 4.25,
+    }
+    (wd / "snapshot.json").write_text(json.dumps(snap))
+    (wd / "map.json").write_text(json.dumps({
+        "mindmap": {"center": "Check your holdings vs yields", "branches": []},
+        "causal": {"nodes": [], "edges": [{"from": "a", "to": "b", "label": "hits your watchlist"}]},
+    }))
+    (wd / "threads.json").write_text(json.dumps({
+        "week": "2026-W52",
+        "threads": [{"id": "t1", "title": "Your holdings risk", "updates": [{"week": "W52", "text": "watch your core trio"}]}],
+    }))
+
+    out = bundle.build_episode_bundle(wd)
+    gfs = out["gold_fv"]["series"]
+    assert 100 <= len(gfs["dates"]) <= 130
+    assert len(gfs["actual"]) == len(gfs["benchmark"]) == len(gfs["dxy"]) == len(gfs["real10"]) == len(gfs["dates"])
+    assert gfs["dates"][-1] == "2024-01-879"
+
+    srf = out["liquidity"]["series"]["srf"]
+    assert 95 <= len(srf["dates"]) <= 115
+    assert len(srf["accepted_b"]) == len(srf["turns"]) == len(srf["dates"])
+    assert srf["latest_offering_rate"] == 4.25
+
+    assert out["watch_scorecard"]["hit"] == 3
+    assert out["watch_scorecard"]["total"] == 10
+    assert len(out["watch_scorecard"]["items"]) == 1  # spx only
+
+    assert "holdings" not in out["storymap"]["mindmap"]["center"].lower()
+    assert "watchlist" not in out["storymap"]["causal"]["edges"][0]["label"].lower()
+    assert "holdings" not in out["threads"]["threads"][0]["title"].lower()
+    assert "core trio" not in out["threads"]["threads"][0]["updates"][0]["text"].lower()
+
+
+def test_script_check_ratio_tolerance_and_spoken_runtime_veo():
+    snap = _sample_snapshot()
+    snap["corr_breaks"] = {"breaks": [{"corr_13w": 0.72}]}
+    s = _valid_script()
+    t0 = s["acts"][0]["beats"][0]["turns"][0]
+    t0["cited_values"] = [{"ref": "corr_breaks.breaks.0.corr_13w", "display": "0.76", "value": 0.76, "unit": "ratio"}]
+    # Make spoken_text long enough on Veo beat to exceed veo_max_total_s=75 while display_text stays short.
+    t0["spoken_text"] = " ".join(["word"] * 200)
+    ep = vconfig.EpisodeConfig(veo_max_total_s=75)
+    errors, _ = script_check.validate_script(s, snap, cfg=ep, strict_word_floor=False)
+    assert any("corr_breaks.breaks.0.corr_13w" in e and "tol ±0.02" in e for e in errors)
+    assert any("Estimated Veo runtime" in e for e in errors)
+
+    t0["cited_values"] = [{"ref": "corr_breaks.breaks.0.corr_13w", "display": "0.73", "value": 0.73, "unit": "ratio"}]
+    t0["spoken_text"] = "Short spoken line."
+    errors2, _ = script_check.validate_script(s, snap, cfg=ep, strict_word_floor=False)
+    assert not any("corr_breaks.breaks.0.corr_13w" in e for e in errors2)
+    assert not any("Estimated Veo runtime" in e for e in errors2)

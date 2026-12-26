@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import math
 import re
 import shutil
@@ -29,6 +30,41 @@ SCORECARD = ["spx", "nifty", "ndx", "gold", "gdx", "ust10", "ust2", "dxy", "vix"
 MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"  # pinned; artifacts render natively
 MERMAID_SRI = "sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I"
 WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
+VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+PUBLIC_THUMB_MAX_BYTES = 200_000
+logger = logging.getLogger(__name__)
+
+
+def load_published_video(week_dir: Path) -> dict | None:
+    """Safely load `<week_dir>/video/published.json`, skipping corrupt, invalid, or private entries."""
+    pub_path = week_dir / "video" / "published.json"
+    if not pub_path.exists():
+        return None
+    try:
+        pv = json.loads(pub_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Ignoring unreadable/corrupt %s: %s", pub_path, exc)
+        return None
+    if not isinstance(pv, dict):
+        logger.warning("Ignoring non-object %s", pub_path)
+        return None
+    if pv.get("privacy_actual") == "private":
+        logger.warning("Skipping private YouTube video in %s", pub_path)
+        return None
+    vid = str(pv.get("video_id", ""))
+    if not VIDEO_ID_RE.fullmatch(vid):
+        logger.warning("Ignoring invalid YouTube video_id %r in %s", vid, pub_path)
+        return None
+    thumb_path = week_dir / "video" / "video_thumb.jpg"
+    has_thumb = thumb_path.exists()
+    public_thumb = has_thumb and thumb_path.stat().st_size <= PUBLIC_THUMB_MAX_BYTES
+    return {
+        "video_id": vid,
+        "url": safe_http_url(f"https://www.youtube.com/watch?v={vid}"),
+        "title": str(pv.get("title") or f"{week_dir.name} Video Briefing"),
+        "thumb_local_rel": "video/video_thumb.jpg" if has_thumb else "",
+        "thumb_public_rel": "video_thumb.jpg" if public_thumb else "",
+    }
 
 ALLOWED_MD_TAGS = {
     "p", "br", "hr", "strong", "b", "em", "i", "code", "pre", "blockquote",
@@ -660,8 +696,11 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
             spark[k] = sparkline(list(weekly[k].dropna().tail(26)))
     playbook_html = md_html(playbook.read_text()) if playbook and playbook.exists() else ""
 
+    published_video = load_published_video(week_dir)
+
     ctx = dict(
         s=snapshot, groups=groups, group_labels=snapshot["groups"]["labels"], group_order=snapshot["groups"]["order"],
+        published_video=published_video,
         by_key=by_key, units=units,
         scorecard=[by_key[k] for k in SCORECARD if k in by_key],
         scorecard_matrix=_scorecard_matrix(SCORECARD, by_key, weekly),
@@ -770,6 +809,11 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
             **ctx,
         ))
         written.append(dest)
+        thumb_src = reports / w / "video" / "video_thumb.jpg"
+        if ctx["published_video"] and thumb_src.exists() and thumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES:
+            thumb_dst = out_dir / w / "video_thumb.jpg"
+            shutil.copy2(thumb_src, thumb_dst)
+            written.append(thumb_dst)
 
     idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir)
     idx_dest = out_dir / "index.html"
