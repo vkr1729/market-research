@@ -15,3 +15,12 @@ reports/
 forecasts/
 benchmarks/
 content/reader_profile.md
+video/node_modules/
+video/out/
+video/.remotion/
+video/public/episode/
+video/public/veo/
+video/public/backdrops/
+client_secret*.json
+*token*.json
+*adc*.json

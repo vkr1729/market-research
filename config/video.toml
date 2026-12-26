@@ -1,0 +1,125 @@
+# Weekly video pipeline configuration (NO secrets, keys, or billing account IDs).
+# Credentials live outside git in ~/.config/market_research/ (chmod 700 dir, 600 files).
+
+[models]
+script_backend = "agy"
+script_agy_model = "gemini-helium-xhigh"
+script_vertex_fallback = "gemini-4-neon"
+script_vertex_location = "global"
+tts = "gemini-3.8-flash-tts"
+tts_location = "global"
+veo = "veo-3.1-fast-generate-001"
+veo_canary = "veo-3.1-lite-generate-001"
+veo_location = "us-central1"
+image = "gemini-3-pro-image"
+image_location = "global"
+
+[voices]
+strategist = "Charon"
+skeptic = "Kore"
+strategist_style = "Calm, sharp institutional macro strategist. Crisp pacing, clear numerical emphasis, dry confidence."
+skeptic_style = "Measured quantitative skeptic. Probing, concise, pushes back with base rates, caveats, and data limits."
+
+[episode]
+width = 1920
+height = 1080
+fps = 24
+sample_rate = 48000
+min_words = 1150
+max_words = 1480
+target_runtime_min_s = 540
+target_runtime_max_s = 720
+caption_max_chars_per_line = 42
+caption_max_lines = 2
+caption_safe_bottom_px = 180
+pause_same_speaker_ms = 180
+pause_turn_handoff_ms = 320
+pause_act_break_ms = 900
+end_slate_hold_ms = 15000
+veo_max_total_s = 75
+schema_version = "1.0"
+
+[episode.act_word_caps]
+1 = 60
+2 = 165
+3 = 205
+4 = 175
+5 = 205
+6 = 175
+7 = 240
+8 = 185
+slate = 25
+
+[episode.pronounce_hints]
+SOFR = "so-fur"
+IORB = "I-O-R-B"
+TGCR = "T-G-C-R"
+SRF = "S-R-F"
+LCLoR = "L-C-L-O-R"
+WALCL = "wall-see-ell"
+WDTGAL = "treasury general account"
+WLRRAL = "reverse repo facility"
+OAS = "O-A-S"
+VRP = "V-R-P"
+VVIX = "V-VIX"
+MOVE = "MOVE index"
+RRG = "R-R-G"
+CFTC = "C-F-T-C"
+COT = "C-O-T"
+GDX = "G-D-X"
+GDXJ = "G-D-X-J"
+GLD = "G-L-D"
+SPX = "S-and-P five hundred"
+SMH = "S-M-H"
+RUT = "Russell two thousand"
+bp = "basis points"
+bps = "basis points"
+pp = "percentage points"
+"2s10s" = "twos tens"
+"Δ26w" = "twenty-six week change"
+"Δ1W" = "one week change"
+"Δ1M" = "one month change"
+"ρ₁" = "rho one"
+"R²" = "R-squared"
+"OOS RMSE" = "out-of-sample R-M-S-E"
+"p99−p1" = "ninety-ninth minus first percentile"
+
+[cache]
+ledger_path = ".cache/video_assets/usage_ledger.jsonl"
+tts_cache_dir = ".cache/video_assets/tts"
+veo_cache_dir = ".cache/video_assets/veo"
+backdrop_cache_dir = ".cache/video_assets/backdrops"
+
+[youtube]
+category_id = "27"
+default_privacy = "unlisted"
+contains_synthetic_media = true
+dashboard_url = "https://weekly-market-dashboard.vercel.app"
+client_secret_file = "~/.config/market_research/youtube_client_secret.json"
+token_file = "~/.config/market_research/youtube_token.json"
+
+# Ordered Vertex AI credit failover chain: Account 2 (Singapore SGD) FIRST, Account 1 (India INR) NEXT.
+# Enable account1_in only after its Dec 28 auto-debit clears, billing account reopens, and
+# aiplatform.googleapis.com is enabled (keeping standalone Gemini API disabled).
+[[gcp_profiles]]
+name = "account2_sg"
+project_id = "project-c6e2482b-3462-45d9-960"
+quota_project_id = "project-c6e2482b-3462-45d9-960"
+currency = "SGD"
+monthly_budget = 12.91
+breaker_limit = 8.00
+adc_file = "~/.config/gcloud/application_default_credentials.json"
+enabled = true
+notes = "Primary test & steady-state account (SGD 10 Vertex AI hard Spend Cap; Free Trial ends 2027-03-27)."
+
+[[gcp_profiles]]
+name = "account1_in"
+project_id = ""
+quota_project_id = ""
+currency = "INR"
+monthly_budget = 925.00
+breaker_limit = 800.00
+earliest_expiry = "2027-05-13"
+adc_file = "~/.config/market_research/gcp_account1_adc.json"
+enabled = false
+notes = "Failover reserve (INR 8,539.12 across 9 grants; enable after Dec 28 auto-debit & Reopen)."

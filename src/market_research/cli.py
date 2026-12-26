@@ -360,6 +360,7 @@ GROUNDING_HOST = "vertexaisearch.cloud.google.com"
 AGENT_BLOCKED_COMMANDS = {
     "publish", "email", "auto-weekly", "fetch", "pulse-fetch",
     "forecast-fetch", "forecast-issue", "forecast-score", "serve", "open",
+    "video-assets", "video-build", "video-publish",
 }
 
 
@@ -426,6 +427,45 @@ def cmd_resolve(urls: list[str]) -> None:
                 close()
 
 
+def cmd_video(sub: str, asof: pd.Timestamp) -> int:
+    from .video import bundle as vbundle, config as vcfg, script_check
+
+    wd = week_dir(asof)
+    cfg = vcfg.load_video_config()
+    if sub == "prompt":
+        prompt_path = ROOT / "prompts" / "video_script.md"
+        print(f"=== Video script prompt ({wd.name}, asof {asof:%Y-%m-%d}) ===")
+        print(prompt_path.read_text(encoding="utf-8"))
+        return 0
+    if sub == "check":
+        script_path = wd / "video" / "video_script.json"
+        snap_path = wd / "snapshot.json"
+        if not script_path.exists():
+            print(f"ERROR Missing {script_path.relative_to(ROOT)}")
+            return 1
+        errors, warnings = script_check.check_script_file(script_path, snap_path, cfg.episode)
+        for w in warnings:
+            print(f"WARN  {w}")
+        for e in errors:
+            print(f"ERROR {e}")
+        print(f"video {wd.name}: {len(errors)} error(s), {len(warnings)} warning(s)")
+        return 1 if errors else 0
+    if sub == "bundle":
+        prev_wd = week_dir(asof - pd.Timedelta(days=7))
+        out_path = wd / "video" / "episode_bundle.json"
+        data = vbundle.build_episode_bundle(
+            wd,
+            prev_week_dir=prev_wd if prev_wd.exists() else None,
+            cfg=cfg.episode,
+        )
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        print(f"Wrote {out_path.relative_to(ROOT)} ({out_path.stat().st_size:,} bytes, schema v{data['schema_version']})")
+        return 0
+    print(f"`mr video-{sub}` is not implemented yet (scheduled for Phases 2–4).")
+    return 1
+
+
 def parse_asof(value: str | None) -> pd.Timestamp:
     if not value:
         return metrics.default_asof()
@@ -440,7 +480,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("command", choices=["fetch", "render", "weekly", "facts", "check", "serve", "open", "resolve",
                                             "score", "pulse-fetch", "pulse-facts", "pulse-check", "pulse-render", "forecast-fetch",
                                             "forecast-facts", "forecast-check", "forecast-issue", "forecast-score", "prompt",
-                                            "verify", "publish", "email", "auto-weekly"])
+                                            "verify", "publish", "email", "auto-weekly",
+                                            "video-prompt", "video-check", "video-bundle",
+                                            "video-assets", "video-build", "video-publish"])
     parser.add_argument("urls", nargs="*", help="For `mr resolve`: grounding-redirect URLs to resolve. "
                                                 "For `mr prompt`: weekly | editor | forecast | pulse")
     parser.add_argument("--asof", help="Week-ending date, YYYY-MM-DD (default: last completed trading week's Friday). "
@@ -500,6 +542,8 @@ def main(argv: list[str] | None = None) -> None:
     asof = parse_asof(args.asof)
     if args.command.startswith("forecast-"):
         raise SystemExit(cmd_forecast(args.command[9:], asof))
+    if args.command.startswith("video-"):
+        raise SystemExit(cmd_video(args.command[6:], asof))
     if args.command == "facts":
         cmd_facts(asof)
         return
