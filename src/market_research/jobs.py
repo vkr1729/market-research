@@ -91,6 +91,7 @@ _SAFE_MR_SUBCOMMANDS = (
 _BLOCKED_MR_SUBCOMMANDS = (
     "publish", "email", "auto-weekly", "fetch", "pulse-fetch",
     "forecast-fetch", "forecast-issue", "forecast-score", "serve", "open",
+    "video-assets", "video-build", "video-publish",
 )
 CLAUDE_ALLOWED = [*(f"Bash(uv run mr {sub}:*)" for sub in _SAFE_MR_SUBCOMMANDS),
                   "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"]
