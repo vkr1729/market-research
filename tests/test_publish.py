@@ -43,21 +43,20 @@ def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_pat
     out_dir = tmp_path / "site"
     written, latest = render.render_public_site(reports, TEMPLATES, out_dir, ROOT / "content" / "playbook.md")
     assert latest == "2026-W48"
-    assert len(written) == 5
+    assert len(written) == 4
 
     rel_paths = {p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()}
     assert rel_paths == {
         "2026-W48/dashboard.html",
         "index.html",
-        "forecasts.html",
         "robots.txt",
         "vercel.json",
     }
 
     pub_html = (out_dir / "2026-W48" / "dashboard.html").read_text()
-    for forbidden in ('id="refresh"', 'id="pulse-banner"', "window.MR_LOCAL", "Refresh with", "Mid-week pulse", "/api/refresh"):
+    for forbidden in ('id="refresh"', 'id="pulse-banner"', 'id="forecasts"', "Your watchlist", "../forecasts.html", "window.MR_LOCAL", "Refresh with", "Mid-week pulse", "/api/refresh"):
         assert forbidden not in pub_html, forbidden
-    for required in ('href="../index.html"', 'href="../forecasts.html"', "Archive"):
+    for required in ('href="../index.html"', "Market focus", "Archive"):
         assert required in pub_html, required
 
     vcfg = json.loads((out_dir / "vercel.json").read_text())
@@ -334,7 +333,8 @@ def test_send_email_formats_summary_and_sends_smtp(tmp_path, monkeypatch, sample
     plain = msg.get_body(preferencelist=("plain",)).get_content()
     html_part = msg.get_body(preferencelist=("html",)).get_content()
     assert "https://weekly-market-dashboard.vercel.app/2026-W48/dashboard.html" in plain
-    assert "https://weekly-market-dashboard.vercel.app/forecasts.html" in html_part
+    assert "forecasts.html" not in html_part
+    assert "forecasts.html" not in plain
     assert "not investment advice" in html_part
 
 

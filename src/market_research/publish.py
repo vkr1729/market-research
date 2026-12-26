@@ -233,7 +233,6 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
     safe_live_url = render.safe_http_url(live_url) if live_url else None
     week_url = f"{safe_live_url.rstrip('/')}/{week}/dashboard.html" if safe_live_url else None
     archive_url = f"{safe_live_url.rstrip('/')}/index.html" if safe_live_url else None
-    forecasts_url = f"{safe_live_url.rstrip('/')}/forecasts.html" if safe_live_url else None
 
     fc_calls_n = len((fc_week or {}).get("calls", []))
     sm = (fc_scores or {}).get("summary") or {}
@@ -252,7 +251,6 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
         text_lines += [
             f"Read this week's report: {week_url}",
             f"Archive: {archive_url}",
-            f"Forecast scorecard: {forecasts_url}",
             "",
         ]
     if thesis_raw:
@@ -279,8 +277,7 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
         links_html = (
             f"<p style='margin:16px 0'>"
             f"<a href='{html.escape(week_url)}' style='display:inline-block;background:#2563eb;color:#ffffff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600'>Open {html.escape(week)} Dashboard</a> "
-            f"&nbsp;&nbsp;<a href='{html.escape(archive_url)}' style='color:#2563eb'>Archive</a> "
-            f"&middot; <a href='{html.escape(forecasts_url)}' style='color:#2563eb'>Forecast Scorecard</a></p>"
+            f"&nbsp;&nbsp;<a href='{html.escape(archive_url)}' style='color:#2563eb'>Archive</a></p>"
         )
     deep_html = f"<p><strong>{html.escape(deep_heading)}</strong></p>" if deep_heading else ""
     fc_html = f"<p style='color:#4b5563;font-size:14px'><strong>Forecasts:</strong> {html.escape(fc_line)}</p>" if (fc_calls_n or fc_scores) else ""

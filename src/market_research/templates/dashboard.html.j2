@@ -371,13 +371,13 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
     <li><a href="#deepdive"><span class="sec-lbl"><span class="num">07</span>Deep dive</span> {{ mins('deepdive') }}</a></li>
     <li><a href="#threads"><span class="sec-lbl"><span class="num">08</span>Threads</span> {{ mins('threads') }}</a></li>
     <li><a href="#next"><span class="sec-lbl"><span class="num">09</span>Next week</span> {{ mins('calendar') }}</a></li>
-    {% if fc %}<li><a href="#forecasts"><span class="sec-lbl"><span class="num">FC</span>Forecasts</span></a></li>{% endif %}
+    {% if fc and mode == 'local' %}<li><a href="#forecasts"><span class="sec-lbl"><span class="num">FC</span>Forecasts</span></a></li>{% endif %}
     <li><a href="#appendix"><span class="sec-lbl"><span class="num">AP</span>Appendix</span></a></li>
   </ol>
   <div class="nav2">
     {% if prev_week %}<a href="{{ week_href.format(w=prev_week) }}" data-nav="prev">← {{ prev_week }}</a>{% endif %}
     <a href="{{ archive_href }}">Archive</a>
-    {% if mode in ('local', 'public') and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
+    {% if mode == 'local' and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
     {% if next_week %}<a href="{{ week_href.format(w=next_week) }}" data-nav="next">{{ next_week }} →</a>{% endif %}
   </div>
   <div class="kbd-hint">Keys: <kbd>j</kbd>/<kbd>k</kbd> section · <kbd>1</kbd>–<kbd>9</kbd> jump · <kbd>[</kbd>/<kbd>]</kbd> week</div>
@@ -578,7 +578,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
 
 {# ------------------------------ 2. Watchlist ------------------------------ #}
 <section id="watchlist">
-  <h2><span class="h2-l"><span class="sec-n">02</span>Your watchlist</span> {{ mins('watchlist') }}</h2>
+  <h2><span class="h2-l"><span class="sec-n">02</span>{% if mode == 'public' %}Market focus{% else %}Your watchlist{% endif %}</span> {{ mins('watchlist') }}</h2>
   <p class="sub">Gold, miners, S&amp;P 500 and Nifty 50, alongside AI mega-caps and pharma context.</p>
   <div class="wcards">
   {% for r in watchlist_featured %}
@@ -954,11 +954,11 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
 <section id="next">
   <h2><span class="h2-l"><span class="sec-n">09</span>Next week</span> {{ mins('calendar') }}</h2>
   {{ story_html('calendar', 'Calendar not written yet.') }}
-  {% if fc_acct %}
+  {% if fc_acct and mode == 'local' %}
   <div class="fc-acct">
     <div><b>Forecast accountability</b>{% if fc_acct.total_n %} · Prior 1W: {% if fc_acct.last_n %}<b>{{ fc_acct.last_hits }}/{{ fc_acct.last_n }}</b> hit{% else %}n/a{% endif %} · Overall hit <b>{{ ((fc_acct.hit * 100)|round|int ~ '%') if fc_acct.hit is defined and fc_acct.hit is not none else '–' }}</b> ({{ fc_acct.total_n }} resolved, {{ fc_acct.pending }} pending){% else %} · {{ fc_acct.pending }} pending, 0 resolved yet{% endif %}</div>
     {% if fc_acct.total_n %}<div>Brier skill: vs base <b>{{ '%+.0f%%'|format(fc_acct.skill_base * 100) if fc_acct.skill_base is not none else '–' }}</b> · vs momentum <b>{{ '%+.0f%%'|format(fc_acct.skill_mom * 100) if fc_acct.skill_mom is not none else '–' }}</b>{% if fc_acct.weakest_driver %} · weakest driver: <b>{{ fc_acct.weakest_driver }}</b> (Brier {{ fc_acct.weakest_brier|num(3) }}){% endif %}</div>{% endif %}
-    <div class="muted">Active invalidations tracked: <b>{{ fc_acct.tight_inv }}</b> close/σ-level triggers{% if mode in ('local', 'public') and fc_scores %} · <a href="../forecasts.html">Full scorecard →</a>{% endif %}</div>
+    <div class="muted">Active invalidations tracked: <b>{{ fc_acct.tight_inv }}</b> close/σ-level triggers{% if mode == 'local' and fc_scores %} · <a href="../forecasts.html">Full scorecard →</a>{% endif %}</div>
   </div>
   {% endif %}
   {% if watch_next %}
@@ -973,7 +973,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
 </section>
 
 {# ------------------------------ Forecasts ------------------------------ #}
-{% if fc %}
+{% if fc and mode == 'local' %}
 <section id="forecasts" class="fc">
   <h2><span class="h2-l"><span class="sec-n">FC</span>Forecasts (experimental)</span></h2>
   <p class="muted" style="font-size:0.84rem">Frozen at {{ fc.asof }} close and scored against base rate and momentum baselines at horizon maturity. Not recommendations.</p>
@@ -997,7 +997,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
   {% if fc_scores and fc_scores.summary and fc_scores.summary.n %}{% set sm = fc_scores.summary %}
   <p class="kv"><span>Track record: <b>{{ sm.n }}</b> resolved</span><span>hit <b>{{ (sm.hit * 100)|round|int }}%</b></span>
     <span>skill vs base <b>{{ '%+.0f%%'|format(sm.skill_base * 100) if sm.skill_base is defined and sm.skill_base is not none else '–' }}</b></span><span>vs momentum <b>{{ '%+.0f%%'|format(sm.skill_mom * 100) if sm.skill_mom is defined and sm.skill_mom is not none else '–' }}</b></span>
-    <span class="muted">{{ fc_scores.pending }} pending</span>{% if mode in ('local', 'public') %}<a href="../forecasts.html">Full scorecard →</a>{% endif %}</p>
+    <span class="muted">{{ fc_scores.pending }} pending</span>{% if mode == 'local' %}<a href="../forecasts.html">Full scorecard →</a>{% endif %}</p>
   {% elif fc_scores %}<p class="muted">No calls have matured yet. First 1W results arrive next week.</p>{% endif %}
 </section>
 {% endif %}

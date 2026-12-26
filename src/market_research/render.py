@@ -744,8 +744,8 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
                        playbook: Path | None = None) -> tuple[list[Path], str]:
     """Build a standalone static site in `out_dir` with local refresh controls stripped.
 
-    Includes each week's public `dashboard.html`, `index.html`, `forecasts.html` (if present),
-    `robots.txt`, and `vercel.json` redirecting `/` to the latest week. Returns `(files, latest_week)`.
+    Includes each week's public `dashboard.html`, `index.html`, `robots.txt`, and `vercel.json`
+    redirecting `/` to the latest week. Forecasts remain strictly local-only. Returns `(files, latest_week)`.
     """
     weeks = list_weeks(reports)
     if not weeks:
@@ -775,12 +775,6 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
     idx_dest = out_dir / "index.html"
     idx_dest.write_text(idx_tpl.render(weeks=idx_weeks, href="{w}/dashboard.html"))
     written.append(idx_dest)
-
-    fc_page = reports / "forecasts.html"
-    if fc_page.exists():
-        fc_dest = out_dir / "forecasts.html"
-        shutil.copy2(fc_page, fc_dest)
-        written.append(fc_dest)
 
     robots = out_dir / "robots.txt"
     robots.write_text("User-agent: *\nDisallow: /\n")
