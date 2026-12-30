@@ -559,18 +559,18 @@ def test_desk_config_defaults_and_legacy_preserved():
     assert "newsroom pace" in cfg.voices.narrator_style.lower()
     assert cfg.models.veo == "veo-3.1-fast-generate-001"
     assert cfg.desk_episode.veo_model == "veo-3.1-lite-generate-001"
-    assert cfg.desk_episode.min_words == 300
-    assert cfg.desk_episode.max_words == 375
+    assert cfg.desk_episode.min_words == 0
+    assert cfg.desk_episode.max_words == 0
     assert cfg.desk_episode.prose_light_min_words == 480
     assert cfg.desk_episode.prose_light_max_words == 560
-    assert cfg.desk_episode.quiet_min_words == 115
-    assert cfg.desk_episode.quiet_max_words == 145
-    assert cfg.desk_episode.turn_max_words == 95
-    assert cfg.desk_episode.spoken_turn_warn_words == 75
+    assert cfg.desk_episode.quiet_min_words == 0
+    assert cfg.desk_episode.quiet_max_words == 0
+    assert cfg.desk_episode.turn_max_words == 0
+    assert cfg.desk_episode.spoken_turn_warn_words == 140
     assert cfg.desk_episode.max_figures_per_beat_warn == 4
     assert cfg.desk_episode.max_figures_per_beat_error == 7
-    assert cfg.desk_episode.max_figures_per_episode_warn == 14
-    assert cfg.desk_episode.max_figures_per_episode_error == 20
+    assert cfg.desk_episode.max_figures_per_episode_warn == 0
+    assert cfg.desk_episode.max_figures_per_episode_error == 0
     assert cfg.desk_episode.max_dates_per_beat_warn == 2
     assert cfg.desk_episode.desk_title_max_chars == 90
     assert cfg.desk_episode.pause_same_speaker_ms == 600
@@ -690,14 +690,27 @@ def test_desk_v32_spoken_cap_figures_dates_runtime_footnote_and_foreign_event():
         "China tariffs eased as the US-China truce held across the chip sector. "
         "Ex-turn spread, ex-turn draw, ex-turn SOFR crossed the floor reading above the scarce line."
     )
-    compiled = script_check.compile_desk_script(desk, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode)
+    from dataclasses import replace
+
+    capped_dcfg = replace(
+        cfg.desk_episode,
+        min_words=300,
+        max_words=375,
+        quiet_min_words=115,
+        quiet_max_words=145,
+        turn_max_words=95,
+        spoken_turn_warn_words=75,
+        max_figures_per_episode_warn=14,
+        max_figures_per_episode_error=20,
+    )
+    compiled = script_check.compile_desk_script(desk, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=capped_dcfg)
     compiled["pronounce_hints"].pop("SOFR", None)
     errs, warns = script_check.validate_script(
         compiled,
         snap,
         cfg.episode,
         mode="desk",
-        desk_cfg=cfg.desk_episode,
+        desk_cfg=capped_dcfg,
         overview={
             "event_owners": {
                 "pce_3_4": "rates",
@@ -726,13 +739,20 @@ def test_desk_v32_spoken_cap_figures_dates_runtime_footnote_and_foreign_event():
     # Quiet mode runtime warning triggers when too short (strict_word_floor=True).
     short_desk = _sample_desk_json(mode="quiet", spoken_words=80)
     short_compiled = script_check.compile_desk_script(
-        short_desk, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode
+        short_desk, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=capped_dcfg
     )
     s_errs, s_warns = script_check.validate_script(
-        short_compiled, snap, cfg.episode, mode="desk", desk_cfg=cfg.desk_episode
+        short_compiled, snap, cfg.episode, mode="desk", desk_cfg=capped_dcfg
     )
     assert any("below desk quiet min_words 115" in e for e in s_errs)
     assert any("Estimated desk runtime" in w for w in s_warns)
+
+    # Uncapped defaults allow long stories (e.g., 10 min Equities) without word/runtime errors.
+    u_errs, u_warns = script_check.validate_script(
+        short_compiled, snap, cfg.episode, mode="desk", desk_cfg=cfg.desk_episode
+    )
+    assert not any("min_words" in e or "max_words" in e for e in u_errs)
+    assert not any("Estimated desk runtime" in w for w in u_warns)
 
     # Compliance sweep catches desk.video.beats[].footnote too.
     bad_fn = _sample_desk_json(mode="quiet", spoken_words=130)

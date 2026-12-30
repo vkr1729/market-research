@@ -665,9 +665,9 @@ def validate_script(
                     beat_dates += _count_spoken_calendar_dates(spoken)
 
                 if is_desk:
-                    if swc > turn_max_words:
+                    if turn_max_words > 0 and swc > turn_max_words:
                         errors.append(f"{ctx}: spoken_text has {swc} words (hard max {turn_max_words}).")
-                    elif swc > dcfg.spoken_turn_warn_words:
+                    elif dcfg.spoken_turn_warn_words > 0 and swc > dcfg.spoken_turn_warn_words:
                         warnings.append(
                             f"{ctx}: spoken_text has {swc} words (target <= {dcfg.spoken_turn_warn_words})."
                         )
@@ -733,24 +733,24 @@ def validate_script(
     if is_desk:
         if desk_mode == "quiet":
             min_w, max_w = dcfg.quiet_min_words, dcfg.quiet_max_words
-            rt_min_s, rt_max_s = 55.0, 110.0
+            rt_min_s, rt_max_s = (55.0, 110.0) if max_w > 0 else (0.0, 0.0)
         else:
             min_w, max_w = dcfg.min_words, dcfg.max_words
-            rt_min_s, rt_max_s = 170.0, 240.0
-        if strict_word_floor and total_spoken_words < min_w:
+            rt_min_s, rt_max_s = 0.0, 0.0
+        if strict_word_floor and min_w > 0 and total_spoken_words < min_w:
             errors.append(f"Total spoken words {total_spoken_words} below desk {desk_mode} min_words {min_w}.")
-        if total_spoken_words > max_w:
+        if max_w > 0 and total_spoken_words > max_w:
             errors.append(f"Total spoken words {total_spoken_words} exceeds desk {desk_mode} max_words {max_w}.")
-        if total_desk_figs > dcfg.max_figures_per_episode_error:
+        if dcfg.max_figures_per_episode_error > 0 and total_desk_figs > dcfg.max_figures_per_episode_error:
             errors.append(
                 f"Total stripped figures {total_desk_figs} exceeds desk hard max {dcfg.max_figures_per_episode_error}."
             )
-        elif total_desk_figs > dcfg.max_figures_per_episode_warn:
+        elif dcfg.max_figures_per_episode_warn > 0 and total_desk_figs > dcfg.max_figures_per_episode_warn:
             warnings.append(
                 f"Total stripped figures {total_desk_figs} exceeds desk target {dcfg.max_figures_per_episode_warn}."
             )
         est_runtime_s = (total_spoken_words / (wpm / 60.0)) + (total_pause_ms / 1000.0) + (dcfg.end_slate_hold_ms / 1000.0)
-        if strict_word_floor and not (rt_min_s <= est_runtime_s <= rt_max_s):
+        if strict_word_floor and rt_max_s > 0 and not (rt_min_s <= est_runtime_s <= rt_max_s):
             warnings.append(
                 f"Estimated desk runtime {est_runtime_s / 60.0:.2f} min outside target "
                 f"{rt_min_s / 60.0:.2f}–{rt_max_s / 60.0:.2f} min."

@@ -73,18 +73,18 @@ class VoicesConfig:
 @dataclass(frozen=True)
 class DeskEpisodeConfig:
     veo_model: str = "veo-3.1-lite-generate-001"
-    min_words: int = 300
-    max_words: int = 375
+    min_words: int = 0
+    max_words: int = 0
     prose_light_min_words: int = 480
     prose_light_max_words: int = 560
-    quiet_min_words: int = 115
-    quiet_max_words: int = 145
-    turn_max_words: int = 95
-    spoken_turn_warn_words: int = 75
+    quiet_min_words: int = 0
+    quiet_max_words: int = 0
+    turn_max_words: int = 0
+    spoken_turn_warn_words: int = 140
     max_figures_per_beat_warn: int = 4
     max_figures_per_beat_error: int = 7
-    max_figures_per_episode_warn: int = 14
-    max_figures_per_episode_error: int = 20
+    max_figures_per_episode_warn: int = 0
+    max_figures_per_episode_error: int = 0
     max_dates_per_beat_warn: int = 2
     desk_title_max_chars: int = 90
     pause_same_speaker_ms: int = 600

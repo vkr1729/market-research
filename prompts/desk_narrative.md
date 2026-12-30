@@ -23,8 +23,8 @@ Do **not** paste the essay into the video word-for-word. Both tell one honest st
 
 | Channel | Word Budget (Active) | Quiet Budget | Role |
 |---|---|---|---|
-| **Video (`spoken_text`)** | **`305–360w`** *(validator `300–375w`, `~2m45s–3m15s` incl. `~20s` overhead)* | `115–145w` (`~1m15s`) | **For the ear + animated visuals:** sunlit `6–8s` hook question (NO spoiler!), 5 crisp acts (`~40–70w` each, `<= 75w` warn / `<= 95w` hard cap), plain-English caveats spoken once, natural verdict at the *end*, short close (`"Sources are linked below."`). |
-| **Blog (`essay_paragraphs`)** | **`360–440w`** *(4–5 tight paras)* | `90–120w` (`2` paras) | **For the eye:** deeper figures, historical turn context (`2025-12-31`, `Nov 30–Dec 2`), what didn't move (`SOFR−TGCR`, `IQR` pct), deterministic turn calendar, crisp *"What didn't move / Desk implication"*, inline glosses, clickable **`Sources` visible outside `<details>`** (**zero** raw JSON audit table!). |
+| **Video (`spoken_text`)** | **No hard word or runtime cap** — follow the natural storyline (*e.g., ~2.5 min for a calm desk, 5–10 min for a dense Equities week*). Engagement is the only pacing rule. | No hard cap (~1–2 min natural) | **For the ear + animated visuals:** sunlit `6–8s` hook question (NO spoiler!), one clear idea per scene with fresh reveals (soft nudge at `> 140w` per beat so visuals keep moving), plain-English caveats spoken once, natural verdict at the *end*, short close (`"Sources are linked below."`). |
+| **Blog (`essay_paragraphs`)** | **Deep reference companion** (as long as needed, cleanly structured) | Concise (`~2` paras) | **For the eye:** deeper figures, historical turn context (`2025-12-31`, `Nov 30–Dec 2`), what didn't move (`SOFR−TGCR`, `IQR` pct), deterministic turn calendar, crisp *"What didn't move / Desk implication"*, inline glosses, clickable **`Sources` visible outside `<details>`** (**zero** raw JSON audit table!). |
 
 ### Active 5-Act Video Arc (Arrive at Verdict at the End)
 - **Hook (`b0`, `6–8s`, `~10–20w`):** Tension/question **only** — e.g., *"Repo tails widened. Did cash freeze?"* Zero answer (`normal` / `zero` / `no breach`).

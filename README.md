@@ -219,7 +219,7 @@ Beyond weekly reporting, two secondary modules verify thesis durability and mode
 
 ## 7. Dual-Mode Video Studio & Desk Storyboard Pipeline (v4.1)
 
-Every weekly desk pairs a **hook-first narrated video essay** (`~2m30s–3m15s` active, `~1m15s` quiet) with a **complementary web article** — authored from one typed `storyboard.json` (`schema_version: "4.0"`) so video and blog visuals never drift:
+Every weekly desk pairs a **hook-first narrated video essay** (*uncapped length — follows the natural storyline, whether `~2.5 min` for a calm desk or `5–10 min` for a dense week like Equities*) with a **complementary reference web article** — authored from one typed `storyboard.json` (`schema_version: "4.0"`) so video and blog visuals never drift:
 
 - **7 universal pure React+SVG archetypes (`video/src/scenes/`, zero `remotion` imports, `viewBox="0 0 800 450"`, `idPrefix` isolation):**
   1. `hook_title` — `6–10s` sunlit Veo opening (`playbackRate=0.5` loop, question headline only, zero spoiler/chrome)

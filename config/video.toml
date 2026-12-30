@@ -24,18 +24,19 @@ narrator_style = "Poised, crisp Indian English broadcast news anchor. Speak at a
 
 [desk_episode]
 veo_model = "veo-3.1-lite-generate-001"
-min_words = 300
-max_words = 375
+# 0 = uncapped: let the natural storyline set length (2.5m calm desk or 10m dense desk).
+min_words = 0
+max_words = 0
 prose_light_min_words = 480
 prose_light_max_words = 560
-quiet_min_words = 115
-quiet_max_words = 145
-turn_max_words = 95
-spoken_turn_warn_words = 75
+quiet_min_words = 0
+quiet_max_words = 0
+turn_max_words = 0
+spoken_turn_warn_words = 140
 max_figures_per_beat_warn = 4
 max_figures_per_beat_error = 7
-max_figures_per_episode_warn = 14
-max_figures_per_episode_error = 20
+max_figures_per_episode_warn = 0
+max_figures_per_episode_error = 0
 max_dates_per_beat_warn = 2
 desk_title_max_chars = 90
 pause_same_speaker_ms = 600
