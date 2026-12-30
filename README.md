@@ -1,10 +1,10 @@
 # Market Research — Cross-Asset Data Pipeline & Synthesis Architecture
 
-> **Core design principle:** Code computes every price, return, yield, spread, Z-score, correlation, and regime signal deterministically from primary market feeds. AI agents synthesize the narrative and causal links **only** from that verified facts sheet and primary publisher citations—enforced by automated validation gates and filesystem write locks.
+> **Core design principle:** Code computes every price, return, yield, spread, Z-score, correlation, and regime signal deterministically from primary market feeds. AI agents synthesize the narrative, storyboard, and causal links **only** from that verified facts sheet and primary publisher citations—enforced by automated validation gates and filesystem write locks.
 
-This repository powers a weekly cross-asset market briefing (equities, credit, sovereign rates, precious/industrial metals, FX, and positioning), an optional mid-week trap screen, and an empirically scored forecast calibration ledger.
+**Live published dashboard:** https://weekly-market-dashboard.vercel.app *(latest edition, weekly desk essays with inline vector diagrams, interactive charts, and per-week YouTube video playlists — stripped of local review controls and experimental forecasts)*
 
-*Disclaimer: All analytical outputs are strictly educational and informational. The system is explicitly prohibited from generating personalized investment or allocation advice.*
+This repository powers a weekly cross-asset market briefing across **6 dedicated desks** (`equities`, `rates`, `credit-vol`, `liquidity`, `gold-metals`, `global-macro`), **companion dual-mode video essays** rendered in Remotion from the exact same pure-SVG scene components embedded in the blog, an optional mid-week trap screen, and an empirically scored forecast calibration ledger.
 
 ---
 
@@ -217,7 +217,26 @@ Beyond weekly reporting, two secondary modules verify thesis durability and mode
 
 ---
 
-## 7. Repository Map
+## 7. Dual-Mode Video Studio & Desk Storyboard Pipeline (v4.1)
+
+Every weekly desk pairs a **hook-first narrated video essay** (`~2m30s–3m15s` active, `~1m15s` quiet) with a **complementary web article** — authored from one typed `storyboard.json` (`schema_version: "4.0"`) so video and blog visuals never drift:
+
+- **7 universal pure React+SVG archetypes (`video/src/scenes/`, zero `remotion` imports, `viewBox="0 0 800 450"`, `idPrefix` isolation):**
+  1. `hook_title` — `6–10s` sunlit Veo opening (`playbackRate=0.5` loop, question headline only, zero spoiler/chrome)
+  2. `flow_waterfall` — additive/subtractive plumbing & attribution bridge (e.g., `WALCL − TGA − ON RRP = Net Liquidity` + other-liabilities wedge)
+  3. `corridor_whisker` — floor/ceiling/median ruler with `p1–p99` tails, `IQR` box, and overhang callouts
+  4. `annotated_series` — date or tenor time-series with historical turn comparisons, direct labels, and threshold pills
+  5. `release_timeline` — staggered past release stamps + deterministic upcoming calendar turns
+  6. `threshold_scorecard` — calibrated `≤ 4`-row `Current vs Trigger` table (`● < p60`, `◐ p60–p90`, `▲ > p90` or beyond trigger)
+  7. `shift_bars` — horizontal comparison bars or paired dot-arrow regime flips (`≤ 5` pairs)
+  *(Plus balanced full-width `EndSlate` holding all release dates, lags, and `Sources` cleanly with zero dashed boxes.)*
+- **Single-source SVG export:** `video/scripts/export_blog_svgs.tsx` compiles via already-installed `esbuild` + React `renderToStaticMarkup` (`progress=1`) into standalone inline `<svg>`s (`4–8 KB` each, zero `<style>` / JS / ID collisions), embedded directly in `desk.html.j2` between essay paragraphs.
+- **Audio & YouTube publishing:** `gemini-3.8-flash-tts` (`Kore` `en-IN`, `"measured, brisk newsroom pace"` → `~137 WPM` measured, `atempo=1.0`), 4×-oversampled true-peak limiting (`-14.0 LUFS`, `-1.6 dBFS` peak), `faster-whisper` alignment exporting both `words.json` (`display_text`) and `spoken_words.json` (`spoken_text` cues), contact-sheet pre-render QA via `npx remotion still`, and idempotent per-week YouTube playlists (`"All 6 Desks · <WEEK>"`, `4 + 2` same-day upload split across the midnight PT / `16:00 SGT` `10,000`-unit daily quota reset).
+- **Zero-API storyboarding gates:** [`prompts/style_guide.md`](prompts/style_guide.md), [`prompts/storyboard_architect.md`](prompts/storyboard_architect.md), and [`prompts/storyboard_critic.md`](prompts/storyboard_critic.md) pair with [`context_pack.py`](src/market_research/video/context_pack.py) and [`storyboard_check.py`](src/market_research/video/storyboard_check.py) (enforcing monotonic cues, unique `idPrefix`, zero spoilers, zero raw JSON paths, and consistent precision).
+
+---
+
+## 8. Repository Map
 
 | Path | Role |
 | :--- | :--- |
@@ -244,12 +263,15 @@ Beyond weekly reporting, two secondary modules verify thesis durability and mode
 | [`src/market_research/launcher.py`](src/market_research/launcher.py) | `mr open` server lifecycle manager (per-port pidfiles, stale-code restart, browser launch) |
 | [`src/market_research/verify.py`](src/market_research/verify.py) | `mr verify` git-status and `.cache/` SHA-256 baseline boundary check for interactive runs |
 | [`scripts/`](scripts/) & [`.claude/launch.json`](.claude/launch.json) | Desktop/app-grid launcher scripts and `mr-serve` IDE launch configuration |
-| [`prompts/`](prompts/) & [`.agents/workflows/`](.agents/workflows/) | Canonical prompts (`weekly_refresh.md`, `editor_review.md`, `pulse.md`, `forecast.md`) and Antigravity workflows |
-| [`tests/`](tests/) | Offline pytest suite covering metrics, ingestion, liquidity/SRF/gold benchmark (`test_liquidity.py`), analytics, validation, story maps, pulse traps, forecasting, publishing, and security |
+| [`src/market_research/schematic.py`](src/market_research/schematic.py) | Legacy `plumbing_flow` & `simple_flow` SVG renderer and validator (fallback when no v4 storyboard SVGs exist) |
+| [`src/market_research/video/`](src/market_research/video/) | Video pipeline: `config.py`, `context_pack.py`, `script_check.py`, `storyboard_check.py`, `tts.py`, `audio_mix.py`, `align.py` (`spoken_words.json`), `bundle.py`, `assets.py`, `youtube.py` (dedup + weekly playlist), `gcp.py` |
+| [`video/`](video/) | Remotion studio (`DeskStoryboard`, `DeskEssay`, `Episode`), 7 pure React+SVG scenes (`src/scenes/`), and `scripts/export_blog_svgs.tsx` (`esbuild` + `renderToStaticMarkup` blog exporter) |
+| [`prompts/`](prompts/) & [`.agents/workflows/`](.agents/workflows/) | Canonical prompts (`weekly_refresh.md`, `editor_review.md`, `pulse.md`, `forecast.md`, `desk_narrative.md`, `style_guide.md`, `storyboard_architect.md`, `storyboard_critic.md`) and Antigravity workflows |
+| [`tests/`](tests/) | Offline pytest suite (**255 tests**) covering metrics, ingestion, liquidity/SRF/gold benchmark, storyboards, SVG/chart hygiene, validation, pulse traps, forecasting, video pipeline, publishing, and security |
 
 ---
 
-## 8. Setup & CLI Reference
+## 9. Setup & CLI Reference
 
 ### Installation
 
@@ -297,6 +319,17 @@ uv run mr publish
 uv run mr publish --email
 uv run mr email
 uv run mr auto-weekly
+
+# Desk video & dual-mode storyboard pipeline (v4.1)
+uv run mr video-context --desk liquidity --asof 2026-12-25
+uv run mr video-check --desk liquidity --asof 2026-12-25
+uv run mr video-build --desk liquidity --asof 2026-12-25          # add --audio-only or --skip-tts as needed
+uv run mr video-publish --desk liquidity --asof 2026-12-25 --privacy public --approve --skip-deploy
+uv run mr video-weekly-playlist --asof 2026-12-25 --approve       # syncs "All 6 Desks · <WEEK>" playlist
+
+# Export standalone inline blog SVGs from a desk's storyboard.json
+(cd video && ./node_modules/.bin/esbuild scripts/export_blog_svgs.tsx --bundle --platform=node --format=cjs --outfile=/tmp/export_blog_svgs.cjs \
+  && node /tmp/export_blog_svgs.cjs ../reports/2026-W52/video/desks/liquidity/storyboard.json ../reports/2026-W52/video/desks/liquidity/svgs)
 
 # Run full offline test suite
 uv run pytest

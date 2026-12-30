@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import re
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -97,6 +98,43 @@ def _month_key(ts: datetime | None = None) -> str:
     return dt.strftime("%Y-%m")
 
 
+def _sum_month_rows(
+    lines: list[str],
+    profile_name: str,
+    target_month: str,
+    want_cur: str | None,
+    ledger_path: Path,
+) -> float:
+    total = 0.0
+    for lineno, line in enumerate(lines, start=1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            _log.warning("Skipping corrupt JSONL row %d in %s", lineno, ledger_path)
+            continue
+        if not isinstance(row, dict):
+            _log.warning("Skipping non-object JSONL row %d in %s", lineno, ledger_path)
+            continue
+        if row.get("profile") != profile_name or not str(row.get("ts", "")).startswith(target_month):
+            continue
+        row_cur = str(row.get("currency", "")).upper()
+        if want_cur is not None and row_cur != want_cur:
+            _log.warning(
+                "Skipping ledger row %d for %s: currency %r != expected %r",
+                lineno, profile_name, row.get("currency"), want_cur,
+            )
+            continue
+        val = row.get("est_cost", 0.0)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            total += float(val)
+        else:
+            _log.warning("Skipping ledger row %d for %s: invalid est_cost %r", lineno, profile_name, val)
+    return round(total, 6)
+
+
 def monthly_spend(
     ledger_path: Path,
     profile_name: str,
@@ -115,39 +153,12 @@ def monthly_spend(
         fh = ledger_path.open("r", encoding="utf-8")
     except FileNotFoundError:
         return 0.0
-    total = 0.0
     with fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
         try:
-            for lineno, line in enumerate(fh, start=1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    _log.warning("Skipping corrupt JSONL row %d in %s", lineno, ledger_path)
-                    continue
-                if not isinstance(row, dict):
-                    _log.warning("Skipping non-object JSONL row %d in %s", lineno, ledger_path)
-                    continue
-                if row.get("profile") != profile_name or not str(row.get("ts", "")).startswith(target_month):
-                    continue
-                row_cur = str(row.get("currency", "")).upper()
-                if want_cur is not None and row_cur != want_cur:
-                    _log.warning(
-                        "Skipping ledger row %d for %s: currency %r != expected %r",
-                        lineno, profile_name, row.get("currency"), currency,
-                    )
-                    continue
-                val = row.get("est_cost", 0.0)
-                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
-                    total += float(val)
-                else:
-                    _log.warning("Skipping ledger row %d for %s: invalid est_cost %r", lineno, profile_name, val)
+            return _sum_month_rows(fh.readlines(), profile_name, target_month, want_cur, ledger_path)
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    return round(total, 6)
 
 
 def _redact_string(val: str) -> str:
@@ -184,6 +195,96 @@ def _sanitize_meta(meta: dict[str, Any] | None) -> dict[str, Any]:
             continue
         out[ks] = _sanitize_value(v)
     return out
+
+
+def reserve_usage(
+    ledger_path: Path,
+    *,
+    profile: GcpProfile,
+    kind: str,
+    model: str,
+    location: str,
+    est_cost: float,
+    month: str | None = None,
+    week: str | None = None,
+    meta: dict[str, Any] | None = None,
+    ts: datetime | None = None,
+) -> tuple[str | None, float]:
+    """Atomically check monthly spend and write a `reserved` row under `LOCK_EX` (never held over HTTP)."""
+    dt = datetime.now(timezone.utc) if ts is None else ts
+    target_month = _month_key(dt) if month is None else month
+    ts_str = dt.strftime("%Y-%m-%dT%H:%M:%SZ") if ts is not None else (
+        f"{target_month}-01T00:00:00Z" if month and month != _month_key(dt) else dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(ledger_path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            os.fchmod(fh.fileno(), 0o600)
+            fh.seek(0)
+            spent = _sum_month_rows(fh.readlines(), profile.name, target_month, profile.currency.upper(), ledger_path)
+            if spent + est_cost > profile.breaker_limit:
+                return None, spent
+            rid = uuid.uuid4().hex[:16]
+            entry = {
+                "ts": ts_str,
+                "profile": profile.name,
+                "currency": profile.currency,
+                "week": week or "",
+                "kind": kind,
+                "model": model,
+                "location": location,
+                "est_cost": round(float(est_cost), 6),
+                "status": "reserved",
+                "reservation_id": rid,
+                "meta": _sanitize_meta(meta),
+            }
+            fh.seek(0, os.SEEK_END)
+            fh.write(json.dumps(entry, separators=(",", ":")) + "\n")
+            fh.flush()
+            return rid, spent
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def finalize_reservation(ledger_path: Path, reservation_id: str, *, commit: bool) -> None:
+    """Commit (`status=committed`) or release (remove) a ledger reservation under `LOCK_EX`."""
+    if not reservation_id or not ledger_path.exists():
+        return
+    fd = os.open(ledger_path, os.O_RDWR, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            os.fchmod(fh.fileno(), 0o600)
+            fh.seek(0)
+            lines = fh.readlines()
+            updated: list[str] = []
+            changed = False
+            for line in lines:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    row = json.loads(stripped)
+                except json.JSONDecodeError:
+                    updated.append(line if line.endswith("\n") else line + "\n")
+                    continue
+                if isinstance(row, dict) and row.get("reservation_id") == reservation_id:
+                    changed = True
+                    if commit:
+                        row["status"] = "committed"
+                        updated.append(json.dumps(row, separators=(",", ":")) + "\n")
+                    # On release (commit=False), drop the tentative row so failover doesn't consume quota.
+                    continue
+                updated.append(line if line.endswith("\n") else line + "\n")
+            if changed:
+                fh.seek(0)
+                fh.truncate()
+                fh.writelines(updated)
+                fh.flush()
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def record_usage(
@@ -418,8 +519,18 @@ class VertexClientPool:
             if not math.isfinite(profile_cost) or profile_cost < 0:
                 raise ValueError(f"Invalid estimated cost {profile_cost!r} for profile {profile.name!r}")
 
-            spent = monthly_spend(self.ledger_path, profile.name, month=month, currency=profile.currency)
-            if spent + profile_cost > profile.breaker_limit:
+            rid, spent = reserve_usage(
+                self.ledger_path,
+                profile=profile,
+                kind=kind,
+                model=model,
+                location=location,
+                est_cost=profile_cost,
+                month=month,
+                week=week,
+                meta=meta,
+            )
+            if rid is None:
                 errors.append(
                     f"{profile.name}: monthly spend breaker reached "
                     f"({spent:.2f} + {profile_cost:.2f} > {profile.breaker_limit:.2f} {profile.currency})"
@@ -429,20 +540,12 @@ class VertexClientPool:
                 client = self._factory(profile, location)
                 result = fn(client, profile)
             except Exception as exc:  # noqa: BLE001 — inspect typed/message billing errors for failover
+                finalize_reservation(self.ledger_path, rid, commit=False)
                 if is_failover_error(exc):
                     errors.append(f"{profile.name}: {type(exc).__name__}: {exc}")
                     continue
                 raise
-            record_usage(
-                self.ledger_path,
-                profile=profile,
-                kind=kind,
-                model=model,
-                location=location,
-                est_cost=profile_cost,
-                week=week,
-                meta=meta,
-            )
+            finalize_reservation(self.ledger_path, rid, commit=True)
             return result, profile
 
         raise SpendBreakerError("All enabled GCP profiles exhausted or blocked: " + " | ".join(errors))

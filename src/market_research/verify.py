@@ -19,18 +19,33 @@ from pathlib import Path
 from typing import Literal
 
 ROOT = Path(__file__).resolve().parents[2]
-WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json", "forecast.json", ".agent_notes.md"}
+DESK_IDS = ("equities", "rates", "credit-vol", "liquidity", "gold-metals", "global-macro")
+_DESK_ALT = "|".join(re.escape(d) for d in DESK_IDS)
+DESK_HTML_FILES = {f"{d}.html" for d in DESK_IDS}
+WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json", "forecast.json", "overview.json", ".agent_notes.md"}
 WEEK_GENERATED = {"snapshot.json", "weekly_closes.csv", "forecast_inputs.json", "dashboard.html", "artifact.html",
-                  "artifact_week.html"}
+                  "artifact_week.html"} | DESK_HTML_FILES
 PULSE_FILES = {"pulse.md", "map.json", "snapshot.json", "pulse.html"}
 REPORT_PAGES = {"reports/index.html", "reports/archive_artifact.html", "reports/forecasts.html"}
 WEEK_RE = re.compile(r"^reports/(\d{4}-W\d{2})/([^/]+)$")
+DESK_JSON_RE = re.compile(rf"^reports/(\d{{4}}-W\d{{2}})/desks/({_DESK_ALT})\.json$")
+VIDEO_DESK_RE = re.compile(rf"^reports/(\d{{4}}-W\d{{2}})/video/desks/({_DESK_ALT})/(.+)$")
+VIDEO_WEEKLY_RE = re.compile(r"^reports/(\d{4}-W\d{2})/video/weekly_playlist\.json$")
+FONTS_RE = re.compile(r"^reports/fonts/[A-Za-z0-9._-]+\.(?:woff2|ttf)$")
 PULSE_RE = re.compile(r"^reports/pulse/(\d{4}-\d{2}-\d{2})/([^/]+)$")
 FORECAST_RE = re.compile(r"^forecasts/(\d{4}-\d{2}-\d{2}\.json|scores\.json)$")
 IGNORED_DIRS = ("reports", "forecasts", "benchmarks")
 IGNORED_FILES = ("content/reader_profile.md",)
+HEAVY_VIDEO_EXTS = {".mp4", ".wav"}
 
 VerifyMode = Literal["weekly", "pulse"]
+
+
+def _file_fingerprint(fp: Path, rel: str) -> str:
+    """Hash file bytes, skipping SHA-256 reads for heavy video/audio files under `video/`."""
+    if fp.suffix.lower() in HEAVY_VIDEO_EXTS and "/video/" in f"/{rel}":
+        return f"stat:{fp.stat().st_size}"
+    return "sha256:" + hashlib.sha256(fp.read_bytes()).hexdigest()
 
 
 def baseline_path(mode: VerifyMode, target: str, root: Path = ROOT) -> Path:
@@ -67,7 +82,7 @@ def snapshot_ignored(root: Path = ROOT) -> dict[str, str]:
                 if fp.is_symlink():
                     snap[rel] = f"symlink:{os.readlink(fp)}"
                 else:
-                    snap[rel] = "sha256:" + hashlib.sha256(fp.read_bytes()).hexdigest()
+                    snap[rel] = _file_fingerprint(fp, rel)
     for rel_file in IGNORED_FILES:
         fp = root / rel_file
         if fp.is_symlink():
@@ -158,6 +173,41 @@ def classify(changes: list[tuple[str, str]], week: str | None, pulse: str | None
                 res["ok"].append(tag)
             else:
                 res["errors"].append(f"{tag} — weekly report page changed during pulse mode")
+            continue
+        if FONTS_RE.match(path) and ".." not in path.split("/"):
+            if mode == "weekly":
+                res["ok"].append(tag)
+            else:
+                res["errors"].append(f"{tag} — font asset changed during pulse mode")
+            continue
+        if m := DESK_JSON_RE.match(path):
+            w = m.group(1)
+            if mode != "weekly":
+                res["errors"].append(f"{tag} — desk story changed during pulse mode")
+            elif week is None or w == week:
+                res["ok"].append(tag)
+            else:
+                res["warnings"].append(f"{tag} — story file of another week")
+            continue
+        if m := VIDEO_WEEKLY_RE.match(path):
+            w = m.group(1)
+            if mode != "weekly":
+                res["errors"].append(f"{tag} — weekly playlist manifest changed during pulse mode")
+            elif week is None or w == week:
+                res["ok"].append(tag)
+            else:
+                res["warnings"].append(f"{tag} — video file of another week")
+            continue
+        if m := VIDEO_DESK_RE.match(path):
+            w, _desk, sub = m.groups()
+            if ".." in sub.split("/"):
+                res["errors"].append(f"{tag} — invalid path traversal in video desk output")
+            elif mode != "weekly":
+                res["errors"].append(f"{tag} — desk video asset changed during pulse mode")
+            elif week is None or w == week:
+                res["ok"].append(tag)
+            else:
+                res["warnings"].append(f"{tag} — video file of another week")
             continue
         if m := WEEK_RE.match(path):
             w, f = m.groups()

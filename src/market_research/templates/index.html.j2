@@ -12,11 +12,16 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 syste
 .wrap { max-width: 980px; margin: 0 auto; padding-block: 28px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
 h1 { margin: 0 0 4px; font-size: 1.6rem; } .sub { color: var(--muted); margin: 0 0 20px; }
 a { color: var(--accent); text-decoration: none; }
-.week { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; margin-bottom: 12px; display: block; color: var(--fg); }
-.week:hover { border-color: var(--accent); }
+.week { position: relative; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; margin-bottom: 12px; color: var(--fg); }
+.week:hover, .week:focus-within { border-color: var(--accent); }
+.week:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.week a.week-link { color: inherit; text-decoration: none; outline: none; }
+.week a.week-link::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }
 .week .h { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-weight: 700; }
 .week .t { margin: 6px 0; }
 .week .k { color: var(--muted); font-size: 0.88rem; display: flex; gap: 6px 18px; flex-wrap: wrap; }
+.week .pl-link { position: relative; z-index: 1; color: var(--muted); text-decoration: none; }
+.week .pl-link:hover { color: var(--accent); text-decoration: underline; }
 .up { color: var(--up); } .dn { color: var(--dn); }
 </style>
 </head>
@@ -25,14 +30,15 @@ a { color: var(--accent); text-decoration: none; }
   <h1>Weekly Market Dashboard</h1>
   <p class="sub">Archive · {{ weeks|length }} week{{ 's' if weeks|length != 1 }}</p>
   {% for w in weeks %}
-  <a class="week" href="{{ href.format(w=w.week) }}">
-    <div class="h"><span>{{ w.week }} · week ending {{ w.asof }}</span><span>{{ w.regime_label or '' }}{% if w.regime_score is not none %} ({{ '%+d'|format(w.regime_score) }}){% endif %}</span></div>
+  <div class="week">
+    <div class="h"><a class="week-link" href="{{ href.format(w=w.week) }}">{{ w.week }} · week ending {{ w.asof }}</a><span>{{ w.regime_label or '' }}{% if w.regime_score is not none %} ({{ '%+d'|format(w.regime_score) }}){% endif %}</span></div>
     {% if w.thesis %}<div class="t">{{ w.thesis|safe }}</div>{% endif %}
     <div class="k"><span>S&amp;P <b class="{{ 'up' if (w.spx_1w or 0) >= 0 else 'dn' }}">{{ w.spx_1w|pct }}</b></span>
       <span>Gold <b class="{{ 'up' if (w.gold_1w or 0) >= 0 else 'dn' }}">{{ w.gold_1w|pct }}</b></span>
       <span>10y <b>{{ w.ust10_1w|chg('yield') }}</b></span>
-      {% if w.deepdive %}<span>Deep dive: {{ w.deepdive }}</span>{% endif %}</div>
-  </a>
+      {% if w.deepdive %}<span>Deep dive: {{ w.deepdive }}</span>{% endif %}
+      {% if w.weekly_playlist %}<span>· <a class="pl-link" href="{{ w.weekly_playlist.url }}" rel="noopener noreferrer">▶ Playlist ({{ w.weekly_playlist.desk_count }})</a></span>{% endif %}</div>
+  </div>
   {% endfor %}
 </div>
 </body>

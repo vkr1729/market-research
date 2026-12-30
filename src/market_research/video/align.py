@@ -21,7 +21,8 @@ from .config import EpisodeConfig
 _log = logging.getLogger(__name__)
 
 GLOSSARY_PROMPT = (
-    "SOFR, IORB, TGCR, SRF, HY OAS, BB OAS, CCC OAS, IG OAS, VIX, VVIX, VIX3M, VIX9D, VRP, "
+    "SOFR, IORB, TGCR, SRF, WALCL, WDTGAL, WLRRAL, ON RRP, LCLoR, TGA, bull flattening, "
+    "HY OAS, BB OAS, CCC OAS, IG OAS, VIX, VVIX, VIX3M, VIX9D, VRP, "
     "MOVE, 2s10s, EFFR, GDX, GDXJ, GLD, SPX, RUT, SMH, XLC, XLRE, XLE, XLK, KRE, ITB, "
     "Nifty 50, KOSPI, Hang Seng, DAX, FTSE, USD/INR, USD/JPY, CFTC, COT, RRG, PCE, GDP, "
     "FOMC, BoJ, Ueda, S. 6088, TSMC, Nvidia, Alphabet, AMD, Broadcom, WGC."
@@ -186,23 +187,24 @@ def map_spoken_to_display(
     return out
 
 
-def align_turn_words(
+def _align_turn_words_both(
     asr_words: list[dict[str, Any]],
     display_text: str,
     spoken_text: str | None = None,
     *,
     line_start_s: float,
     line_duration_s: float,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Align ASR against `spoken_text` for QA, then project timings onto `display_text`."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Align ASR against `spoken_text`, returning `(display_words, spoken_words, mismatches)`."""
     spk = (spoken_text or "").strip()
     if not spk:
-        return project_word_timings(
+        projected, mismatches = project_word_timings(
             asr_words,
             display_text,
             line_start_s=line_start_s,
             line_duration_s=line_duration_s,
         )
+        return projected, [dict(w) for w in projected], mismatches
     spoken_aligned, mismatches = project_word_timings(
         asr_words,
         spk,
@@ -212,6 +214,25 @@ def align_turn_words(
     projected = map_spoken_to_display(
         spoken_aligned,
         display_text,
+        line_start_s=line_start_s,
+        line_duration_s=line_duration_s,
+    )
+    return projected, spoken_aligned, mismatches
+
+
+def align_turn_words(
+    asr_words: list[dict[str, Any]],
+    display_text: str,
+    spoken_text: str | None = None,
+    *,
+    line_start_s: float,
+    line_duration_s: float,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Align ASR against `spoken_text` for QA, then project timings onto `display_text`."""
+    projected, _spoken_aligned, mismatches = _align_turn_words_both(
+        asr_words,
+        display_text,
+        spoken_text,
         line_start_s=line_start_s,
         line_duration_s=line_duration_s,
     )
@@ -332,6 +353,7 @@ def align_manifest(
     cursor_samples = 0
     timeline_turns: list[dict[str, Any]] = []
     all_words: list[dict[str, Any]] = []
+    all_spoken_words: list[dict[str, Any]] = []
     qa_flags: list[dict[str, Any]] = []
 
     try:
@@ -356,7 +378,7 @@ def align_manifest(
                     for w in getattr(seg, "words", None) or []:
                         asr_words.append({"word": w.word.strip(), "start": w.start, "end": w.end})
 
-            projected, mismatches = align_turn_words(
+            projected, spoken_aligned, mismatches = _align_turn_words_both(
                 asr_words,
                 row["display_text"],
                 row.get("spoken_text"),
@@ -368,6 +390,11 @@ def align_manifest(
                 pw["act"] = row["act"]
                 pw["beat_id"] = row["beat_id"]
                 all_words.append(pw)
+            for sw in spoken_aligned:
+                sw["speaker"] = row["speaker"]
+                sw["act"] = row["act"]
+                sw["beat_id"] = row["beat_id"]
+                all_spoken_words.append(sw)
             if mismatches:
                 qa_flags.append({"beat_id": row["beat_id"], "turn_index": row["turn_index"], "diffs": mismatches[:6]})
 
@@ -404,6 +431,7 @@ def align_manifest(
     }
     (video_dir / "timeline.json").write_text(json.dumps(timeline, indent=2), encoding="utf-8")
     (video_dir / "words.json").write_text(json.dumps(all_words, separators=(",", ":")), encoding="utf-8")
+    (video_dir / "spoken_words.json").write_text(json.dumps(all_spoken_words, separators=(",", ":")), encoding="utf-8")
     (video_dir / "captions.srt").write_text(
         build_srt(all_words, max_chars=cfg.caption_max_chars_per_line, max_lines=cfg.caption_max_lines),
         encoding="utf-8",

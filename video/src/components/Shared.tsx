@@ -1,23 +1,92 @@
 import React from "react";
-import { AbsoluteFill, interpolate, Loop, OffthreadVideo, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { THEME } from "../theme";
 import type { WordTiming } from "../schema";
+
+const CrossfadeClipLayer: React.FC<{
+  srcFile: string;
+  clipFrames: number;
+  fadeFrames: number;
+  fadeIn: boolean;
+  fadeOut: boolean;
+  baseOpacity: number;
+}> = ({ srcFile, clipFrames, fadeFrames, fadeIn, fadeOut, baseOpacity }) => {
+  const localFrame = useCurrentFrame();
+  let env = 1;
+  if (fadeFrames > 0) {
+    if (fadeIn && localFrame < fadeFrames) {
+      env = Math.min(
+        env,
+        interpolate(localFrame, [0, fadeFrames], [0, 1], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        }),
+      );
+    }
+    if (fadeOut && localFrame >= clipFrames - fadeFrames) {
+      env = Math.min(
+        env,
+        interpolate(localFrame, [clipFrames - fadeFrames, clipFrames], [1, 0], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        }),
+      );
+    }
+  }
+  return (
+    <OffthreadVideo
+      src={staticFile(srcFile)}
+      muted
+      style={{
+        position: "absolute",
+        inset: 0,
+        width: "100%",
+        height: "100%",
+        objectFit: "cover",
+        opacity: baseOpacity * env,
+      }}
+    />
+  );
+};
 
 export const VeoBackdrop: React.FC<{
   srcFile?: string;
   clipFrames?: number;
   beatDurationFrames?: number;
+  videoOpacity?: number;
+  scrimStyle?: string;
+  baseBg?: string;
+  fadeFrames?: number;
   children?: React.ReactNode;
-}> = ({ srcFile, clipFrames = 96, beatDurationFrames, children }) => {
+}> = ({
+  srcFile,
+  clipFrames = 96,
+  beatDurationFrames,
+  videoOpacity = 0.42,
+  scrimStyle = "linear-gradient(125deg, rgba(11,14,20,0.88) 0%, rgba(16,22,36,0.62) 55%, rgba(11,14,20,0.88) 100%)",
+  baseBg = THEME.darkBg,
+  fadeFrames,
+  children,
+}) => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
-  const scaleSpan = Math.max(1, beatDurationFrames ?? durationInFrames);
-  const scale = interpolate(frame, [0, scaleSpan], [1.0, 1.05], {
+  const span = Math.max(1, Math.round(beatDurationFrames ?? durationInFrames));
+  const safeClip = Math.max(1, Math.round(clipFrames));
+  const scale = interpolate(frame, [0, span], [1.0, 1.05], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
+
+  // Smooth overlapping crossfade loop so beats longer than the clip duration never jump-cut.
+  const effFade =
+    span <= safeClip || safeClip < 12
+      ? 0
+      : Math.max(6, Math.min(fadeFrames ?? 18, Math.floor(safeClip / 3)));
+  const stride = Math.max(1, safeClip - effFade);
+  const segCount = effFade === 0 ? 1 : Math.min(24, Math.max(1, Math.ceil((span - effFade) / stride)));
+
   return (
-    <AbsoluteFill style={{ backgroundColor: THEME.darkBg, overflow: "hidden" }}>
+    <AbsoluteFill style={{ backgroundColor: baseBg, overflow: "hidden" }}>
       {srcFile ? (
         <div
           style={{
@@ -27,27 +96,27 @@ export const VeoBackdrop: React.FC<{
             transformOrigin: "center center",
           }}
         >
-          <Loop durationInFrames={Math.max(1, Math.round(clipFrames))}>
-            <OffthreadVideo
-              src={staticFile(srcFile)}
-              muted
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                opacity: 0.42,
-              }}
-            />
-          </Loop>
+          {Array.from({ length: segCount }, (_, idx) => (
+            <Sequence
+              key={`veo-seg-${idx}`}
+              from={idx * stride}
+              durationInFrames={safeClip}
+              layout="none"
+            >
+              <CrossfadeClipLayer
+                srcFile={srcFile}
+                clipFrames={safeClip}
+                fadeFrames={effFade}
+                fadeIn={idx > 0}
+                fadeOut={idx < segCount - 1}
+                baseOpacity={videoOpacity}
+              />
+            </Sequence>
+          ))}
         </div>
       ) : null}
       {/* Translucent RGBA scrim — never backdrop-filter: blur() over video */}
-      <AbsoluteFill
-        style={{
-          background:
-            "linear-gradient(125deg, rgba(11,14,20,0.88) 0%, rgba(16,22,36,0.62) 55%, rgba(11,14,20,0.88) 100%)",
-        }}
-      />
+      <AbsoluteFill style={{ background: scrimStyle }} />
       {children}
     </AbsoluteFill>
   );

@@ -21,6 +21,9 @@ from urllib.parse import unquote, urlparse
 
 from . import jobs, metrics, pulse, render
 
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("font/ttf", ".ttf")
+
 REPORTS = jobs.REPORTS
 
 
@@ -172,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if target.suffix == ".html":
-            body = self._inject(target.read_text()).encode()
+            body = self._inject(target.read_text(encoding="utf-8")).encode()
             return self._send(HTTPStatus.OK, body, "text/html; charset=utf-8")
         return self._send(HTTPStatus.OK, target.read_bytes(), ctype)
 

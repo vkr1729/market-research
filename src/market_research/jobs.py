@@ -16,6 +16,7 @@ call; anything changed, deleted or added is reverted, with the agent's version k
 from __future__ import annotations
 
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -41,7 +42,7 @@ JOBS = REPORTS / ".jobs"
 PROMPT = ROOT / "prompts" / "weekly_refresh.md"
 PULSE_PROMPT = ROOT / "prompts" / "pulse.md"
 FORECAST_PROMPT = ROOT / "prompts" / "forecast.md"
-STORY_FILES = ("narrative.md", "watch.json", "threads.json", "map.json")
+STORY_FILES = ("narrative.md", "watch.json", "threads.json", "map.json", "overview.json", "desks/*.json")
 GUARDED_DIRS = ("src", "prompts", "config", "content", "scripts", "tests", "benchmarks", "forecasts", ".agents", ".claude")
 GUARDED_TOP = ("pyproject.toml", "uv.lock", "CLAUDE.md", "README.md", ".gitignore", ".env.example", ".python-version")
 ROOT_SKIP_ENTRIES = {".git", ".venv", ".cache", ".pytest_cache", ".ruff_cache", "reports", *GUARDED_DIRS}
@@ -58,7 +59,7 @@ def load_settings(path: Path | None = None) -> dict:
     p = SETTINGS if path is None else path
     cfg = tomllib.loads(p.read_text()) if p.exists() else {}
     claude = {"enabled": True, "model": "opus", "effort": "max", "editor_pass": False} | cfg.get("claude", {})
-    agy = {"model": "gemini-4-hydrogen-xhigh", "accounts": ["agy1"], "editor_pass": True} | cfg.get("agy", {})
+    agy = {"model": "gemini-helium-xhigh", "accounts": ["agy1"], "editor_pass": True} | cfg.get("agy", {})
     agy.setdefault("editor_model", agy["model"])
     if claude["effort"] not in ALLOWED_CLAUDE_EFFORT:
         raise ValueError(f"claude.effort must be one of {ALLOWED_CLAUDE_EFFORT}, got {claude['effort']!r}")
@@ -88,11 +89,12 @@ _SAFE_MR_SUBCOMMANDS = (
     "forecast-facts", "forecast-check",
     "resolve",
 )
-_BLOCKED_MR_SUBCOMMANDS = (
+BLOCKED_MR_SUBCOMMANDS: tuple[str, ...] = (
     "publish", "email", "auto-weekly", "fetch", "pulse-fetch",
     "forecast-fetch", "forecast-issue", "forecast-score", "serve", "open",
-    "video-assets", "video-build", "video-publish",
+    "video-assets", "video-build", "video-publish", "video-flip", "video-weekly-playlist",
 )
+_BLOCKED_MR_SUBCOMMANDS = BLOCKED_MR_SUBCOMMANDS
 CLAUDE_ALLOWED = [*(f"Bash(uv run mr {sub}:*)" for sub in _SAFE_MR_SUBCOMMANDS),
                   "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"]
 CLAUDE_DENIED = [
@@ -332,9 +334,14 @@ def guarded_files() -> set[Path]:
                 files.add(w)
             elif w.is_dir() and not w.name.startswith("."):
                 for f in week_guarded:
-                    p = w / f
-                    if p.exists() or p.is_symlink():
-                        files.add(p)
+                    if "*" in f:
+                        for p in w.glob(f):
+                            if p.is_file() or p.is_symlink():
+                                files.add(p)
+                    else:
+                        p = w / f
+                        if p.exists() or p.is_symlink():
+                            files.add(p)
                 if w.name == "pulse":
                     for pdir in w.iterdir():
                         if pdir.is_symlink():
@@ -352,14 +359,22 @@ class Guard:
 
     def __init__(self, job_id: str, allowed: set[Path]):
         self.job_id = job_id
-        self.allowed = {p.resolve() for p in allowed}
-        self.allowed_abs = {Path(os.path.abspath(p)) for p in allowed}
+        self.allowed_patterns = {os.path.abspath(p) for p in allowed if "*" in str(p)}
+        concrete = {p for p in allowed if "*" not in str(p)}
+        self.allowed = {p.resolve() for p in concrete}
+        self.allowed_abs = {Path(os.path.abspath(p)) for p in concrete}
         self.snap: dict[Path, tuple[str, bytes | str, int]] = {}
         for p in guarded_files():
-            if not p.is_symlink() and (p.resolve() in self.allowed or Path(os.path.abspath(p)) in self.allowed_abs):
+            if not p.is_symlink() and self._is_allowed(p):
                 continue
             self.snap[p] = self._capture(p)
         self.reverted: list[str] = []
+
+    def _is_allowed(self, p: Path) -> bool:
+        abs_p = os.path.abspath(p)
+        if p.resolve() in self.allowed or Path(abs_p) in self.allowed_abs:
+            return True
+        return any(fnmatch.fnmatch(abs_p, pat) for pat in self.allowed_patterns)
 
     @staticmethod
     def _capture(p: Path) -> tuple[str, bytes | str, int]:
@@ -408,7 +423,7 @@ class Guard:
                 self._restore_entry(p, saved)
                 changed.append(str(rel))
         for p in guarded_files() - set(self.snap):
-            if not p.is_symlink() and (p.resolve() in self.allowed or Path(os.path.abspath(p)) in self.allowed_abs):
+            if not p.is_symlink() and self._is_allowed(p):
                 continue
             rel = _rel_to_guard_root(p)
             try:
@@ -603,19 +618,36 @@ def run_agent(job_id: str, agent: str, prompt: str, account: str | None, label: 
     return True, "ok"
 
 
+def _expand_story_rels(base_dir: Path, files: tuple[str, ...]) -> list[str]:
+    rels: list[str] = []
+    for f in files:
+        if "*" in f:
+            for p in sorted(base_dir.glob(f)):
+                if p.is_file() or p.is_symlink():
+                    rels.append(str(p.relative_to(base_dir)))
+        else:
+            rels.append(f)
+    return rels
+
+
 def _restore_or_cleanup(target_dir: Path, backup_dir: Path, files: tuple[str, ...], archive_dir: Path,
                         suffix: str = ".failed") -> list[str]:
     restored = []
-    for f in files:
-        if (backup_dir / f).exists():
-            shutil.copy2(backup_dir / f, target_dir / f)
+    seen = dict.fromkeys([*_expand_story_rels(target_dir, files), *_expand_story_rels(backup_dir, files)])
+    for f in seen:
+        src_bak = backup_dir / f
+        dst_tgt = target_dir / f
+        if src_bak.exists():
+            dst_tgt.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_bak, dst_tgt)
             restored.append(f)
-        elif (target_dir / f).is_symlink():
-            (target_dir / f).unlink()
-        elif (target_dir / f).exists():
-            archive_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target_dir / f, archive_dir / f"{f}{suffix}")
-            (target_dir / f).unlink()
+        elif dst_tgt.is_symlink():
+            dst_tgt.unlink()
+        elif dst_tgt.exists():
+            arc = archive_dir / f"{f}{suffix}"
+            arc.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dst_tgt, arc)
+            dst_tgt.unlink()
     return restored
 
 
@@ -647,9 +679,12 @@ def run(job_id: str) -> None:
             write_status(job_id, phase="fetching data")
             _mr(job_id, "fetch", "--asof", asof)
             backup.mkdir(exist_ok=True)
-            for f in (*STORY_FILES, ".agent_notes.md"):
-                if (wdir / f).exists():
-                    shutil.copy2(wdir / f, backup / f)
+            for rel in _expand_story_rels(wdir, (*STORY_FILES, ".agent_notes.md")):
+                src_p = wdir / rel
+                if src_p.exists():
+                    bak_p = backup / rel
+                    bak_p.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_p, bak_p)
             prompt = build_prompt(week, asof, prev_week, (REPORTS / prev_week / "narrative.md").exists())
             guard = Guard(job_id, {wdir / f for f in (*STORY_FILES, ".agent_notes.md")})
 

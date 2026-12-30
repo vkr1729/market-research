@@ -19,7 +19,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
-from . import analytics, metrics, render, sources, verify
+from . import analytics, jobs as jobs_mod, metrics, render, sources, verify
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIVERSE = ROOT / "config" / "universe.toml"
@@ -361,11 +361,7 @@ def cmd_forecast(sub: str, asof: pd.Timestamp) -> int:
 
 
 GROUNDING_HOST = "vertexaisearch.cloud.google.com"
-AGENT_BLOCKED_COMMANDS = {
-    "publish", "email", "auto-weekly", "fetch", "pulse-fetch",
-    "forecast-fetch", "forecast-issue", "forecast-score", "serve", "open",
-    "video-assets", "video-build", "video-publish",
-}
+AGENT_BLOCKED_COMMANDS = frozenset(jobs_mod.BLOCKED_MR_SUBCOMMANDS)
 
 
 def _has_control_chars(text: str) -> bool:
@@ -446,24 +442,66 @@ def _probe_media_duration_s(path: Path) -> float:
     return float(out)
 
 
-def _check_render_assets(script: dict, video_root: Path, only_act: str | None) -> list[str]:
+def _check_render_assets(
+    script: dict,
+    video_root: Path,
+    only_act: str | None,
+    *,
+    is_desk: bool = False,
+    storyboard: dict | None = None,
+) -> list[str]:
     missing: list[str] = []
     veo_dir = video_root / "public" / "veo"
     backdrops_dir = video_root / "public" / "backdrops"
-    if not (backdrops_dir / "backdrop_rates_macro.jpg").exists():
+    if not is_desk and not (backdrops_dir / "backdrop_rates_macro.jpg").exists():
         missing.append("video/public/backdrops/backdrop_rates_macro.jpg")
     for act in script.get("acts", []):
         if only_act is not None and str(act.get("act")) != only_act:
             continue
         act_theme = act.get("veo_theme")
         for beat in act.get("beats", []):
-            if beat.get("layout") == "D":
-                theme = beat.get("veo_theme") or act_theme
-                if theme == "opening_horizon" and not (veo_dir / f"{theme}.mp4").exists():
-                    rel = f"video/public/veo/{theme}.mp4"
-                    if rel not in missing:
-                        missing.append(rel)
+            theme = beat.get("veo_theme") or (act_theme if beat.get("layout") == "D" else None)
+            if theme and not (veo_dir / f"{theme}.mp4").exists():
+                rel = f"video/public/veo/{theme}.mp4"
+                if rel not in missing:
+                    missing.append(rel)
+    if isinstance(storyboard, dict):
+        for scene in storyboard.get("scenes") or []:
+            if not isinstance(scene, dict):
+                continue
+            s_props = scene.get("props") if isinstance(scene.get("props"), dict) else {}
+            theme = scene.get("veo_theme") or s_props.get("veo_theme")
+            if isinstance(theme, str) and theme.strip() and not (veo_dir / f"{theme.strip()}.mp4").exists():
+                rel = f"video/public/veo/{theme.strip()}.mp4"
+                if rel not in missing:
+                    missing.append(rel)
     return missing
+
+
+def _resolve_desk_slug(raw_desk: str | None, desk_ids: tuple[str, ...]) -> str | None:
+    if raw_desk is None:
+        return None
+    slug = str(raw_desk).strip()
+    if not re.fullmatch(r"[a-z0-9-]+", slug) or slug not in desk_ids:
+        raise SystemExit(f"Invalid --desk value {raw_desk!r}; expected one of {', '.join(desk_ids)}.")
+    return slug
+
+
+def _desk_video_paths(wd: Path, video_root: Path, desk: str | None) -> dict[str, Path]:
+    if desk is None:
+        return {
+            "vdir": wd / "video",
+            "staged_bundle": video_root / "public" / "episode" / "episode_bundle.json",
+            "out_dir": video_root / "out",
+            "props_path": video_root / "out" / "props.json",
+        }
+    return {
+        "desk_json": wd / "desks" / f"{desk}.json",
+        "vdir": wd / "video" / "desks" / desk,
+        "staged_bundle": video_root / "public" / "episode" / desk / "episode_bundle.json",
+        "out_dir": video_root / "out" / "desks" / desk,
+        "props_path": video_root / "out" / "desks" / desk / "props.json",
+    }
 
 
 def _display_path(path: Path) -> Path:
@@ -474,54 +512,130 @@ def _display_path(path: Path) -> Path:
 
 
 def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None = None) -> int:
-    from .video import bundle as vbundle, config as vcfg, script_check
+    from dataclasses import replace
+
+    from .video import assets as vassets, bundle as vbundle, config as vcfg, script_check
 
     wd = week_dir(asof)
     cfg = vcfg.load_video_config()
+    video_root = ROOT / "video"
+    desk = _resolve_desk_slug(getattr(args, "desk", None) if args is not None else None, vcfg.DESK_IDS)
+    is_desk = desk is not None
+    paths = _desk_video_paths(wd, video_root, desk)
+    vdir = paths["vdir"]
+    tag = f"{wd.name}/{desk}" if desk else wd.name
+
     if sub == "prompt":
-        prompt_path = ROOT / "prompts" / "video_script.md"
-        print(f"=== Video script prompt ({wd.name}, asof {asof:%Y-%m-%d}) ===")
+        prompt_path = ROOT / "prompts" / ("desk_narrative.md" if is_desk else "video_script.md")
+        print(f"=== Video script prompt ({tag}, asof {asof:%Y-%m-%d}) ===")
         print(prompt_path.read_text(encoding="utf-8"))
         return 0
+    if sub == "context":
+        from .video import context_pack
+
+        if not is_desk or desk is None:
+            print("ERROR --desk <slug> is required for `mr video-context`.")
+            return 1
+        out_path = context_pack.write_context_pack(wd, desk)
+        print(f"Wrote {_display_path(out_path)} ({out_path.stat().st_size:,} bytes)")
+        return 0
     if sub == "check":
-        script_path = wd / "video" / "video_script.json"
+        script_path = paths["desk_json"] if is_desk else (vdir / "video_script.json")
         snap_path = wd / "snapshot.json"
         if not script_path.exists():
             print(f"ERROR Missing {_display_path(script_path)}")
             return 1
-        errors, warnings = script_check.check_script_file(script_path, snap_path, cfg.episode)
+        errors, warnings = script_check.check_script_file(
+            script_path,
+            snap_path,
+            cfg.episode,
+            mode="desk" if is_desk else "weekly",
+            desk_cfg=cfg.desk_episode if is_desk else None,
+        )
         for w in warnings:
             print(f"WARN  {w}")
         for e in errors:
             print(f"ERROR {e}")
-        print(f"video {wd.name}: {len(errors)} error(s), {len(warnings)} warning(s)")
+        print(f"video {tag}: {len(errors)} error(s), {len(warnings)} warning(s)")
         return 1 if errors else 0
     if sub == "bundle":
         prev_wd = week_dir(asof - pd.Timedelta(days=7))
-        out_path = wd / "video" / "episode_bundle.json"
-        data = vbundle.build_episode_bundle(
-            wd,
-            prev_week_dir=prev_wd if prev_wd.exists() else None,
-            cfg=cfg.episode,
-        )
+        out_path = vdir / "episode_bundle.json"
+        veo_dir = video_root / "public" / "veo"
+        backdrops_dir = video_root / "public" / "backdrops"
+        veo_durs = vassets.probe_veo_durations_frames(veo_dir, fps=cfg.episode.fps)
+        if is_desk:
+            assert desk is not None
+            desk_json_path = paths["desk_json"]
+            if not desk_json_path.exists():
+                print(f"ERROR Missing {_display_path(desk_json_path)}")
+                return 1
+            desk_json = json.loads(desk_json_path.read_text(encoding="utf-8"))
+            sb_path = vdir / "storyboard.json"
+            sb_data = json.loads(sb_path.read_text(encoding="utf-8")) if sb_path.exists() else None
+            data = vbundle.build_desk_bundle(
+                wd,
+                desk,
+                desk_json=desk_json,
+                prev_week_dir=prev_wd if prev_wd.exists() else None,
+                cfg=cfg.episode,
+                desk_cfg=cfg.desk_episode,
+                veo_durations_frames=veo_durs,
+                available_veo=sorted(veo_durs.keys()),
+                backdrops=sorted(p.name for p in backdrops_dir.glob("*.jpg")) if backdrops_dir.exists() else [],
+                storyboard=sb_data,
+            )
+        else:
+            data = vbundle.build_episode_bundle(
+                wd,
+                prev_week_dir=prev_wd if prev_wd.exists() else None,
+                cfg=cfg.episode,
+                veo_durations_frames=veo_durs,
+            )
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         print(f"Wrote {_display_path(out_path)} ({out_path.stat().st_size:,} bytes, schema v{data['schema_version']})")
         return 0
     if sub == "assets":
-        from .video import assets as vassets, gcp
+        from .video import gcp
 
         raw_themes = getattr(args, "themes", None) if args is not None else None
-        themes = tuple(t.strip() for item in raw_themes for t in str(item).split(",") if t.strip()) if raw_themes else ("opening_horizon",)
+        if raw_themes:
+            themes = tuple(t.strip() for item in raw_themes for t in str(item).split(",") if t.strip())
+        elif is_desk:
+            desk_json_path = paths["desk_json"]
+            found: list[str] = []
+            if desk_json_path.exists():
+                dj = json.loads(desk_json_path.read_text(encoding="utf-8"))
+                for beat in ((dj.get("video") or {}).get("beats") or []):
+                    th = beat.get("veo_theme") if isinstance(beat, dict) else None
+                    if isinstance(th, str) and th.strip() and th.strip() not in found:
+                        found.append(th.strip())
+            themes = tuple(found) if found else ("atrium_dawn",)
+        else:
+            themes = ("opening_horizon",)
         for theme in themes:
             if theme not in vassets.VEO_PROMPTS:
                 print(f"ERROR Unknown Veo theme {theme!r}; expected one of {sorted(vassets.VEO_PROMPTS)}")
                 return 1
+        req_model = getattr(args, "model", None) if args is not None else None
+        req_dur = getattr(args, "duration", None) if args is not None else None
+        req_res = (getattr(args, "resolution", None) if args is not None else None) or "720p"
+        use_model = req_model or (cfg.desk_episode.veo_model if is_desk else cfg.models.veo)
         pool = gcp.VertexClientPool(cfg)
-        pub_veo = ROOT / "video" / "public" / "veo"
+        pub_veo = video_root / "public" / "veo"
         for theme in themes:
-            p = vassets.ensure_veo_clip(theme, pool, cfg, public_veo_dir=pub_veo, week=wd.name)
-            print(f"Veo clip ready: {p}")
+            p = vassets.ensure_veo_clip(
+                theme,
+                pool,
+                cfg,
+                model=use_model,
+                duration_seconds=req_dur,
+                resolution=req_res,
+                public_veo_dir=pub_veo,
+                week=wd.name,
+            )
+            print(f"Veo clip ready: {p} ({use_model}, {req_res})")
         return 0
     if sub == "build":
         from .video import align as valign, audio_mix, tts as vtts
@@ -533,19 +647,76 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
         raw_act = getattr(args, "act", None) if args is not None else None
         only_act = str(raw_act).strip() if raw_act is not None else None
 
-        vdir = wd / "video"
-        script_path = vdir / "video_script.json"
-        if not script_path.exists():
-            print(f"ERROR Missing {_display_path(script_path)}")
-            return 1
-        errors, warnings = script_check.check_script_file(script_path, wd / "snapshot.json", cfg.episode)
-        for w in warnings:
-            print(f"WARN  {w}")
-        if errors:
-            for e in errors:
-                print(f"ERROR {e}")
-            return 1
-        script = json.loads(script_path.read_text(encoding="utf-8"))
+        snap_path = wd / "snapshot.json"
+        storyboard: dict[str, object] | None = None
+        if is_desk:
+            assert desk is not None
+            desk_json_path = paths["desk_json"]
+            if not desk_json_path.exists():
+                print(f"ERROR Missing {_display_path(desk_json_path)}")
+                return 1
+            errors, warnings = script_check.check_script_file(
+                desk_json_path, snap_path, cfg.episode, mode="desk", desk_cfg=cfg.desk_episode
+            )
+            for w in warnings:
+                print(f"WARN  {w}")
+            if errors:
+                for e in errors:
+                    print(f"ERROR {e}")
+                return 1
+            desk_json = json.loads(desk_json_path.read_text(encoding="utf-8"))
+            snap = json.loads(snap_path.read_text(encoding="utf-8"))
+            script = script_check.compile_desk_script(
+                desk_json, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode
+            )
+            vdir.mkdir(parents=True, exist_ok=True)
+            (vdir / "video_script.json").write_text(json.dumps(script, indent=2), encoding="utf-8")
+            ep_cfg = replace(
+                cfg.episode,
+                end_slate_hold_ms=cfg.desk_episode.end_slate_hold_ms,
+                pause_same_speaker_ms=cfg.desk_episode.pause_same_speaker_ms,
+                pause_turn_handoff_ms=cfg.desk_episode.pause_turn_handoff_ms,
+            )
+            max_tts_calls: int | None = cfg.desk_episode.max_tts_calls_per_run
+            bed_opt: bool | None = cfg.desk_episode.ambient_bed
+            sfx_style = cfg.desk_episode.sfx_style
+            sb_path = vdir / "storyboard.json"
+            if sb_path.exists():
+                from .video import storyboard_check
+
+                sb_errs, sb_warns = storyboard_check.check_storyboard_file(
+                    sb_path, desk_json_path=desk_json_path, snapshot_path=snap_path
+                )
+                for w in sb_warns:
+                    print(f"WARN  storyboard: {w}")
+                if sb_errs:
+                    for e in sb_errs:
+                        print(f"ERROR storyboard: {e}")
+                    return 1
+                storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
+                composition = "DeskStoryboard"
+            else:
+                composition = "DeskEssay"
+        else:
+            desk_json = None
+            script_path = vdir / "video_script.json"
+            if not script_path.exists():
+                print(f"ERROR Missing {_display_path(script_path)}")
+                return 1
+            errors, warnings = script_check.check_script_file(script_path, snap_path, cfg.episode)
+            for w in warnings:
+                print(f"WARN  {w}")
+            if errors:
+                for e in errors:
+                    print(f"ERROR {e}")
+                return 1
+            script = json.loads(script_path.read_text(encoding="utf-8"))
+            ep_cfg = cfg.episode
+            max_tts_calls = None
+            bed_opt = None
+            sfx_style = "whoosh"
+            composition = "Episode"
+
         if only_act is not None:
             if not re.fullmatch(r"[A-Za-z0-9_-]+", only_act):
                 print(f"ERROR Invalid --act value: {only_act!r}")
@@ -567,56 +738,100 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
                 return 1
             print(f"Reusing TTS manifest: {_display_path(manifest_path)}")
         else:
-            manifest = vtts.synthesize_script_turns(script, cfg, vdir)
+            manifest = vtts.synthesize_script_turns(
+                script,
+                cfg,
+                vdir,
+                max_calls=max_tts_calls,
+                desk_cfg=cfg.desk_episode if is_desk else None,
+            )
             print(f"TTS done: {manifest['cache_hits']} cached, {manifest['cache_misses']} synthesized")
 
-        timeline = valign.align_manifest(manifest, vdir, cfg.episode, use_whisper=not no_whisper)
+        timeline = valign.align_manifest(manifest, vdir, ep_cfg, use_whisper=not no_whisper)
         words = json.loads((vdir / "words.json").read_text(encoding="utf-8"))
         prev_wd = week_dir(asof - pd.Timedelta(days=7))
-        bundle_data = vbundle.build_episode_bundle(
-            wd, prev_week_dir=prev_wd if prev_wd.exists() else None, script=script, words=words, cfg=cfg.episode
-        )
+        backdrops_dir = video_root / "public" / "backdrops"
+        veo_dir = video_root / "public" / "veo"
+        backdrops = sorted(p.name for p in backdrops_dir.glob("*.jpg")) if backdrops_dir.exists() else []
+        veo_durs = vassets.probe_veo_durations_frames(veo_dir, fps=ep_cfg.fps)
+        available_veo = sorted(veo_durs.keys())
+
+        if is_desk:
+            assert desk is not None and desk_json is not None
+            bundle_data = vbundle.build_desk_bundle(
+                wd,
+                desk,
+                desk_json=desk_json,
+                prev_week_dir=prev_wd if prev_wd.exists() else None,
+                script=script,
+                words=words,
+                cfg=ep_cfg,
+                desk_cfg=cfg.desk_episode,
+                veo_durations_frames=veo_durs,
+                available_veo=available_veo,
+                backdrops=backdrops,
+                storyboard=storyboard,
+            )
+        else:
+            bundle_data = vbundle.build_episode_bundle(
+                wd,
+                prev_week_dir=prev_wd if prev_wd.exists() else None,
+                script=script,
+                words=words,
+                cfg=ep_cfg,
+                veo_durations_frames=veo_durs,
+            )
         bundle_path = vdir / "episode_bundle.json"
         bundle_path.parent.mkdir(parents=True, exist_ok=True)
         bundle_path.write_text(json.dumps(bundle_data, separators=(",", ":")), encoding="utf-8")
 
-        mix_wav = audio_mix.build_final_mix(timeline, vdir)
+        mix_wav = audio_mix.build_final_mix(
+            timeline,
+            vdir,
+            ambient_bed=bed_opt,
+            sfx_style=sfx_style,
+        )
         total_frames = int(timeline["duration_in_frames"])
-        print(f"Audio mix ready: {_display_path(mix_wav)} ({total_frames} frames @ {cfg.episode.fps} fps)")
+        print(f"Audio mix ready: {_display_path(mix_wav)} ({total_frames} frames @ {ep_cfg.fps} fps)")
 
-        video_root = ROOT / "video"
-        staged_bundle = video_root / "public" / "episode" / "episode_bundle.json"
+        staged_bundle = paths["staged_bundle"]
         staged_bundle.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(bundle_path, staged_bundle)
 
-        props_path = video_root / "out" / "props.json"
+        props_path = paths["props_path"]
         props_path.parent.mkdir(parents=True, exist_ok=True)
-        props: dict[str, object] = {"bundle": bundle_data, "totalFrames": total_frames}
+        props: dict[str, object] = {
+            "bundle": bundle_data,
+            "totalFrames": total_frames,
+            "backdrops": backdrops,
+            "availableVeo": available_veo,
+            "veo_durations_frames": veo_durs,
+        }
         if only_act is not None:
             props["onlyAct"] = only_act
-        backdrops_dir = video_root / "public" / "backdrops"
-        if backdrops_dir.exists():
-            props["backdrops"] = sorted(p.name for p in backdrops_dir.glob("*.jpg"))
-        veo_dir = video_root / "public" / "veo"
-        if veo_dir.exists():
-            props["availableVeo"] = sorted(p.stem for p in veo_dir.glob("*.mp4") if not p.name.startswith("."))
+        if storyboard is not None:
+            props["storyboard"] = storyboard
         props_path.write_text(json.dumps(props, separators=(",", ":")), encoding="utf-8")
         print(f"Staged {_display_path(staged_bundle)} and {_display_path(props_path)}")
 
         if audio_only:
             return 0
 
-        raw_rel = f"out/preview_act{only_act}.mp4" if only_act is not None else "out/raw_video.mp4"
+        raw_rel_prefix = f"out/desks/{desk}" if desk else "out"
+        props_rel = f"{raw_rel_prefix}/props.json"
+        raw_rel = f"{raw_rel_prefix}/preview_act{only_act}.mp4" if only_act is not None else f"{raw_rel_prefix}/raw_video.mp4"
         raw_mp4 = video_root / raw_rel
         if not skip_render:
-            missing_assets = _check_render_assets(script, video_root, only_act)
+            missing_assets = _check_render_assets(
+                script, video_root, only_act, is_desk=is_desk, storyboard=storyboard
+            )
             if missing_assets:
                 for asset in missing_assets:
                     print(f"ERROR Missing required render asset: {asset}")
                 return 1
             render_cmd = [
-                "npx", "remotion", "render", "src/index.ts", "Episode", raw_rel,
-                "--props=out/props.json",
+                "npx", "remotion", "render", "src/index.ts", composition, raw_rel,
+                f"--props={props_rel}",
                 "--muted",
                 "--codec=h264",
                 "--crf=19",
@@ -676,34 +891,112 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
             tmp_mp4.unlink(missing_ok=True)
         print(f"Final video ready: {_display_path(final_mp4)} (video={v_dur:.3f}s, audio={a_dur:.3f}s)")
         return 0
+    if sub == "flip":
+        from . import publish as pubmod
+        from .video import youtube
+
+        req_privacy = getattr(args, "privacy", None) if args is not None else None
+        if req_privacy not in ("private", "unlisted", "public"):
+            print("ERROR --privacy (public|unlisted|private) is required for `mr video-flip`.")
+            return 1
+        approve = bool(getattr(args, "approve", False)) if args is not None else False
+        force_dry = bool(getattr(args, "dry_run", False)) if args is not None else False
+        skip_deploy = bool(getattr(args, "skip_deploy", False)) if args is not None else False
+        dry_run = force_dry or (not approve)
+        res = youtube.flip_video_privacy(
+            manifest_path=vdir / "published.json",
+            target_privacy=req_privacy,
+            cfg=cfg.youtube,
+            dry_run=dry_run,
+        )
+        print(json.dumps(res, indent=2))
+        if res.get("dry_run"):
+            if not approve:
+                print("Dry-run only (pass --approve to flip YouTube privacy live).")
+            return 0
+        if skip_deploy:
+            print("Skipping Vercel redeploy (--skip-deploy).")
+            return 0
+        files, latest = pubmod.build_site()
+        state = pubmod.deploy_vercel(pubmod.SITE_DIR, latest_week=latest)
+        print(f"Redeployed {len(files)} file(s) to {state['url']}")
+        return 0
     if sub == "publish":
         from . import publish as pubmod
         from .video import youtube
 
-        vdir = wd / "video"
+        approve = bool(getattr(args, "approve", False)) if args is not None else False
+        force_dry = bool(getattr(args, "dry_run", False)) if args is not None else False
+        skip_deploy = bool(getattr(args, "skip_deploy", False)) if args is not None else False
+        flip_privacy = getattr(args, "flip_privacy", None) if args is not None else None
+        dry_run = force_dry or (not approve)
+
+        if flip_privacy is not None:
+            res = youtube.flip_video_privacy(
+                manifest_path=vdir / "published.json",
+                target_privacy=flip_privacy,
+                cfg=cfg.youtube,
+                dry_run=dry_run,
+            )
+            print(json.dumps(res, indent=2))
+            if res.get("dry_run"):
+                if not approve:
+                    print("Dry-run only (pass --approve to flip YouTube privacy live).")
+                return 0
+            if skip_deploy:
+                print("Skipping Vercel redeploy (--skip-deploy).")
+                return 0
+            files, latest = pubmod.build_site()
+            state = pubmod.deploy_vercel(pubmod.SITE_DIR, latest_week=latest)
+            print(f"Redeployed {len(files)} file(s) to {state['url']}")
+            return 0
+
         mp4 = vdir / "final.mp4"
         script_path = vdir / "video_script.json"
         chapters = (vdir / "chapters.txt").read_text(encoding="utf-8") if (vdir / "chapters.txt").exists() else ""
         script = read_json(script_path, {}) or {}
         if not isinstance(script, dict):
             script = {}
-        title = str(script.get("selected_title") or f"{wd.name} Macro Briefing")
+        desk_json = read_json(paths["desk_json"], {}) if is_desk else {}
+        if not isinstance(desk_json, dict):
+            desk_json = {}
+
+        if is_desk:
+            assert desk is not None
+            desk_label = vcfg.DESK_LABELS[desk]
+            title = str(
+                ((desk_json.get("video") or {}).get("selected_title"))
+                or script.get("selected_title")
+                or f"{desk_label} · {wd.name}"
+            )
+            summary = str(desk_json.get("deck") or title)
+            page_url = f"{cfg.youtube.dashboard_url.rstrip('/')}/{wd.name}/{desk}.html"
+            tags = [desk, desk_label.lower(), "macroeconomics", "markets", "federal reserve", wd.name]
+            playlist_title = f"{desk_label} This Week"
+            playlist_desc = f"Weekly {desk_label} macro essays and explainer schematics."
+            registry_path = ROOT / cfg.cache.playlist_registry_path
+        else:
+            title = str(script.get("selected_title") or f"{wd.name} Macro Briefing")
+            summary = title
+            page_url = None
+            tags = ["macroeconomics", "markets", "rates", "gold", "equities", "liquidity"]
+            playlist_title = None
+            playlist_desc = ""
+            registry_path = youtube.DEFAULT_PLAYLIST_REGISTRY
+
         desc = youtube.build_description(
-            summary=title,
+            summary=summary,
             chapters_text=chapters,
             dashboard_url=cfg.youtube.dashboard_url,
             week=wd.name,
+            page_url=page_url,
+            include_disclaimer=not is_desk,
         )
         req_privacy = getattr(args, "privacy", None) if args is not None else None
         privacy = req_privacy if req_privacy in ("private", "unlisted", "public") else cfg.youtube.default_privacy
         if privacy not in ("private", "unlisted", "public"):
             print(f"ERROR Invalid privacy setting: {privacy!r}")
             return 1
-
-        approve = bool(getattr(args, "approve", False)) if args is not None else False
-        force_dry = bool(getattr(args, "dry_run", False)) if args is not None else False
-        skip_deploy = bool(getattr(args, "skip_deploy", False)) if args is not None else False
-        dry_run = force_dry or (not approve)
 
         if not dry_run and not mp4.exists():
             print(f"ERROR Missing {_display_path(mp4)} for live upload (run `mr video-build` first).")
@@ -732,12 +1025,16 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
             captions_path=vdir / "captions.srt",
             title=title,
             description=desc,
-            tags=["macroeconomics", "markets", "rates", "gold", "equities", "liquidity"],
+            tags=tags,
             privacy=privacy,
             cfg=cfg.youtube,
             out_manifest=vdir / "published.json",
             week=wd.name,
             dry_run=dry_run,
+            desk_id=desk,
+            playlist_title=playlist_title,
+            playlist_description=playlist_desc,
+            playlist_registry_path=registry_path,
         )
         print(json.dumps(res, indent=2))
         if res.get("dry_run"):
@@ -752,12 +1049,35 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
                 "Complete the YouTube API Compliance Audit before deploying publicly."
             )
             return 0
+        if is_desk and not res.get("warning"):
+            pruned = youtube.prune_desk_intermediates(vdir, out_dir=paths["out_dir"])
+            if pruned["removed_paths"]:
+                print(f"Pruned {len(pruned['removed_paths'])} intermediate(s) ({pruned['freed_bytes']:,} bytes)")
         if skip_deploy:
             print("Skipping Vercel redeploy (--skip-deploy).")
             return 0
         files, latest = pubmod.build_site()
         state = pubmod.deploy_vercel(pubmod.SITE_DIR, latest_week=latest)
         print(f"Redeployed {len(files)} file(s) to {state['url']}")
+        return 0
+    if sub == "weekly-playlist":
+        from .video import youtube
+
+        if os.environ.get("MR_AGENT_RUN") == "1":
+            raise SystemExit("`mr video-weekly-playlist` is blocked during agent runs (MR_AGENT_RUN=1).")
+        approve = bool(getattr(args, "approve", False)) if args is not None else False
+        force_dry = bool(getattr(args, "dry_run", False)) if args is not None else False
+        dry_run = force_dry or (not approve)
+        res = youtube.sync_weekly_playlist(
+            week_dir=wd,
+            week=wd.name,
+            cfg=cfg.youtube,
+            registry_path=ROOT / cfg.cache.playlist_registry_path,
+            dry_run=dry_run,
+        )
+        print(json.dumps(res, indent=2))
+        if res.get("dry_run") and not approve:
+            print("Dry-run only (pass --approve to create/update the weekly YouTube playlist).")
         return 0
     print(f"Unknown video subcommand: {sub}")
     return 1
@@ -779,7 +1099,8 @@ def main(argv: list[str] | None = None) -> None:
                                             "forecast-facts", "forecast-check", "forecast-issue", "forecast-score", "prompt",
                                             "verify", "publish", "email", "auto-weekly",
                                             "video-prompt", "video-check", "video-bundle",
-                                            "video-assets", "video-build", "video-publish"])
+                                            "video-assets", "video-build", "video-publish", "video-flip", "video-weekly-playlist",
+                                            "video-context"])
     parser.add_argument("urls", nargs="*", help="For `mr resolve`: grounding-redirect URLs to resolve. "
                                                 "For `mr prompt`: weekly | editor | forecast | pulse")
     parser.add_argument("--asof", help="Week-ending date, YYYY-MM-DD (default: last completed trading week's Friday). "
@@ -799,6 +1120,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-whisper", action="store_true", help="Skip faster-whisper alignment in `mr video-build`")
     parser.add_argument("--act", help="Render preview for a single act (e.g. 1) in `mr video-build`")
     parser.add_argument("--themes", nargs="+", help="Veo themes for `mr video-assets` (default: opening_horizon)")
+    parser.add_argument("--desk", help="Desk slug allowlist for isolated desk video runs (e.g. liquidity)")
+    parser.add_argument("--model", help="Override Veo model ID in `mr video-assets`")
+    parser.add_argument("--duration", type=int, choices=[4, 6, 8], help="Veo clip duration in seconds (4|6|8)")
+    parser.add_argument("--resolution", choices=["720p", "1080p"], help="Veo clip resolution (default: 720p)")
+    parser.add_argument("--flip-privacy", choices=["private", "unlisted", "public"], help="Flip existing published video privacy via videos.list->update in `mr video-publish`")
     args = parser.parse_args(argv)
     if os.environ.get("MR_AGENT_RUN") == "1" and args.command in AGENT_BLOCKED_COMMANDS:
         raise SystemExit(f"`mr {args.command}` is blocked during agent runs (MR_AGENT_RUN=1).")

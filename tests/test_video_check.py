@@ -410,3 +410,406 @@ def test_script_check_ratio_tolerance_and_spoken_runtime_veo():
     errors2, _ = script_check.validate_script(s, snap, cfg=ep, strict_word_floor=False)
     assert not any("corr_breaks.breaks.0.corr_13w" in e for e in errors2)
     assert not any("Estimated Veo runtime" in e for e in errors2)
+
+
+def _sample_desk_json(*, mode: str = "active", spoken_words: int = 335) -> dict:
+    w_chunk, rem = divmod(max(4, spoken_words - 16), 4)
+    if mode == "quiet":
+        beats = [
+            {
+                "id": "b1",
+                "chapter": "Cold Open",
+                "is_chapter_break": True,
+                "speaker": "narrator",
+                "display_text": "SRF stayed zero on Dec 24.",
+                "spoken_text": " ".join(["cash"] * max(1, spoken_words // 2)),
+                "schematic_step": None,
+                "chart_key": None,
+                "veo_theme": "atrium_dawn",
+                "pause_after_ms": 1500,
+                "flags": ["P"],
+            },
+            {
+                "id": "b2",
+                "chapter": "Watch",
+                "is_chapter_break": True,
+                "speaker": "narrator",
+                "display_text": "Nothing triggered above +5 bp.",
+                "spoken_text": " ".join(["floor"] * max(1, spoken_words - spoken_words // 2)),
+                "schematic_step": "s1",
+                "chart_key": None,
+                "veo_theme": None,
+                "pause_after_ms": 1500,
+                "flags": [],
+            },
+        ]
+    else:
+        beats = [
+            {
+                "id": "b1",
+                "chapter": "Cold Open",
+                "is_chapter_break": True,
+                "speaker": "narrator",
+                "display_text": "SRF dropped back to zero on December 24 while repo dispersion moved up.",
+                "spoken_text": "S R F dropped back to zero on December twenty fourth while repo dispersion moved up.",
+                "hero_figure": {"value": "15.0 bp", "label": "SOFR p99-p1", "cue_word": "dispersion"},
+                "schematic_step": None,
+                "chart_key": None,
+                "veo_theme": "atrium_dawn",
+                "pause_after_ms": 1500,
+                "flags": ["P"],
+            },
+            {
+                "id": "b2",
+                "chapter": "Plumbing",
+                "is_chapter_break": True,
+                "speaker": "narrator",
+                "display_text": "Bank reserves connect Treasury cash and reverse repo to money markets.",
+                "spoken_text": " ".join(["liquidity"] * w_chunk),
+                "footnote": "WALCL $6.75T − TGA $924B − ON RRP $339B = $5.49T",
+                "schematic_step": "s1",
+                "chart_key": None,
+                "veo_theme": None,
+                "pause_after_ms": 1500,
+                "flags": [],
+            },
+            {
+                "id": "b3",
+                "chapter": "Floor",
+                "is_chapter_break": True,
+                "speaker": "narrator",
+                "display_text": "Overnight trades held near the Fed reserve-rate floor.",
+                "spoken_text": " ".join(["funding"] * w_chunk),
+                "schematic_step": "s1",
+                "chart_key": None,
+                "veo_theme": None,
+                "pause_after_ms": 1500,
+                "flags": [],
+            },
+            {
+                "id": "b4",
+                "chapter": "Tails",
+                "is_chapter_break": True,
+                "speaker": "narrator",
+                "display_text": "Only upper-tail quotes stretched at year-end.",
+                "spoken_text": " ".join(["quotes"] * w_chunk),
+                "schematic_step": "s1",
+                "chart_key": None,
+                "veo_theme": None,
+                "pause_after_ms": 1500,
+                "flags": [],
+            },
+            {
+                "id": "b5",
+                "chapter": "Thresholds",
+                "is_chapter_break": True,
+                "speaker": "narrator",
+                "display_text": "Four triggers mark a shift into January.",
+                "spoken_text": " ".join(["floor"] * (w_chunk + rem)),
+                "schematic_step": "s1",
+                "chart_key": None,
+                "veo_theme": None,
+                "pause_after_ms": 1500,
+                "flags": [],
+            },
+        ]
+    return {
+        "schema_version": "1.0",
+        "desk_id": "liquidity",
+        "week": "2026-W52",
+        "mode": mode,
+        "thesis_headline": "The Fed's Cash Floor Holds, Even as Repo Dispersion Jumps to p73",
+        "deck": "SRF rolled off while SOFR dispersion widened to 15.0 bp.",
+        "thesis_pullquote": "Calm headline funding masks marginal repo tail stress.",
+        "meta_badges": [{"label": "SRF", "value": "$0.00B", "as_of": "2026-12-24"}],
+        "essay_paragraphs": [{"id": "p1", "text": "Bank reserves rose while repo dispersion moved higher."}],
+        "desk_schematic": {
+            "schema_version": "1.0",
+            "id": "liq_plumbing_w52",
+            "alt": "Fed liabilities shape bank reserves.",
+            "aria_label": "Liquidity plumbing diagram",
+            "caption": "Dollar plumbing corridor.",
+            "source_note": "NY Fed Dec 24.",
+            "nodes": [{"id": "reserves", "label": "Bank Reserves", "sublabel": "H.4.1 Dec 16"}],
+            "edges": [{"id": "e1", "from": "walcl", "to": "reserves", "label": "feeds"}],
+            "steps": [{"step_id": "s1", "highlight_nodes": ["reserves"], "highlight_edges": ["e1"], "cue_phrase": "reserves"}],
+        },
+        "flip_triggers": [{"label": "5d ex-turn SOFR-IORB", "value": "> +5 bp"}],
+        "video": {
+            "selected_title": "Fed Cash Floor Holds as Repo Tails Hit p73 | Liquidity · W52",
+            "beats": beats,
+            "disclosure": {
+                "educational_only": True,
+                "synthetic_media": True,
+                "signoff_url": "weekly-market-dashboard.vercel.app",
+                "spoken_line": "",
+            },
+        },
+    }
+
+
+def test_desk_config_defaults_and_legacy_preserved():
+    cfg = vconfig.load_video_config()
+    assert cfg.voices.strategist == "Charon"
+    assert cfg.voices.skeptic == "Kore"
+    assert cfg.voices.narrator == "Kore"
+    assert cfg.voices.narrator_language_code == ""
+    assert vconfig.VoicesConfig().narrator == "Kore"
+    assert "wpm" not in cfg.voices.narrator_style.lower()
+    assert "newsroom pace" in cfg.voices.narrator_style.lower()
+    assert cfg.models.veo == "veo-3.1-fast-generate-001"
+    assert cfg.desk_episode.veo_model == "veo-3.1-lite-generate-001"
+    assert cfg.desk_episode.min_words == 300
+    assert cfg.desk_episode.max_words == 375
+    assert cfg.desk_episode.prose_light_min_words == 480
+    assert cfg.desk_episode.prose_light_max_words == 560
+    assert cfg.desk_episode.quiet_min_words == 115
+    assert cfg.desk_episode.quiet_max_words == 145
+    assert cfg.desk_episode.turn_max_words == 95
+    assert cfg.desk_episode.spoken_turn_warn_words == 75
+    assert cfg.desk_episode.max_figures_per_beat_warn == 4
+    assert cfg.desk_episode.max_figures_per_beat_error == 7
+    assert cfg.desk_episode.max_figures_per_episode_warn == 14
+    assert cfg.desk_episode.max_figures_per_episode_error == 20
+    assert cfg.desk_episode.max_dates_per_beat_warn == 2
+    assert cfg.desk_episode.desk_title_max_chars == 90
+    assert cfg.desk_episode.pause_same_speaker_ms == 600
+    assert cfg.desk_episode.pause_turn_handoff_ms == 800
+    assert cfg.desk_episode.pause_act_break_ms == 1500
+    assert cfg.desk_episode.end_slate_hold_ms == 6000
+    assert cfg.desk_episode.estimated_wpm == 122.0
+    assert cfg.desk_episode.atempo == 1.0
+    assert cfg.desk_episode.sfx_style == "paper_tick"
+    assert cfg.desk_episode.ambient_bed is True
+    assert cfg.desk_episode.embed_unlisted is False
+    assert cfg.episode.min_words == 1150
+    assert cfg.episode.max_words == 1480
+    assert cfg.episode.pause_same_speaker_ms == 180
+    assert cfg.episode.pause_turn_handoff_ms == 320
+    assert cfg.episode.pause_act_break_ms == 900
+    assert cfg.episode.end_slate_hold_ms == 15000
+
+
+def test_compile_desk_script_and_validate_desk_mode():
+    cfg = vconfig.load_video_config()
+    snap = _sample_snapshot()
+    desk = _sample_desk_json(mode="active", spoken_words=335)
+    compiled = script_check.compile_desk_script(desk, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode)
+    assert compiled["acts"][0]["beats"][0]["turns"][0]["speaker"] == "narrator"
+    assert compiled["acts"][0]["beats"][0]["is_chapter_break"] is True
+    assert compiled["acts"][0]["beats"][0]["veo_theme"] == "atrium_dawn"
+    assert compiled["acts"][0]["beats"][0]["flags"] == ["P"]
+    assert compiled["acts"][1]["beats"][0]["visual_kind"] == "EditorialSchematic"
+    assert compiled["acts"][1]["beats"][0]["footnote"] == "WALCL $6.75T − TGA $924B − ON RRP $339B = $5.49T"
+    assert compiled["acts"][-1]["act"] == "slate"
+    assert compiled["acts"][-1]["chapter_title"] == "Sources"
+    assert compiled["acts"][-1]["beats"][0]["turns"] == []
+    assert compiled["pronounce_hints"]["IORB"] == "I-O-R-B"
+
+    errors, warnings = script_check.validate_script(
+        compiled, snap, cfg.episode, mode="desk", desk_cfg=cfg.desk_episode
+    )
+    assert errors == []
+    assert not any("skeptic" in w.lower() for w in warnings)
+
+    # Non-empty spoken_line still compiles a single slate speech turn.
+    desk_voiced = _sample_desk_json(mode="active", spoken_words=335)
+    desk_voiced["video"]["disclosure"]["spoken_line"] = "Sources stay frozen at weekly-market-dashboard.vercel.app."
+    compiled_voiced = script_check.compile_desk_script(
+        desk_voiced, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode
+    )
+    assert len(compiled_voiced["acts"][-1]["beats"][0]["turns"]) == 1
+
+    # Zero auto-injected disclaimer & silent End Slate when spoken_line / disclosure flags omitted.
+    desk_silent = _sample_desk_json(mode="active", spoken_words=335)
+    desk_silent["video"].pop("disclosure", None)
+    compiled_silent = script_check.compile_desk_script(
+        desk_silent, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode
+    )
+    assert compiled_silent["disclosure"]["spoken_line"] == ""
+    assert compiled_silent["acts"][-1]["chapter_title"] == "Sources"
+    assert compiled_silent["acts"][-1]["beats"][0]["turns"] == []
+    silent_errs, _ = script_check.validate_script(
+        compiled_silent, snap, cfg.episode, mode="desk", desk_cfg=cfg.desk_episode
+    )
+    assert silent_errs == []
+
+    # Weekly mode still requires disclosure booleans.
+    weekly_bad = _valid_script()
+    weekly_bad["disclosure"] = {"educational_only": False, "synthetic_media": False}
+    w_errs, _ = script_check.validate_script(weekly_bad, snap, strict_word_floor=False)
+    assert any("educational_only" in e for e in w_errs)
+    assert any("synthetic_media" in e for e in w_errs)
+
+    # Catch Veo behind EditorialSchematic, invalid flag, bad schematic_step, and title >90c.
+    bad = _sample_desk_json(mode="active", spoken_words=335)
+    bad["video"]["selected_title"] = "X" * 95
+    bad["video"]["beats"][1]["veo_theme"] = "atrium_dawn"
+    bad["video"]["beats"][1]["flags"] = ["chapter"]
+    bad["video"]["beats"][1]["schematic_step"] = "missing_step"
+    bad_compiled = script_check.compile_desk_script(bad, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode)
+    errs, _ = script_check.validate_script(bad_compiled, snap, cfg.episode, mode="desk", desk_cfg=cfg.desk_episode)
+    joined = "\n".join(errs)
+    assert "90 chars" in joined
+    assert "EditorialSchematic" in joined
+    assert "invalid flag" in joined
+    assert "schematic_step" in joined
+
+
+def test_desk_v32_spoken_cap_figures_dates_runtime_footnote_and_foreign_event():
+    cfg = vconfig.load_video_config()
+    snap = _sample_snapshot()
+
+    # Stripped figure counter ignores dates, date ranges, durations, H.4.1, Q3, p99-p1, 2s10s, 5d/13w/26w, 01 ·, and years.
+    assert (
+        script_check._count_stripped_figures(
+            "01 · On Dec 16 and Dec 23–24, H.4.1 Q3 2026 (2026-07-01) p99−p1 2s10s 5d 13w 26w 13 weeks 11 months 1-day held 9.06% and 15.0 bp."
+        )
+        == 2
+    )
+    assert (
+        script_check._count_spoken_calendar_dates(
+            "December sixteenth and December twenty-third versus December twenty-fourth."
+        )
+        == 3
+    )
+
+    desk = _sample_desk_json(mode="active", spoken_words=335)
+    # 139w spoken turn fails hard max (95w), even though display_text stays short.
+    desk["video"]["beats"][1]["spoken_text"] = " ".join(["liquidity"] * 139)
+    # 80w spoken turn warns (> 75w).
+    desk["video"]["beats"][2]["spoken_text"] = " ".join(["funding"] * 80)
+    # 8 stripped figures on b3 fails hard max (7); 3 spoken dates warn (> 2).
+    desk["video"]["beats"][2]["display_text"] = "1% 2% 3% 4% 5% 6% 7% 8% moved."
+    desk["video"]["beats"][2]["spoken_text"] += " January first, January second, January third."
+    # Footnote >140c + compliance ban fail.
+    desk["video"]["beats"][1]["footnote"] = "Your portfolio should buy now " + ("x" * 130)
+    # Foreign-owned event mentioned in 2 distinct sentences warns; generic chip/china single sentence does not.
+    desk["video"]["beats"][3]["spoken_text"] = (
+        "The PCE print surprised higher. Core PCE stayed firm. "
+        "China tariffs eased as the US-China truce held across the chip sector. "
+        "Ex-turn spread, ex-turn draw, ex-turn SOFR crossed the floor reading above the scarce line."
+    )
+    compiled = script_check.compile_desk_script(desk, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode)
+    compiled["pronounce_hints"].pop("SOFR", None)
+    errs, warns = script_check.validate_script(
+        compiled,
+        snap,
+        cfg.episode,
+        mode="desk",
+        desk_cfg=cfg.desk_episode,
+        overview={
+            "event_owners": {
+                "pce_3_4": "rates",
+                "us_china_truce": "equities",
+                "s_6088_chip_ban": "global-macro",
+                "srf_rolloff_disp_p73": "liquidity",
+            }
+        },
+    )
+    err_j = "\n".join(errs)
+    warn_j = "\n".join(warns)
+    assert "spoken_text has 139 words (hard max 95)" in err_j
+    assert "8 stripped figures exceeds hard max 7" in err_j
+    assert "b2.footnote: exceeds 140 chars" in err_j
+    assert "b2.footnote: compliance ban (personal watchlist/holdings)" in err_j
+    assert "spoken_text has 86 words" in warn_j
+    assert "3 spoken calendar dates" in warn_j
+    assert "Foreign-owned event 'pce_3_4'" in warn_j
+    assert "Foreign-owned event 'us_china_truce'" not in warn_j
+    assert "Foreign-owned event 's_6088_chip_ban'" not in warn_j
+    assert "Phrase 'ex-turn' used 3 times" in warn_j
+    assert "slur-watch phrase 'floor reading'" in warn_j
+    assert "slur-watch phrase 'scarce line'" in warn_j
+    assert "SOFR appears in spoken_text without pronounce_hints" in warn_j
+
+    # Quiet mode runtime warning triggers when too short (strict_word_floor=True).
+    short_desk = _sample_desk_json(mode="quiet", spoken_words=80)
+    short_compiled = script_check.compile_desk_script(
+        short_desk, snapshot=snap, episode_cfg=cfg.episode, desk_cfg=cfg.desk_episode
+    )
+    s_errs, s_warns = script_check.validate_script(
+        short_compiled, snap, cfg.episode, mode="desk", desk_cfg=cfg.desk_episode
+    )
+    assert any("below desk quiet min_words 115" in e for e in s_errs)
+    assert any("Estimated desk runtime" in w for w in s_warns)
+
+    # Compliance sweep catches desk.video.beats[].footnote too.
+    bad_fn = _sample_desk_json(mode="quiet", spoken_words=130)
+    bad_fn["video"]["beats"][0]["footnote"] = "Base case odds favor buying."
+    assert any("footnote" in h for h in script_check.check_desk_json_compliance(bad_fn))
+
+
+def test_compliance_bans_extended_and_desk_json_compliance():
+    desk = _sample_desk_json(mode="quiet", spoken_words=175)
+    desk["essay_paragraphs"][0]["text"] = "Our base case sees 65% odds for easing."
+    desk["desk_schematic"]["caption"] = "We expect reserves to rise on implied probability."
+    desk["desk_schematic"]["nodes"][0]["mechanism"] = "Your portfolio gains when reserves rise."
+    desk["desk_schematic"]["nodes"][0]["status_label"] = "Strong buy signal"
+    desk["desk_schematic"]["nodes"][0]["value_display"] = "price target 100"
+    desk["video"]["beats"][0]["display_text"] = "Crucially, your portfolio should watch."
+    hits = script_check.check_desk_json_compliance(desk)
+    joined = "\n".join(hits)
+    assert "base case" in joined
+    assert "percent odds" in joined
+    assert "we expect to" in joined
+    assert "implied probability" in joined
+    assert "personal watchlist/holdings" in joined
+    assert "desk_schematic.nodes[0].mechanism" in joined
+    assert "desk_schematic.nodes[0].status_label" in joined
+    assert "desk_schematic.nodes[0].value_display" in joined
+
+
+def test_gcp_reservation_prevents_parallel_overrun_and_releases_on_error(tmp_path: Path):
+    profile = vconfig.GcpProfile("acct2_sg", "p2", "p2", "SGD", 12.91, 8.0, "unused", enabled=True)
+    ledger = tmp_path / "usage_ledger.jsonl"
+
+    rid1, spent1 = gcp.reserve_usage(
+        ledger, profile=profile, kind="tts", model="m", location="us", est_cost=5.0, month="2026-12"
+    )
+    assert rid1 is not None and spent1 == 0.0
+    # Second concurrent caller sees the reserved 5.0 SGD row immediately and cannot bypass 8.0 breaker.
+    rid2, spent2 = gcp.reserve_usage(
+        ledger, profile=profile, kind="tts", model="m", location="us", est_cost=4.0, month="2026-12"
+    )
+    assert rid2 is None and spent2 == 5.0
+
+    # Release restores full headroom and removes the tentative row cleanly.
+    gcp.finalize_reservation(ledger, rid1, commit=False)
+    assert gcp.monthly_spend(ledger, "acct2_sg", month="2026-12", currency="SGD") == 0.0
+    assert ledger.read_text(encoding="utf-8").strip() == ""
+
+
+def test_cli_desk_isolation_render_assets_and_unified_blocked_commands(tmp_path: Path):
+    from market_research import cli, jobs
+
+    assert cli.AGENT_BLOCKED_COMMANDS == frozenset(jobs.BLOCKED_MR_SUBCOMMANDS)
+    assert cli.AGENT_BLOCKED_COMMANDS == frozenset(jobs._BLOCKED_MR_SUBCOMMANDS)
+    assert "video-flip" in cli.AGENT_BLOCKED_COMMANDS
+    assert "desks/*.json" in jobs.STORY_FILES
+    assert "overview.json" in jobs.STORY_FILES
+
+    with pytest.raises(SystemExit):
+        cli._resolve_desk_slug("../evil", vconfig.DESK_IDS)
+    assert cli._resolve_desk_slug("liquidity", vconfig.DESK_IDS) == "liquidity"
+
+    wd = tmp_path / "reports" / "2026-W52"
+    vroot = tmp_path / "video"
+    w_paths = cli._desk_video_paths(wd, vroot, None)
+    d_paths = cli._desk_video_paths(wd, vroot, "liquidity")
+    assert w_paths["vdir"] == wd / "video"
+    assert d_paths["vdir"] == wd / "video" / "desks" / "liquidity"
+    assert d_paths["staged_bundle"] == vroot / "public" / "episode" / "liquidity" / "episode_bundle.json"
+    assert d_paths["props_path"] == vroot / "out" / "desks" / "liquidity" / "props.json"
+
+    # _check_render_assets checks ALL veo_theme values (not just opening_horizon).
+    script = {
+        "acts": [
+            {"act": 1, "beats": [{"layout": "D", "veo_theme": "atrium_dawn"}]},
+            {"act": 2, "beats": [{"layout": "B", "veo_theme": "gold_vault"}]},
+        ]
+    }
+    missing = cli._check_render_assets(script, vroot, None, is_desk=True)
+    assert "video/public/veo/atrium_dawn.mp4" in missing
+    assert "video/public/veo/gold_vault.mp4" in missing
+    assert "video/public/backdrops/backdrop_rates_macro.jpg" not in missing

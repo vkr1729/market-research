@@ -1,0 +1,44 @@
+{#- Shared presentation macros reused by dashboard.html.j2 and desk.html.j2 -#}
+{%- macro gloss(term, title) -%}<abbr class="g" title="{{ title }}">{{ term }}</abbr>{%- endmacro -%}
+
+{%- macro liq_kpi_row(sofr_rates) -%}
+{%- if sofr_rates %}
+  {%- set sr = sofr_rates.latest if sofr_rates.latest is defined and sofr_rates.latest else sofr_rates %}
+  {%- set sr_dt = sofr_rates.latest_date if sofr_rates.latest_date is defined else (sofr_rates.date if sofr_rates.date is defined else none) %}
+  <div class="kpi-row">
+    {% if sr.sofr_disp_bp is defined and sr.sofr_disp_bp is not none %}<span class="kpi"><span class="kl">{{ gloss('SOFR p99−p1', '99th minus 1st percentile overnight repo rate dispersion; ≥15 bp indicates collateral/dealer friction') }}</span><b>{{ sr.sofr_disp_bp|num(1) }} bp</b>{% if sr.disp_pctile_1y is defined and sr.disp_pctile_1y is not none %} <span class="muted">(p{{ sr.disp_pctile_1y|round|int }} 1y)</span>{% endif %}</span>{% endif %}
+    {% if sr.sofr_tgcr_bp is defined and sr.sofr_tgcr_bp is not none %}<span class="kpi"><span class="kl">{{ gloss('SOFR−TGCR', 'Broad GC + bilateral repo premium over tri-party general collateral rate') }}</span><b>{{ '%+.1f'|format(sr.sofr_tgcr_bp) }} bp</b></span>{% endif %}
+    {% if sr.iqr_bp is defined and sr.iqr_bp is not none %}<span class="kpi"><span class="kl">p75−p25</span><b>{{ sr.iqr_bp|num(1) }} bp</b></span>{% endif %}
+    {% if sr.sofr_vol_b is defined and sr.sofr_vol_b is not none %}<span class="kpi"><span class="kl">SOFR vol</span><b>${{ sr.sofr_vol_b|num(0) }}B</b></span>{% endif %}
+    {% if sr_dt %}<span class="kpi muted"><span class="kl">NY Fed</span>{{ sr_dt }}</span>{% endif %}
+  </div>
+{%- endif %}
+{%- endmacro -%}
+
+{%- macro liq_signals_table(liquidity) -%}
+{%- if liquidity and liquidity.signals %}
+  <div class="scroll"><table class="textcells">
+    <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>Flip trigger</th><th>Mechanism</th></tr></thead>
+    <tbody>
+    {% for g in liquidity.signals %}
+      <tr><td><b>{{ g.name }}</b></td><td>{{ g.reading|gdp_q }}{% if g.turn %}<span class="turn-badge" title="Balance-sheet window dressing or corporate tax/settlement day">{{ g.turn }}</span>{% endif %}</td>
+        <td><span class="st st-{{ g.status }}">{{ g.status|capitalize }}</span></td>
+        <td>{{ g.flip }}</td><td class="why">{{ g.why }}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+{%- else %}
+  <p class="placeholder">No liquidity feeds available for this week.</p>
+{%- endif %}
+{%- endmacro -%}
+
+{%- macro liq_path_8w(liquidity) -%}
+{%- if liquidity and liquidity.history_8w and (liquidity.history_8w|rejectattr('score', 'none')|list) %}
+  <p class="liq-path muted">8-week score path: {% for h in liquidity.history_8w %}{{ h.week_end[5:] }} {{ '%+d'|format(h.score) if h.score is not none else 'n/a' }}{{ ', ' if not loop.last }}{% endfor %}.</p>
+{%- endif %}
+{%- endmacro -%}
+
+{%- macro liq_two_factors_note(liquidity) -%}
+{%- if liquidity and liquidity.signals %}
+  <p class="liq-note muted">Two underlying factors: overnight repo price/quantity ({{ gloss('SOFR − IORB', 'Rate spread above Fed floor') }}, {{ gloss('SRF', 'Standing Repo Facility') }}) and H.4.1 balance-sheet supply (Reserves/GDP, {{ gloss('WALCL − WDTGAL − WLRRAL', 'Fed Total Assets minus Treasury General Account minus Reverse Repo facility, $T') }}). {{ liquidity.srf_note }}</p>
+{%- endif %}
+{%- endmacro -%}

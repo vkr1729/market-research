@@ -8,6 +8,7 @@ the 8-signal Market Regime so historical regime scores stay directly comparable.
 from __future__ import annotations
 
 import math
+import re
 from datetime import date, timedelta
 
 import numpy as np
@@ -195,6 +196,87 @@ def curve_regime(daily: pd.DataFrame, asof: pd.Timestamp) -> dict | None:
 
 
 LIQUIDITY_SIGNALS = ("SOFR − IORB", "SRF usage", "Reserves / GDP", "Fed Net Liquidity")
+FRED_LIQ_H41_COLS = ("walcl", "wdtgal", "wlrral", "wresbal")
+FRED_LIQ_EXPORT_COLS = (*FRED_LIQ_H41_COLS, "iorb")
+
+
+def _export_fred_liq(fred_liq: pd.DataFrame, asof: pd.Timestamp) -> dict:
+    """Export latest levels, observation dates, and 1w/13w deltas for core FRED liquidity series.
+
+    Missing or empty columns fail softly with `None` so callers never fabricate values.
+    Native units are preserved (`*_latest`: $M for H.4.1 balance-sheet items, % for IORB);
+    scaled convenience keys (`*_latest_t`, `*_latest_b`, `*_d1w_b`, `*_d13w_b`, `*_d*_bp`)
+    are included alongside `units` for unambiguous schematic binding.
+    """
+    h41_cap = last_h41_wednesday(asof)
+    out: dict = {}
+    for col in FRED_LIQ_EXPORT_COLS:
+        cap = h41_cap if col in FRED_LIQ_H41_COLS else asof
+        s = fred_liq[col].dropna() if col in fred_liq else pd.Series(dtype="float64")
+        if not s.empty:
+            s = s[s.index <= cap].sort_index()
+        if col == "iorb":
+            if s.empty:
+                out |= {
+                    f"{col}_latest": None,
+                    f"{col}_date": None,
+                    f"{col}_d1w_bp": None,
+                    f"{col}_d13w_bp": None,
+                }
+                continue
+            last_dt = s.index[-1]
+            cur = float(s.iloc[-1])
+            b1, _ = value_on_or_before(s, last_dt - pd.Timedelta(days=7))
+            b13, _ = value_on_or_before(s, last_dt - pd.Timedelta(days=91))
+            out |= {
+                f"{col}_latest": round(cur, 4),
+                f"{col}_date": last_dt.strftime("%Y-%m-%d"),
+                f"{col}_d1w_bp": round((cur - float(b1)) * 100.0, 1) if not pd.isna(b1) else None,
+                f"{col}_d13w_bp": round((cur - float(b13)) * 100.0, 1) if not pd.isna(b13) else None,
+            }
+        else:
+            is_t = col in ("walcl", "wresbal")
+            scale_key = f"{col}_latest_t" if is_t else f"{col}_latest_b"
+            if s.empty:
+                out |= {
+                    f"{col}_latest": None,
+                    scale_key: None,
+                    f"{col}_date": None,
+                    f"{col}_d1w_b": None,
+                    f"{col}_d13w_b": None,
+                }
+                continue
+            last_dt = s.index[-1]
+            cur = float(s.iloc[-1])
+            b1, _ = value_on_or_before(s, last_dt - pd.Timedelta(days=7))
+            b13, _ = value_on_or_before(s, last_dt - pd.Timedelta(days=91))
+            out |= {
+                f"{col}_latest": round(cur, 1),
+                scale_key: round(cur / (1e6 if is_t else 1e3), 4 if is_t else 2),
+                f"{col}_date": last_dt.strftime("%Y-%m-%d"),
+                f"{col}_d1w_b": round((cur - float(b1)) / 1e3, 1) if not pd.isna(b1) else None,
+                f"{col}_d13w_b": round((cur - float(b13)) / 1e3, 1) if not pd.isna(b13) else None,
+            }
+    out["units"] = {
+        "walcl": "USD millions (FRED native); _t = USD trillions; _d1w_b/_d13w_b = USD billions",
+        "wdtgal": "USD millions (FRED native); _b = USD billions; _d1w_b/_d13w_b = USD billions",
+        "wlrral": "USD millions (FRED native); _b = USD billions; _d1w_b/_d13w_b = USD billions",
+        "wresbal": "USD millions (FRED native); _t = USD trillions; _d1w_b/_d13w_b = USD billions",
+        "iorb": "percent; _d1w_bp/_d13w_bp = basis points",
+    }
+    return out
+
+
+_GDP_QUARTER_MAP = {"01": "Q1", "04": "Q2", "07": "Q3", "10": "Q4"}
+_GDP_STAMP_RE = re.compile(r"^(\d{4})-(01|04|07|10)-01$")
+
+
+def format_gdp_quarter(date_str: str) -> str:
+    """Convert BEA quarter-start stamps (`2026-07-01`) into clean labels (`Q3 2026`)."""
+    m = _GDP_STAMP_RE.match(str(date_str).strip())
+    if not m:
+        return str(date_str)
+    return f"{_GDP_QUARTER_MAP[m.group(2)]} {m.group(1)}"
 
 
 # ---------------- helpers for liquidity signals ----------------
@@ -336,7 +418,7 @@ def _score_at(
         pace_txt = f" · {pace_bucket} to 8% at trailing 26w pace (illustrative, not a forecast)" if pace_bucket else ""
         sigs.append(_sig(
             "Reserves / GDP",
-            f"{cur_pct:.2f}% (reserves {res_dt}, GDP {gdp_dt}){pace_txt}",
+            f"{cur_pct:.2f}% (reserves {res_dt}, GDP {format_gdp_quarter(gdp_dt)}){pace_txt}",
             status,
             "Below 8% (scarce) or ≥ 10% (ample)" if status == "neutral"
             else ("Slipping below 10%" if status == "supportive" else "Rebuilding above 8%"),
@@ -474,6 +556,7 @@ def build_liquidity(
             )
         ),
         "series": series,
+        "fred_liq": _export_fred_liq(fred_liq, asof),
         "meta": meta,
         "known_pcts": meta.get("known_pcts", []),
     }

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -625,6 +626,54 @@ def line_keys(weekly: pd.DataFrame, keys: list[str], labels: dict[str, str], wee
     return _base(fig, yaxis=dict(title=title), showlegend=len(df.columns) > 1)
 
 
+def _srf_split_bars(fig: go.Figure, srf: dict, *, row: int | None = None, col: int | None = None) -> None:
+    """Render SRF bars split into regular (rust) vs turn-date (muted slate) legend traces + $1B trigger."""
+    sd, sv = srf["dates"], srf["accepted_b"]
+    st = srf.get("turns") or [None] * len(sd)
+    reg = [(d, v, "regular session") for d, v, t in zip(sd, sv, st) if not t]
+    trn = [(d, v, t) for d, v, t in zip(sd, sv, st) if t]
+    kw = {"row": row, "col": col} if row is not None and col is not None else {}
+    if reg:
+        fig.add_bar(
+            x=[p[0] for p in reg], y=[p[1] for p in reg], name="SRF regular ($B)",
+            marker_color=RED, customdata=[p[2] for p in reg],
+            hovertemplate="%{x}<br>$%{y:.2f}B (%{customdata})<extra></extra>", **kw,
+        )
+    if trn:
+        fig.add_bar(
+            x=[p[0] for p in trn], y=[p[1] for p in trn], name="SRF turn date ($B)",
+            marker_color=SLATE, customdata=[p[2] for p in trn],
+            hovertemplate="%{x}<br>$%{y:.2f}B (%{customdata})<extra></extra>", **kw,
+        )
+    xref = f"x{row} domain" if row is not None and row > 1 else "x domain"
+    yref = f"y{row}" if row is not None and row > 1 else "y"
+    fig.add_hline(y=1.0, line=dict(color="rgba(239,68,68,0.65)", dash="dash", width=1.1), **kw)
+    fig.add_annotation(
+        x=0.01, y=1.0, xref=xref, yref=yref, text="$1B ex-turn trigger",
+        showarrow=False, xanchor="left", yanchor="bottom", yshift=2,
+        font=dict(size=9.5), bgcolor="rgba(250,250,248,0.92)", borderpad=1.5,
+    )
+    fig.add_hline(y=10.0, line=dict(color="rgba(148,163,184,0.55)", dash="dot", width=1.0), **kw)
+    fig.add_annotation(
+        x=0.99, y=10.0, xref=xref, yref=yref, text="$10B turn watch",
+        showarrow=False, xanchor="right", yanchor="bottom", yshift=2,
+        font=dict(size=9.5), bgcolor="rgba(250,250,248,0.92)", borderpad=1.5,
+    )
+
+
+def _weekly_to_daily_split(dates: list[str]) -> str | None:
+    """Return the first date after the last >=5-day gap (weekly -> daily transition)."""
+    if len(dates) < 3:
+        return None
+    ts = pd.to_datetime(dates, errors="coerce")
+    for i in range(len(ts) - 1, 0, -1):
+        if pd.isna(ts[i]) or pd.isna(ts[i - 1]):
+            continue
+        if (ts[i] - ts[i - 1]).days >= 5 and i < len(dates) - 1:
+            return str(dates[i])
+    return None
+
+
 def funding(liq: dict) -> go.Figure | None:
     """Funding plumbing: SOFR − IORB + SRF accepted $B (+ optional SOFR p99−p1 & SOFR−TGCR 3rd row)."""
     ser = liq.get("series") or {}
@@ -638,6 +687,11 @@ def funding(liq: dict) -> go.Figure | None:
     if not has_si and not has_srf and not has_sr:
         return None
 
+    legend_cfg = dict(
+        orientation="h", y=-0.20, yanchor="top", x=0, xanchor="left",
+        bgcolor="rgba(0,0,0,0)", font=dict(size=10.5),
+    )
+
     panel_count = int(has_si) + int(has_srf) + int(has_sr)
     if panel_count == 1:
         fig = go.Figure()
@@ -649,22 +703,23 @@ def funding(liq: dict) -> go.Figure | None:
                 fig.add_scatter(
                     x=[p[0] for p in turn_pts], y=[p[1] for p in turn_pts],
                     name="Turn / tax date", mode="markers",
-                    marker=dict(symbol="circle-open", size=8, color=ORANGE, line=dict(width=2)),
+                    marker=dict(symbol="circle-open", size=8, color=SLATE, line=dict(width=1.8)),
                     text=[p[2] for p in turn_pts],
                     hovertemplate="%{x}<br>%{y:+.1f} bp (%{text})<extra></extra>",
                 )
             fig.add_hline(y=0, line=dict(color="#9ca3af", dash="dot", width=1))
-            fig.add_hline(y=5, line=dict(color="rgba(239,68,68,0.55)", dash="dash", width=1))
+            fig.add_hline(y=5, line=dict(color="rgba(239,68,68,0.55)", dash="dash", width=1),
+                          annotation_text="+5 bp trigger", annotation_position="top left")
+            split_dt = _weekly_to_daily_split(dates)
+            if split_dt:
+                fig.add_shape(type="line", x0=split_dt, x1=split_dt, y0=0, y1=1, xref="x", yref="paper",
+                              line=dict(color="#94a3b8", dash="dot", width=1))
+                fig.add_annotation(x=split_dt, y=1.0, xref="x", yref="paper", text="Daily window →",
+                                   showarrow=False, xanchor="left", yanchor="top", font=dict(size=9.5), xshift=4)
             ytitle = "bp"
         elif has_srf:
-            sd, sv, st = srf["dates"], srf["accepted_b"], srf.get("turns") or [None] * len(srf["dates"])
-            fig.add_bar(
-                x=sd, y=sv, name="SRF accepted ($B)",
-                marker_color=[ORANGE if t else RED for t in st],
-                customdata=[t or "regular session" for t in st],
-                hovertemplate="%{x}<br>$%{y:.2f}B (%{customdata})<extra></extra>",
-            )
-            fig.add_hline(y=10, line=dict(color="rgba(239,68,68,0.45)", dash="dash", width=1))
+            _srf_split_bars(fig, srf)
+            fig.update_layout(barmode="overlay")
             ytitle = "$B"
         else:
             sd = sr_ser["dates"]
@@ -676,12 +731,25 @@ def funding(liq: dict) -> go.Figure | None:
                 n_t = min(len(sd), len(tgcr))
                 fig.add_scatter(x=sd[:n_t], y=tgcr[:n_t], name="SOFR − TGCR (bp)", line=dict(color=TEAL, width=1.6, dash="dot"))
             ytitle = "bp"
-        return _base(fig, height=280, margin=dict(l=48, r=24, t=48, b=36),
-                     legend=dict(orientation="h", y=1.15, x=0, bgcolor="rgba(0,0,0,0)"),
-                     yaxis=dict(title=ytitle))
+        fig.update_yaxes(automargin=True)
+        fig.update_xaxes(automargin=True)
+        return _base(fig, height=340, margin=dict(l=52, r=58, t=34, b=86), legend=legend_cfg,
+                     yaxis=dict(title=ytitle, automargin=True))
 
-    heights = [0.44, 0.28, 0.28] if panel_count == 3 else [0.58, 0.42]
-    fig = make_subplots(rows=panel_count, cols=1, shared_xaxes=True, vertical_spacing=0.09, row_heights=heights)
+    sub_titles = []
+    if has_si:
+        sub_titles.append("SOFR − IORB (bp)")
+    if has_srf:
+        sub_titles.append("SRF Accepted ($B)")
+    if has_sr:
+        sub_titles.append("SOFR Dispersion & Basis (bp)")
+
+    heights = [0.42, 0.29, 0.29] if panel_count == 3 else [0.56, 0.44]
+    fig = make_subplots(
+        rows=panel_count, cols=1, shared_xaxes=True,
+        vertical_spacing=0.11, row_heights=heights,
+        subplot_titles=tuple(sub_titles),
+    )
     r = 1
     if has_si:
         dates, vals, turns = si["dates"], si["values"], si.get("turns") or [None] * len(si["dates"])
@@ -691,26 +759,26 @@ def funding(liq: dict) -> go.Figure | None:
             fig.add_scatter(
                 x=[p[0] for p in turn_pts], y=[p[1] for p in turn_pts],
                 name="Turn / tax date", mode="markers",
-                marker=dict(symbol="circle-open", size=8, color=ORANGE, line=dict(width=2)),
+                marker=dict(symbol="circle-open", size=8, color=SLATE, line=dict(width=1.8)),
                 text=[p[2] for p in turn_pts],
                 hovertemplate="%{x}<br>%{y:+.1f} bp (%{text})<extra></extra>",
                 row=r, col=1,
             )
         fig.add_hline(y=0, line=dict(color="#9ca3af", dash="dot", width=1), row=r, col=1)
-        fig.add_hline(y=5, line=dict(color="rgba(239,68,68,0.55)", dash="dash", width=1), row=r, col=1)
-        fig.update_yaxes(title_text="bp", row=r, col=1)
+        fig.add_hline(y=5, line=dict(color="rgba(239,68,68,0.55)", dash="dash", width=1),
+                      annotation_text="+5 bp", annotation_position="top left", row=r, col=1)
+        split_dt = _weekly_to_daily_split(dates)
+        if split_dt:
+            yref_dom = "y domain" if r == 1 else f"y{r} domain"
+            fig.add_shape(type="line", x0=split_dt, x1=split_dt, y0=0, y1=1,
+                          xref="x", yref=yref_dom, line=dict(color="#94a3b8", dash="dot", width=1))
+            fig.add_annotation(x=split_dt, y=0.98, xref="x", yref=yref_dom, text="Daily window →",
+                               showarrow=False, xanchor="left", yanchor="top", font=dict(size=9.5), xshift=4)
+        fig.update_yaxes(title_text="bp", automargin=True, row=r, col=1)
         r += 1
     if has_srf:
-        sd, sv, st = srf["dates"], srf["accepted_b"], srf.get("turns") or [None] * len(srf["dates"])
-        fig.add_bar(
-            x=sd, y=sv, name="SRF accepted ($B)",
-            marker_color=[ORANGE if t else RED for t in st],
-            customdata=[t or "regular session" for t in st],
-            hovertemplate="%{x}<br>$%{y:.2f}B (%{customdata})<extra></extra>",
-            row=r, col=1,
-        )
-        fig.add_hline(y=10, line=dict(color="rgba(239,68,68,0.45)", dash="dash", width=1), row=r, col=1)
-        fig.update_yaxes(title_text="$B", row=r, col=1)
+        _srf_split_bars(fig, srf, row=r, col=1)
+        fig.update_yaxes(title_text="$B", automargin=True, row=r, col=1)
         r += 1
     if has_sr:
         sd = sr_ser["dates"]
@@ -721,25 +789,75 @@ def funding(liq: dict) -> go.Figure | None:
         if tgcr:
             n_t = min(len(sd), len(tgcr))
             fig.add_scatter(x=sd[:n_t], y=tgcr[:n_t], name="SOFR − TGCR (bp)", line=dict(color=TEAL, width=1.5, dash="dot"), row=r, col=1)
-        fig.add_hline(y=15, line=dict(color="rgba(217,119,6,0.45)", dash="dash", width=1), row=r, col=1)
-        fig.update_yaxes(title_text="disp. bp", row=r, col=1)
+        fig.add_hline(y=15, line=dict(color="rgba(148,163,184,0.55)", dash="dash", width=1),
+                      annotation_text="15 bp", annotation_position="top left", row=r, col=1)
+        fig.update_yaxes(title_text="disp. bp", automargin=True, row=r, col=1)
 
-    return _base(fig, height=460 if panel_count == 3 else 380,
-                 margin=dict(l=48, r=24, t=54, b=34),
-                 legend=dict(orientation="h", y=1.12, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=11)))
+    fig.update_xaxes(automargin=True)
+    return _base(fig, height=620 if panel_count == 3 else 480,
+                 barmode="overlay",
+                 margin=dict(l=52, r=58, t=38, b=118),
+                 legend=legend_cfg)
 
 
 def reserves_gdp(liq: dict) -> go.Figure | None:
     rg = (liq.get("series") or {}).get("reserves_gdp") or {}
-    if not rg.get("dates"):
+    dates = rg.get("dates") or []
+    values = rg.get("values") or []
+    if not dates or not values:
         return None
     fig = go.Figure()
-    fig.add_scatter(x=rg["dates"], y=rg["values"], name="Reserves / GDP (%)", line=dict(color=TEAL, width=2))
+    fig.add_scatter(x=dates, y=values, name="Reserves / GDP (%)", line=dict(color=TEAL, width=2))
+
+    # Endpoint marker + direct label so the latest reading is legible without hover.
+    last_dt, last_val = dates[-1], values[-1]
+    if _finite(last_val):
+        fig.add_scatter(
+            x=[last_dt], y=[last_val], mode="markers", showlegend=False,
+            marker=dict(size=7, color=TEAL),
+            hovertemplate="%{x}<br>%{y:.2f}%<extra></extra>",
+        )
+        fig.add_annotation(
+            x=last_dt, y=last_val, text=f"{float(last_val):.2f}%",
+            showarrow=False, xanchor="left", xshift=7, yshift=2,
+            font=dict(size=11, color=TEAL),
+        )
+
+    # Subtle trailing 26w pace projection (dashed) when slope_pp_wk is exported on the signal.
+    slope = None
+    for sig in liq.get("signals") or []:
+        if isinstance(sig, dict) and sig.get("name") == "Reserves / GDP" and _finite(sig.get("slope_pp_wk")):
+            slope = float(sig["slope_pp_wk"])
+            break
+    if slope is not None and _finite(last_val) and slope != 0.0:
+        last_ts = pd.to_datetime(last_dt, errors="coerce")
+        if pd.notna(last_ts):
+            wks = 26
+            if slope < 0 and float(last_val) > 8.0:
+                wks_to_8 = (float(last_val) - 8.0) / abs(slope)
+                wks = max(8, min(52, int(round(wks_to_8))))
+            proj_ts = last_ts + pd.Timedelta(weeks=wks)
+            proj_val = round(float(last_val) + slope * wks, 2)
+            proj_dt = proj_ts.strftime("%Y-%m-%d")
+            fig.add_scatter(
+                x=[last_dt, proj_dt], y=[last_val, proj_val],
+                name="26w pace", mode="lines",
+                line=dict(color=SLATE, width=1.4, dash="dash"),
+                hovertemplate="%{x}<br>26w pace: %{y:.2f}%<extra></extra>",
+            )
+            mid_ts = last_ts + pd.Timedelta(weeks=wks / 2.0)
+            fig.add_annotation(
+                x=mid_ts.strftime("%Y-%m-%d"), y=(float(last_val) + proj_val) / 2.0,
+                text="26w pace", showarrow=False, xanchor="left", xshift=5, yshift=8,
+                font=dict(size=9.5, color=SLATE),
+            )
+
     fig.add_hline(y=10.0, line=dict(color="rgba(16,185,129,0.55)", dash="dash", width=1),
                   annotation_text="10% ample", annotation_position="top left")
     fig.add_hline(y=8.0, line=dict(color="rgba(239,68,68,0.55)", dash="dash", width=1),
                   annotation_text="8% LCLoR band", annotation_position="bottom left")
-    return _base(fig, height=380, showlegend=False, yaxis=dict(title="% of nominal GDP"))
+    return _base(fig, height=380, showlegend=False, margin=dict(l=52, r=62, t=30, b=36),
+                 yaxis=dict(title="% of nominal GDP", automargin=True), xaxis=dict(automargin=True))
 
 
 def net_liquidity(liq: dict) -> go.Figure | None:
@@ -1080,6 +1198,159 @@ def dynamic(spec: str, snapshot: dict, weekly: pd.DataFrame) -> go.Figure | None
     scale = 100.0 if all(units.get(k) == "spread" for k in keys) else 1.0
     title = "bp" if scale == 100.0 else ("%" if all(units.get(k) == "yield" for k in keys) else "")
     return line_keys(weekly, keys, labels, weeks, scale, title)
+
+
+EDITORIAL_PALETTE = {
+    "paper": "#FAFAF8",
+    "surface": "#F3F2EF",
+    "card": "#FFFFFF",
+    "rule": "#E2E0DB",
+    "ink": "#1E2022",
+    "muted": "#5C6166",
+    "accent": "#3D4F44",
+    "deviation": "#8C3B2B",
+    # Legacy keys aliased strictly to v3.1 calm tokens (no teal/amber/terracotta leaks).
+    "teal": "#3D4F44",
+    "terracotta": "#8C3B2B",
+    "amber": "#5C6166",
+}
+
+_EDITORIAL_COLOR_MAP = {
+    BLUE.lower(): EDITORIAL_PALETTE["accent"],
+    TEAL.lower(): EDITORIAL_PALETTE["accent"],
+    GREEN.lower(): EDITORIAL_PALETTE["accent"],
+    "#059669": EDITORIAL_PALETTE["accent"],
+    "#34d399": EDITORIAL_PALETTE["accent"],
+    "#60a5fa": EDITORIAL_PALETTE["accent"],
+    ORANGE.lower(): EDITORIAL_PALETTE["muted"],
+    RED.lower(): EDITORIAL_PALETTE["deviation"],
+    "#dc2626": EDITORIAL_PALETTE["deviation"],
+    "#f87171": EDITORIAL_PALETTE["deviation"],
+    "#9f1239": EDITORIAL_PALETTE["deviation"],
+    PURPLE.lower(): EDITORIAL_PALETTE["muted"],
+    SLATE.lower(): EDITORIAL_PALETTE["muted"],
+    "#9ca3af": EDITORIAL_PALETTE["muted"],
+    "#94a3b8": EDITORIAL_PALETTE["muted"],
+}
+
+_RGB_RE = re.compile(
+    r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9.]+))?\s*\)$",
+    re.IGNORECASE,
+)
+
+_EDITORIAL_RGB_MAP: dict[tuple[int, int, int], tuple[int, int, int]] = {
+    (59, 130, 246): (61, 79, 68),    # BLUE -> #3D4F44
+    (13, 148, 136): (61, 79, 68),    # TEAL -> #3D4F44
+    (16, 185, 129): (61, 79, 68),    # GREEN -> #3D4F44
+    (5, 150, 105): (61, 79, 68),     # #059669 -> #3D4F44
+    (52, 211, 153): (61, 79, 68),    # #34d399 -> #3D4F44
+    (96, 165, 250): (61, 79, 68),    # #60a5fa -> #3D4F44
+    (239, 68, 68): (140, 59, 43),    # RED -> #8C3B2B
+    (220, 38, 38): (140, 59, 43),    # #dc2626 -> #8C3B2B
+    (248, 113, 113): (140, 59, 43),  # #f87171 -> #8C3B2B
+    (159, 18, 57): (140, 59, 43),    # #9f1239 -> #8C3B2B
+    (217, 119, 6): (92, 97, 102),    # ORANGE -> #5C6166
+    (139, 92, 246): (92, 97, 102),   # PURPLE -> #5C6166
+    (100, 116, 139): (92, 97, 102),  # SLATE -> #5C6166
+    (148, 163, 184): (92, 97, 102),  # #94a3b8 -> #5C6166
+    (156, 163, 175): (92, 97, 102),  # #9ca3af -> #5C6166
+    (127, 127, 127): (92, 97, 102),
+}
+
+
+def _rewrite_rgba(raw: str) -> str:
+    m = _RGB_RE.match(raw.strip())
+    if not m:
+        return raw
+    rgb = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    alpha = m.group(4)
+    if rgb == (0, 0, 0) and alpha is not None and float(alpha) == 0.0:
+        return raw
+    mapped = _EDITORIAL_RGB_MAP.get(rgb)
+    if mapped is None:
+        return raw
+    mr, mg, mb = mapped
+    return f"rgba({mr},{mg},{mb},{alpha})" if alpha is not None else f"rgb({mr},{mg},{mb})"
+
+
+def _map_editorial_color(val):
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in _EDITORIAL_COLOR_MAP:
+            return _EDITORIAL_COLOR_MAP[low]
+        if low.startswith(("rgb(", "rgba(")):
+            return _rewrite_rgba(val)
+        return val
+    if isinstance(val, (list, tuple)):
+        return [_map_editorial_color(v) for v in val]
+    return val
+
+
+def apply_editorial_theme(fig: go.Figure) -> go.Figure:
+    """Return a copy of `fig` restyled with the v3.1 calm sage/stone/rust palette and Lato font.
+
+    Preserves line dashes, marker shapes, direct labels, and annotations.
+    """
+    data = json.loads(pio.to_json(fig, validate=False))
+    for trace in data.get("data") or []:
+        if isinstance(trace.get("line"), dict) and "color" in trace["line"]:
+            trace["line"]["color"] = _map_editorial_color(trace["line"]["color"])
+        if isinstance(trace.get("marker"), dict):
+            if "color" in trace["marker"]:
+                trace["marker"]["color"] = _map_editorial_color(trace["marker"]["color"])
+            if isinstance(trace["marker"].get("line"), dict) and "color" in trace["marker"]["line"]:
+                trace["marker"]["line"]["color"] = _map_editorial_color(trace["marker"]["line"]["color"])
+        if "fillcolor" in trace and isinstance(trace["fillcolor"], str):
+            trace["fillcolor"] = _map_editorial_color(trace["fillcolor"])
+        for wf_key in ("increasing", "decreasing", "totals"):
+            wf_part = trace.get(wf_key)
+            if isinstance(wf_part, dict) and isinstance(wf_part.get("marker"), dict) and "color" in wf_part["marker"]:
+                wf_part["marker"]["color"] = _map_editorial_color(wf_part["marker"]["color"])
+        if isinstance(trace.get("connector"), dict) and isinstance(trace["connector"].get("line"), dict):
+            if "color" in trace["connector"]["line"]:
+                trace["connector"]["line"]["color"] = _map_editorial_color(trace["connector"]["line"]["color"])
+        if trace.get("type") == "heatmap":
+            trace["colorscale"] = [
+                [0.0, EDITORIAL_PALETTE["accent"]],
+                [0.5, EDITORIAL_PALETTE["surface"]],
+                [1.0, EDITORIAL_PALETTE["deviation"]],
+            ]
+            tf = trace.get("textfont") if isinstance(trace.get("textfont"), dict) else {}
+            tf["color"] = EDITORIAL_PALETTE["ink"]
+            trace["textfont"] = tf
+        elif isinstance(trace.get("textfont"), dict) and "color" in trace["textfont"]:
+            trace["textfont"]["color"] = _map_editorial_color(trace["textfont"]["color"])
+
+    layout = data.get("layout") or {}
+    layout.pop("template", None)
+    layout["paper_bgcolor"] = "rgba(0,0,0,0)"
+    layout["plot_bgcolor"] = "rgba(0,0,0,0)"
+    layout["font"] = {
+        **(layout.get("font") or {}),
+        "family": "Lato, system-ui, -apple-system, sans-serif",
+        "color": EDITORIAL_PALETTE["ink"],
+    }
+    for k, ax in list(layout.items()):
+        if isinstance(ax, dict) and (k.startswith("xaxis") or k.startswith("yaxis")):
+            ax["gridcolor"] = EDITORIAL_PALETTE["rule"]
+            ax["zerolinecolor"] = EDITORIAL_PALETTE["muted"]
+            ax["linecolor"] = EDITORIAL_PALETTE["rule"]
+            if isinstance(ax.get("title"), dict):
+                ax["title"]["font"] = {**(ax["title"].get("font") or {}), "color": EDITORIAL_PALETTE["muted"]}
+            elif isinstance(ax.get("title"), str):
+                ax["title"] = {"text": ax["title"], "font": {"color": EDITORIAL_PALETTE["muted"]}}
+    for shp in layout.get("shapes") or []:
+        if isinstance(shp, dict):
+            if isinstance(shp.get("line"), dict) and "color" in shp["line"]:
+                shp["line"]["color"] = _map_editorial_color(shp["line"]["color"])
+            if "fillcolor" in shp and isinstance(shp["fillcolor"], str):
+                shp["fillcolor"] = _map_editorial_color(shp["fillcolor"])
+    for ann in layout.get("annotations") or []:
+        if isinstance(ann, dict):
+            ann["font"] = {**(ann.get("font") or {}), "color": EDITORIAL_PALETTE["ink"]}
+            if "bgcolor" in ann and isinstance(ann["bgcolor"], str):
+                ann["bgcolor"] = _map_editorial_color(ann["bgcolor"])
+    return go.Figure(data=data.get("data"), layout=layout)
 
 
 def to_json(fig: go.Figure) -> str:

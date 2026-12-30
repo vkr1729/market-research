@@ -1,15 +1,16 @@
-"""YouTube Data API v3 resumable uploader (OAuth In Production, `containsSyntheticMedia=True`)."""
+"""YouTube Data API v3 resumable uploader, playlist registry, privacy flip & desk pruning."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import YouTubeConfig
+from .config import DESK_IDS, ROOT, YouTubeConfig
 
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
@@ -17,6 +18,7 @@ SCOPES = [
 ]
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
+DEFAULT_PLAYLIST_REGISTRY = ROOT / ".cache" / "video_assets" / "youtube_playlists.json"
 
 
 def _atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
@@ -34,6 +36,14 @@ def _atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> Non
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _read_json_dict(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def sanitize_text(text: str, max_len: int) -> str:
@@ -73,19 +83,32 @@ def build_description(
     chapters_text: str,
     dashboard_url: str,
     week: str,
+    page_url: str | None = None,
+    appendix_label: str | None = None,
+    include_disclaimer: bool = True,
 ) -> str:
+    link_url = page_url or dashboard_url
+    if appendix_label:
+        header = f"{appendix_label} ({week}):"
+    elif page_url:
+        header = f"Full essay, schematic, charts & source links ({week}):"
+    else:
+        header = f"Full interactive dashboard, 106-series appendix & source links ({week}):"
     parts = [
         summary.strip(),
         "",
         "Chapters",
         chapters_text.strip(),
         "",
-        f"Full interactive dashboard, 106-series appendix & source links ({week}):",
-        dashboard_url,
-        "",
-        "Disclosure: Educational macro & market-structure analysis only — not investment advice or a solicitation. "
-        "Narration and selected b-roll/artwork include AI-assisted synthetic media.",
+        header,
+        link_url,
     ]
+    if include_disclaimer:
+        parts.extend([
+            "",
+            "Disclosure: Educational macro & market-structure analysis only — not investment advice or a solicitation. "
+            "Narration and selected b-roll/artwork include AI-assisted synthetic media.",
+        ])
     return sanitize_text("\n".join(parts), 5000)
 
 
@@ -114,6 +137,310 @@ def _load_youtube_service(cfg: YouTubeConfig) -> Any:
     return build("youtube", "v3", credentials=creds)
 
 
+def ensure_playlist(
+    yt: Any,
+    *,
+    desk_id: str,
+    title: str,
+    description: str = "",
+    registry_path: Path = DEFAULT_PLAYLIST_REGISTRY,
+    privacy: str = "public",
+) -> str:
+    """Resolve `<desk_id>` playlist via local registry → `playlists.list(mine=True)` → `playlists.insert`."""
+    safe_title = sanitize_text(title, 150)
+    registry = _read_json_dict(registry_path) or {}
+    cached = registry.get(desk_id)
+    if isinstance(cached, str) and cached.strip():
+        return cached.strip()
+
+    # Check existing channel playlists before inserting (1 unit vs 50 units, avoids duplicates).
+    want_low = safe_title.lower()
+    page_token: str | None = None
+    while True:
+        kwargs: dict[str, Any] = {"part": "snippet", "mine": True, "maxResults": 50}
+        if page_token:
+            kwargs["pageToken"] = page_token
+        resp = yt.playlists().list(**kwargs).execute()
+        for item in resp.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            item_title = str((item.get("snippet") or {}).get("title", "")).strip()
+            item_id = str(item.get("id", "")).strip()
+            if item_id and item_title.lower() == want_low:
+                registry[desk_id] = item_id
+                _atomic_write_text(registry_path, json.dumps(registry, indent=2))
+                return item_id
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            break
+
+    created = yt.playlists().insert(
+        part="snippet,status",
+        body={
+            "snippet": {
+                "title": safe_title,
+                "description": sanitize_text(description, 5000),
+            },
+            "status": {"privacyStatus": privacy},
+        },
+    ).execute()
+    playlist_id = str((created or {}).get("id", "")).strip()
+    if not playlist_id:
+        raise RuntimeError(f"YouTube playlists.insert returned unexpected payload: {created!r}")
+    registry[desk_id] = playlist_id
+    _atomic_write_text(registry_path, json.dumps(registry, indent=2))
+    return playlist_id
+
+
+def add_to_playlist(
+    yt: Any,
+    *,
+    playlist_id: str,
+    video_id: str,
+    position: int | None = None,
+) -> bool:
+    """Insert `video_id` into `playlist_id` only if absent (1-unit `playlistItems.list` dedup)."""
+    existing_ids: list[str] = []
+    page_token: str | None = None
+    while True:
+        kwargs: dict[str, Any] = {
+            "part": "contentDetails",
+            "playlistId": playlist_id,
+            "maxResults": 50,
+        }
+        if page_token:
+            kwargs["pageToken"] = page_token
+        resp = yt.playlistItems().list(**kwargs).execute()
+        for item in resp.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            vid = str((item.get("contentDetails") or {}).get("videoId") or "").strip()
+            if not vid:
+                vid = str(((item.get("snippet") or {}).get("resourceId") or {}).get("videoId") or "").strip()
+            if vid:
+                existing_ids.append(vid)
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            break
+
+    if video_id in existing_ids:
+        return False
+
+    snippet: dict[str, Any] = {
+        "playlistId": playlist_id,
+        "resourceId": {"kind": "youtube#video", "videoId": video_id},
+    }
+    if position is not None:
+        snippet["position"] = max(0, min(int(position), len(existing_ids)))
+    yt.playlistItems().insert(part="snippet", body={"snippet": snippet}).execute()
+    return True
+
+
+def sync_weekly_playlist(
+    *,
+    week_dir: Path,
+    week: str,
+    cfg: YouTubeConfig,
+    yt: Any | None = None,
+    registry_path: Path = DEFAULT_PLAYLIST_REGISTRY,
+    out_manifest: Path | None = None,
+    desk_ids: tuple[str, ...] = DESK_IDS,
+    dry_run: bool = False,
+    privacy: str = "public",
+    include_unlisted: bool = False,
+) -> dict[str, Any]:
+    """Create/sync frozen per-week `'All 6 Desks · <WEEK>'` playlist in canonical `DESK_IDS` order."""
+    if privacy not in ("public", "unlisted", "private"):
+        raise ValueError(f"Invalid YouTube privacy status: {privacy!r}")
+
+    entries: list[tuple[str, str]] = []
+    skipped_private: list[str] = []
+    skipped_unlisted: list[str] = []
+    for desk in desk_ids:
+        pub = _read_json_dict(week_dir / "video" / "desks" / desk / "published.json")
+        if not pub:
+            continue
+        vid_id = str(pub.get("video_id") or "").strip()
+        if not VIDEO_ID_RE.match(vid_id):
+            continue
+        priv_actual = str(pub.get("privacy_actual") or "").strip()
+        if priv_actual == "private":
+            skipped_private.append(desk)
+            continue
+        if not include_unlisted and priv_actual != "public":
+            skipped_unlisted.append(desk)
+            continue
+        entries.append((desk, vid_id))
+
+    title = f"All 6 Desks · {week}"
+    registry_key = f"all-desks:{week}"
+    description = (
+        f"Frozen {week} macro briefing playlist across published desks. "
+        f"Full dashboard: {cfg.dashboard_url.rstrip('/')}/{week}/dashboard.html"
+    )
+    manifest_path = out_manifest or (week_dir / "video" / "weekly_playlist.json")
+
+    if dry_run:
+        registry = _read_json_dict(registry_path) or {}
+        existing_manifest = _read_json_dict(manifest_path) or {}
+        existing_pid = str(registry.get(registry_key) or existing_manifest.get("playlist_id") or "").strip()
+        return {
+            "dry_run": True,
+            "week": week,
+            "registry_key": registry_key,
+            "title": title,
+            "video_ids": [vid_id for _d, vid_id in entries],
+            "desks": [d for d, _vid_id in entries],
+            "desk_count": len(entries),
+            "expected_count": 6,
+            "skipped_private": skipped_private,
+            "skipped_unlisted": skipped_unlisted,
+            **({"existing_playlist_id": existing_pid} if existing_pid else {}),
+        }
+
+    if not entries:
+        raise ValueError(f"No eligible published desk videos found under {week_dir / 'video' / 'desks'}.")
+
+    service = _load_youtube_service(cfg) if yt is None else yt
+    playlist_id = ensure_playlist(
+        service,
+        desk_id=registry_key,
+        title=title,
+        description=description,
+        registry_path=registry_path,
+        privacy=privacy,
+    )
+    added = 0
+    already_present = 0
+    for idx, (_desk, vid_id) in enumerate(entries):
+        if add_to_playlist(service, playlist_id=playlist_id, video_id=vid_id, position=idx):
+            added += 1
+        else:
+            already_present += 1
+
+    payload = {
+        "week": week,
+        "playlist_id": playlist_id,
+        "url": f"https://www.youtube.com/playlist?list={playlist_id}",
+        "title": title,
+        "video_ids": [vid_id for _d, vid_id in entries],
+        "desk_count": len(entries),
+        "expected_count": 6,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    _atomic_write_text(manifest_path, json.dumps(payload, indent=2))
+    return {
+        **payload,
+        "added": added,
+        "already_present": already_present,
+        "skipped_private": skipped_private,
+        "skipped_unlisted": skipped_unlisted,
+    }
+
+
+def flip_video_privacy(
+    *,
+    manifest_path: Path,
+    target_privacy: str,
+    cfg: YouTubeConfig,
+    yt: Any | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Call `videos.list(part='status')` → `videos.update` preserving required disclosure flags."""
+    if target_privacy not in ("public", "unlisted", "private"):
+        raise ValueError(f"Invalid YouTube privacy status: {target_privacy!r}")
+    published = _read_json_dict(manifest_path)
+    if not published:
+        raise FileNotFoundError(f"Missing or invalid published manifest: {manifest_path}")
+    vid_id = str(published.get("video_id", "")).strip()
+    if not VIDEO_ID_RE.match(vid_id):
+        raise ValueError(f"Invalid video_id in {manifest_path}: {vid_id!r}")
+    if dry_run:
+        return {
+            "dry_run": True,
+            "video_id": vid_id,
+            "privacy_current": published.get("privacy_actual"),
+            "privacy_target": target_privacy,
+        }
+
+    service = _load_youtube_service(cfg) if yt is None else yt
+    listed = service.videos().list(part="status", id=vid_id).execute()
+    items = (listed or {}).get("items") or []
+    if not items or not isinstance(items[0], dict):
+        raise RuntimeError(f"YouTube videos.list returned no item for video_id={vid_id!r}")
+    cur_status = dict(items[0].get("status") or {})
+    new_status: dict[str, Any] = {
+        "privacyStatus": target_privacy,
+        "selfDeclaredMadeForKids": bool(cur_status.get("selfDeclaredMadeForKids", False)),
+        "containsSyntheticMedia": bool(
+            cur_status.get("containsSyntheticMedia", cfg.contains_synthetic_media)
+        ),
+    }
+    for keep_key in ("license", "embeddable", "publicStatsViewable"):
+        if keep_key in cur_status:
+            new_status[keep_key] = cur_status[keep_key]
+
+    updated = service.videos().update(
+        part="status",
+        body={"id": vid_id, "status": new_status},
+    ).execute()
+    actual_privacy = str(((updated or {}).get("status") or {}).get("privacyStatus", target_privacy))
+    published["privacy_requested"] = target_privacy
+    published["privacy_actual"] = actual_privacy
+    published["privacy_flipped_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _atomic_write_text(manifest_path, json.dumps(published, indent=2))
+    return published
+
+
+def prune_desk_intermediates(
+    video_dir: Path,
+    *,
+    out_dir: Path | None = None,
+    require_published: bool = True,
+) -> dict[str, Any]:
+    """Prune `lines/`, `mix.wav`, and optional Remotion `raw_video.mp4` after verified upload."""
+    if require_published:
+        pub = _read_json_dict(video_dir / "published.json")
+        if not pub or not VIDEO_ID_RE.match(str(pub.get("video_id", ""))):
+            raise RuntimeError(
+                f"Refusing to prune {video_dir}: missing verified published.json with valid video_id."
+            )
+
+    removed: list[str] = []
+    freed = 0
+
+    def _dir_bytes(path: Path) -> int:
+        total = 0
+        for p in path.rglob("*"):
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    continue
+        return total
+
+    lines_dir = video_dir / "lines"
+    if lines_dir.exists():
+        freed += _dir_bytes(lines_dir)
+        shutil.rmtree(lines_dir)
+        removed.append(str(lines_dir))
+
+    mix_wav = video_dir / "mix.wav"
+    if mix_wav.exists():
+        freed += mix_wav.stat().st_size
+        mix_wav.unlink()
+        removed.append(str(mix_wav))
+
+    if out_dir is not None:
+        raw_mp4 = out_dir / "raw_video.mp4"
+        if raw_mp4.exists():
+            freed += raw_mp4.stat().st_size
+            raw_mp4.unlink()
+            removed.append(str(raw_mp4))
+
+    return {"removed_paths": removed, "freed_bytes": freed}
+
+
 def upload_episode(
     *,
     video_path: Path,
@@ -127,8 +454,13 @@ def upload_episode(
     out_manifest: Path,
     week: str,
     dry_run: bool = False,
+    playlist_id: str | None = None,
+    desk_id: str | None = None,
+    playlist_title: str | None = None,
+    playlist_description: str = "",
+    playlist_registry_path: Path = DEFAULT_PLAYLIST_REGISTRY,
 ) -> dict[str, Any]:
-    """Upload MP4 + thumbnail + SRT captions and write `published.json` safely."""
+    """Idempotently upload MP4 + thumbnail + SRT captions + playlist item and write `published.json`."""
     safe_title = sanitize_text(title, 100)
     safe_desc = sanitize_text(description, 5000)
     safe_tags = trim_tags(tags)
@@ -142,6 +474,10 @@ def upload_episode(
                 f"Thumbnail exceeds YouTube 2 MB limit ({thumb_size:,} > {MAX_THUMBNAIL_BYTES:,} bytes): {thumbnail_path}"
             )
 
+    existing = _read_json_dict(out_manifest)
+    existing_vid = str((existing or {}).get("video_id", "")).strip()
+    has_existing = bool(existing and VIDEO_ID_RE.match(existing_vid))
+
     if dry_run:
         return {
             "dry_run": True,
@@ -151,61 +487,94 @@ def upload_episode(
             "tags_count": len(safe_tags),
             "description_len": len(safe_desc),
             "contains_synthetic_media": bool(cfg.contains_synthetic_media),
+            "would_skip_insert": has_existing,
+            **({"existing_video_id": existing_vid} if has_existing else {}),
+            **({"playlist_title": playlist_title} if playlist_title else {}),
         }
 
     from googleapiclient.http import MediaFileUpload
 
     yt = _load_youtube_service(cfg)
-    body = {
-        "snippet": {
-            "title": safe_title,
-            "description": safe_desc,
-            "tags": safe_tags,
-            "categoryId": cfg.category_id,
-            "defaultLanguage": "en",
-            "defaultAudioLanguage": "en",
-        },
-        "status": {
-            "privacyStatus": privacy,
-            "selfDeclaredMadeForKids": False,
-            "containsSyntheticMedia": bool(cfg.contains_synthetic_media),
-        },
-    }
-    media = MediaFileUpload(str(video_path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
-    req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
-    resp = None
-    while resp is None:
-        _status, resp = req.next_chunk()
-
-    if not isinstance(resp, dict) or not resp.get("id"):
-        raise RuntimeError(f"YouTube videos.insert returned unexpected payload: {resp!r}")
-    vid_id = str(resp["id"])
-    if not VIDEO_ID_RE.match(vid_id):
-        raise RuntimeError(f"Unexpected YouTube video ID returned: {vid_id!r}")
-    actual_privacy = str((resp.get("status") or {}).get("privacyStatus", ""))
     warnings: list[str] = []
-    if actual_privacy != privacy:
-        warnings.append(
-            f"YouTube returned privacyStatus={actual_privacy!r} (requested {privacy!r}). "
-            "Unverified API projects may lock uploads to 'private' until completing the YouTube API Compliance Audit."
+
+    if has_existing and existing is not None:
+        # Resume only incomplete post-upload steps; NEVER re-upload an already inserted video_id.
+        vid_id = existing_vid
+        published = dict(existing)
+        retry_thumb = not published.get("thumbnail_uploaded") and thumbnail_path is not None and thumbnail_path.exists()
+        retry_captions = not published.get("captions_uploaded") and captions_path is not None and captions_path.exists()
+        retry_playlist = bool(playlist_id or (desk_id and playlist_title)) and not published.get("playlist_added")
+        drop_prefixes: tuple[str, ...] = tuple(
+            prefix
+            for active, prefix in (
+                (bool(published.get("thumbnail_uploaded")) or retry_thumb, "thumbnail upload failed:"),
+                (bool(published.get("captions_uploaded")) or retry_captions, "captions upload failed:"),
+                (bool(published.get("playlist_added")) or retry_playlist, "playlist add failed:"),
+            )
+            if active
         )
+        prior_raw = str(published.get("warning") or "")
+        for part in (p.strip() for p in prior_raw.split(" | ") if p.strip()):
+            if not (drop_prefixes and part.startswith(drop_prefixes)):
+                warnings.append(part)
+        actual_p = str(published.get("privacy_actual") or "")
+        req_p = str(published.get("privacy_requested") or "")
+        if actual_p and req_p and actual_p != req_p and not any("privacyStatus=" in w for w in warnings):
+            warnings.append(
+                f"YouTube returned privacyStatus={actual_p!r} (requested {req_p!r}). "
+                "Unverified API projects may lock uploads to 'private' until completing the YouTube API Compliance Audit."
+            )
+    else:
+        body = {
+            "snippet": {
+                "title": safe_title,
+                "description": safe_desc,
+                "tags": safe_tags,
+                "categoryId": cfg.category_id,
+                "defaultLanguage": "en",
+                "defaultAudioLanguage": "en",
+            },
+            "status": {
+                "privacyStatus": privacy,
+                "selfDeclaredMadeForKids": False,
+                "containsSyntheticMedia": bool(cfg.contains_synthetic_media),
+            },
+        }
+        media = MediaFileUpload(str(video_path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
+        req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+        resp = None
+        while resp is None:
+            _status, resp = req.next_chunk()
 
-    # Persist published.json immediately after videos.insert so follow-up failures cannot orphan/duplicate.
-    published: dict[str, Any] = {
-        "week": week,
-        "video_id": vid_id,
-        "url": f"https://www.youtube.com/watch?v={vid_id}",
-        "title": safe_title,
-        "privacy_requested": privacy,
-        "privacy_actual": actual_privacy,
-        "thumbnail_uploaded": False,
-        "captions_uploaded": False,
-        "warning": " | ".join(warnings),
-        "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
-    _atomic_write_text(out_manifest, json.dumps(published, indent=2))
+        if not isinstance(resp, dict) or not resp.get("id"):
+            raise RuntimeError(f"YouTube videos.insert returned unexpected payload: {resp!r}")
+        vid_id = str(resp["id"])
+        if not VIDEO_ID_RE.match(vid_id):
+            raise RuntimeError(f"Unexpected YouTube video ID returned: {vid_id!r}")
+        actual_privacy = str((resp.get("status") or {}).get("privacyStatus", ""))
+        if actual_privacy != privacy:
+            warnings.append(
+                f"YouTube returned privacyStatus={actual_privacy!r} (requested {privacy!r}). "
+                "Unverified API projects may lock uploads to 'private' until completing the YouTube API Compliance Audit."
+            )
 
-    if thumbnail_path is not None and thumbnail_path.exists():
+        # Persist published.json immediately after videos.insert so follow-up failures cannot orphan/duplicate.
+        published = {
+            "week": week,
+            "video_id": vid_id,
+            "url": f"https://www.youtube.com/watch?v={vid_id}",
+            "title": safe_title,
+            "privacy_requested": privacy,
+            "privacy_actual": actual_privacy,
+            "thumbnail_uploaded": False,
+            "captions_uploaded": False,
+            "playlist_added": False,
+            "warning": " | ".join(warnings),
+            "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        _atomic_write_text(out_manifest, json.dumps(published, indent=2))
+
+    if not published.get("thumbnail_uploaded") and thumbnail_path is not None and thumbnail_path.exists():
         mime = "image/jpeg" if thumbnail_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
         try:
             yt.thumbnails().set(
@@ -216,7 +585,7 @@ def upload_episode(
         except Exception as exc:  # noqa: BLE001 — preserve published.json after live video insert
             warnings.append(f"thumbnail upload failed: {type(exc).__name__}: {exc}")
 
-    if captions_path is not None and captions_path.exists():
+    if not published.get("captions_uploaded") and captions_path is not None and captions_path.exists():
         try:
             yt.captions().insert(
                 part="snippet",
@@ -233,6 +602,25 @@ def upload_episode(
             published["captions_uploaded"] = True
         except Exception as exc:  # noqa: BLE001 — preserve published.json after live video insert
             warnings.append(f"captions upload failed: {type(exc).__name__}: {exc}")
+
+    wants_playlist = bool(playlist_id or (desk_id and playlist_title))
+    if wants_playlist and not published.get("playlist_added"):
+        try:
+            target_pl = playlist_id or published.get("playlist_id")
+            if not target_pl:
+                assert desk_id and playlist_title
+                target_pl = ensure_playlist(
+                    yt,
+                    desk_id=desk_id,
+                    title=playlist_title,
+                    description=playlist_description,
+                    registry_path=playlist_registry_path,
+                )
+            add_to_playlist(yt, playlist_id=str(target_pl), video_id=vid_id)
+            published["playlist_id"] = str(target_pl)
+            published["playlist_added"] = True
+        except Exception as exc:  # noqa: BLE001 — preserve published.json after live video insert
+            warnings.append(f"playlist add failed: {type(exc).__name__}: {exc}")
 
     published["warning"] = " | ".join(warnings)
     _atomic_write_text(out_manifest, json.dumps(published, indent=2))

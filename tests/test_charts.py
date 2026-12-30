@@ -46,3 +46,56 @@ def test_rotation_decomp_and_to_json_escaping():
     assert "&" not in encoded
     parsed = json.loads(encoded)
     assert parsed["layout"]["title"]["text"] == '</script><!--<script>&"'
+
+
+def test_funding_and_reserves_gdp_v4_labels_legends_and_triggers():
+    liq = {
+        "signals": [
+            {"name": "Reserves / GDP", "slope_pp_wk": -0.0221},
+        ],
+        "series": {
+            "sofr_iorb": {
+                "dates": ["2026-06-12", "2026-06-19", "2026-06-26", "2026-06-29", "2026-06-30"],
+                "values": [1.0, 2.0, 3.0, 4.0, 8.0],
+                "turns": [None, None, None, None, "quarter-end turn"],
+            },
+            "srf": {
+                "dates": ["2026-06-29", "2026-06-30"],
+                "accepted_b": [1.0, 12.0],
+                "turns": [None, "quarter-end turn"],
+            },
+            "reserves_gdp": {
+                "dates": ["2026-12-09", "2026-12-16"],
+                "values": [9.05, 9.06],
+            },
+        },
+        "sofr_rates": {
+            "series": {
+                "dates": ["2026-06-29", "2026-06-30"],
+                "sofr_disp_bp": [12.0, 15.0],
+                "sofr_tgcr_bp": [4.0, 2.0],
+            }
+        },
+    }
+    f_fig = charts.funding(liq)
+    assert f_fig is not None
+    f_json = charts.to_json(charts.apply_editorial_theme(f_fig))
+    f_payload = json.loads(f_json)
+    trace_names = {t.get("name") for t in f_payload["data"]}
+    ann_texts = {a.get("text") for a in f_payload["layout"].get("annotations", [])}
+    assert "SRF regular ($B)" in trace_names and "SRF turn date ($B)" in trace_names
+    assert "$1B ex-turn trigger" in ann_texts and "$10B turn watch" in ann_texts
+    assert "SOFR − IORB (bp)" in ann_texts and "SRF Accepted ($B)" in ann_texts
+    assert "Daily window →" in ann_texts
+    assert f_payload["layout"]["legend"]["yanchor"] == "top"
+    assert f_payload["layout"]["legend"]["y"] < 0
+    assert f_payload["layout"]["margin"]["b"] >= 110
+    assert f_payload["layout"]["margin"]["r"] >= 58
+
+    r_fig = charts.reserves_gdp(liq)
+    assert r_fig is not None
+    r_json = charts.to_json(charts.apply_editorial_theme(r_fig))
+    r_payload = json.loads(r_json)
+    r_ann = {a.get("text") for a in r_payload["layout"].get("annotations", [])}
+    assert "9.06%" in r_ann and "26w pace" in r_ann
+    assert r_payload["layout"]["margin"]["r"] >= 58

@@ -1,8 +1,8 @@
 {#- ============================== macros ============================== -#}
+{%- from "_macros.html.j2" import gloss, liq_kpi_row, liq_signals_table, liq_path_8w, liq_two_factors_note -%}
 {%- set COLS = {
   'last': 'Last', '1w': '1W', 'z': 'z', '1m': '1M', '3m': '3M', 'ytd': 'YTD', '1y': '1Y',
   'hi': 'vs 52w hi', 'v50': 'vs 50d', 'v200': 'vs 200d', 'rsi': 'RSI', 'trend': 'Trend'} -%}
-{%- macro gloss(term, title) -%}<abbr class="g" title="{{ title }}">{{ term }}</abbr>{%- endmacro -%}
 {%- macro itable(rows, cols=['last','1w','1m','ytd','v200'], name='Instrument', sortable=true, cls='') -%}
 <div class="scroll">
 <table{% if sortable %} data-sortable="1"{% endif %}{% if cls %} class="{{ cls }}"{% endif %}>
@@ -121,7 +121,28 @@ section > h2 .h2-l { display: inline-flex; align-items: center; gap: 8px; }
 section > h2 .sec-n { font: 700 0.72rem ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); background: var(--accent-soft); padding: 2px 6px; border-radius: 5px; letter-spacing: 0.03em; }
 .sub { color: var(--muted); margin: 4px 0 12px; font-size: 0.88rem; }
 h3 { font-size: 0.76rem; margin: 20px 0 8px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+h3[id], div[id] { scroll-margin-top: 16px; }
 h3 .h3-right { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.overview-note { background: var(--tile); border: 1px solid var(--border); border-left: 3px solid var(--teal); border-radius: 9px; padding: 11px 15px; margin: 12px 0; font-size: 0.9rem; line-height: 1.5; }
+.overview-note .ov-k { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--teal); margin-bottom: 3px; }
+.desk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 9px; margin: 12px 0 14px; }
+.desk-card { display: flex; flex-direction: column; justify-content: space-between; background: var(--tile); border: 1px solid var(--border); border-top: 3px solid var(--border-strong); border-radius: 9px; padding: 9px 11px; text-decoration: none; color: var(--fg); transition: border-color 0.12s; }
+.desk-card:hover { border-color: var(--accent); }
+.desk-card.has-essay { border-top-color: var(--teal); }
+.desk-card .dk-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.desk-card .dk-badge { font-size: 0.7rem; padding: 1px 5px; border-radius: 4px; background: var(--card); border: 1px solid var(--border); color: var(--fg); font-variant-numeric: tabular-nums; }
+.desk-card .dk-title { font-size: 0.86rem; font-weight: 680; margin: 4px 0 2px; line-height: 1.3; }
+.desk-card .dk-foot { font-size: 0.73rem; color: var(--accent); margin-top: 4px; }
+.playlist-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; background: var(--tile); border: 1px solid var(--border); border-left: 3px solid var(--teal); border-radius: 9px; padding: 10px 14px; margin: 0 0 14px; color: var(--fg); text-decoration: none; }
+.playlist-bar:hover { border-color: var(--teal); }
+.playlist-bar .pl-badge { width: 34px; height: 24px; border-radius: 5px; background: var(--teal); color: #ffffff; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.playlist-bar .pl-body { flex: 1 1 200px; min-width: 0; }
+.playlist-bar .pl-kicker { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--teal); }
+.playlist-bar .pl-title { font-size: 0.88rem; font-weight: 680; line-height: 1.3; margin: 1px 0; color: var(--fg); }
+.playlist-bar .pl-meta { font-size: 0.76rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.playlist-bar .pl-cta { font-size: 0.8rem; font-weight: 650; color: var(--teal); white-space: nowrap; }
+.liq-path { font-size: 0.8rem; margin: 7px 0 3px; }
+.liq-note { font-size: 0.8rem; margin: 2px 0 10px; }
 .story { max-width: 88ch; }
 .story p { margin: 0 0 10px; }
 .story ul, .story ol { margin: 0 0 10px; padding-left: 1.25em; }
@@ -424,7 +445,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
             {% if liquidity.missing %}<span style="display:none">Missing: {{ liquidity.missing|join(', ') }}.</span>{% endif %}
           </div>
         </div>
-        <div class="sl"><a href="#macro">liquidity</a></div>
+        <div class="sl">{% if mode in ('local', 'public') and 'liquidity' in available_desks %}<a href="liquidity.html">liquidity →</a>{% else %}<a href="#macro">liquidity</a>{% endif %}</div>
       </div>
       {% endif %}
       {% if liquidity and liquidity.curve_regime %}
@@ -468,6 +489,48 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
     </div>
     {% endfor %}
   </div>
+  {% endif %}
+
+  {% if overview and overview.summary_paragraph %}
+  <div class="overview-note">
+    <div class="ov-k">Week in one paragraph</div>
+    <div>{{ overview.summary_paragraph }}</div>
+  </div>
+  {% endif %}
+
+  {% if mode in ('local', 'public') and (overview or available_desks) %}
+  {% set card_map = {} %}
+  {% if overview and overview.desk_cards %}
+    {% for dc in overview.desk_cards %}{% if dc.desk_id %}{% set _ = card_map.update({dc.desk_id: dc}) %}{% endif %}{% endfor %}
+  {% endif %}
+  <div class="desk-grid" aria-label="Six market desks">
+    {% for did in desk_ids %}
+    {% set dc = card_map.get(did) or {} %}
+    {% set has_page = did in available_desks %}
+    <a class="desk-card{% if has_page %} has-essay{% endif %}" href="{% if has_page %}{{ did }}.html{% else %}#{{ desk_meta[did].anchor }}{% endif %}">
+      <div>
+        <div class="dk-top">
+          <span>{{ desk_meta[did].title }}</span>
+          {% if dc.score_badge %}<span class="dk-badge">{{ dc.score_badge }}</span>{% elif dc.mode == 'quiet' %}<span class="dk-badge">quiet</span>{% endif %}
+        </div>
+        {% if dc.thesis_one_liner %}<div class="dk-title">{{ dc.thesis_one_liner }}</div>{% endif %}
+      </div>
+      <div class="dk-foot">{% if has_page %}Read desk essay →{% else %}Jump to section →{% endif %}</div>
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if weekly_playlist %}
+  <a class="playlist-bar" href="{{ weekly_playlist.url }}" rel="noopener noreferrer">
+    <span class="pl-badge" aria-hidden="true"><svg width="11" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1.2 10.6 6 2 10.8Z"/></svg></span>
+    <span class="pl-body">
+      <span class="pl-kicker">Video Briefings · {{ s.week }}</span>
+      <div class="pl-title">{{ weekly_playlist.title }}</div>
+      <div class="pl-meta">{% if weekly_playlist.desk_count < weekly_playlist.expected_count %}{{ weekly_playlist.desk_count }} of {{ weekly_playlist.expected_count }} published{% else %}Full weekly edition{% endif %}</div>
+    </span>
+    <span class="pl-cta">Watch playlist →</span>
+  </a>
   {% endif %}
 
   {{ story_html('brief') }}
@@ -660,7 +723,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
     </div>
   </div>
   {% if macro %}
-  <h3>Macro pulse</h3>
+  <h3 id="global-macro">Macro pulse</h3>
   <div class="scroll"><table>
     <thead><tr><th class="name">Indicator</th><th>Latest</th><th>Period</th><th>Prior</th><th>Δ</th><th>12-pt avg</th><th>3y spark</th></tr></thead>
     <tbody>{% for m in macro %}
@@ -670,11 +733,11 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
     {% endfor %}</tbody></table></div>
   {% endif %}
 
-  <h3>Rates &amp; credit</h3>
+  <h3 id="rates">Rates &amp; credit</h3>
   {{ itable([by_key.get('ust3m'), by_key.get('ust2'), by_key.get('ust5'), by_key.get('ust10'), by_key.get('ust30'), by_key.get('real10'), by_key.get('be10'), by_key.get('be5y5y'), by_key.get('tp10'), by_key.get('us2s10s'), by_key.get('bfly_2s5s10s'), by_key.get('sofr_effr'), by_key.get('ust2_effr'), by_key.get('ig_oas'), by_key.get('bb_oas'), by_key.get('hy_oas'), by_key.get('ccc_oas'), by_key.get('ccc_bb'), by_key.get('hy_ig_ratio')]|select|list, ['last','1w','1m','ytd']) }}
   <p class="kv"><span>10y 1W Δ: nominal <b>{{ s.decomp_10y.nominal_bp|chg('yield') }}</b></span>
     <span>= real <b>{{ s.decomp_10y.real_bp|chg('yield') }}</b></span><span>+ breakeven <b>{{ s.decomp_10y.breakeven_bp|chg('yield') }}</b></span></p>
-  <div class="grid2">{{ fig('curve') }}{{ fig('credit') }}</div>
+  <div class="grid2">{{ fig('curve') }}<div id="credit-vol" style="min-width:0">{{ fig('credit') }}</div></div>
   {{ pos_line('ust10_lev') }}
 
   {% if liquidity %}
@@ -685,36 +748,10 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
     {% if liquidity.curve_regime %}Curve: <span class="curve-badge{% if liquidity.curve_regime.inverted %} inv{% endif %}">{{ liquidity.curve_regime.label }}</span>
       <span class="muted">({{ liquidity.curve_regime.spread_bp|num(0) }} bp{% if liquidity.curve_regime.d3m_bp is not none %}, 3M {{ '%+.0f'|format(liquidity.curve_regime.d3m_bp) }} bp{% endif %})</span> · {% endif %}
     <span class="muted">{{ gloss('SOFR − IORB', 'Secured Overnight Financing Rate minus Interest on Reserve Balances (Fed floor)') }} · {{ gloss('SRF', 'NY Fed Standing Repo Facility overnight lending ops') }} · {{ gloss('ex-turn', 'Excludes month/quarter/year-end and corporate tax settlement dates') }} · {{ gloss('LCLoR', 'Lowest Comfortable Level of Reserves (~8–10% of nominal GDP benchmark band)') }}</span></p>
-  {% if sofr_rates %}
-  {% set sr = sofr_rates.latest if sofr_rates.latest is defined and sofr_rates.latest else sofr_rates %}
-  {% set sr_dt = sofr_rates.latest_date if sofr_rates.latest_date is defined else (sofr_rates.date if sofr_rates.date is defined else none) %}
-  <div class="kpi-row">
-    {% if sr.sofr_disp_bp is defined and sr.sofr_disp_bp is not none %}<span class="kpi"><span class="kl">{{ gloss('SOFR p99−p1', '99th minus 1st percentile overnight repo rate dispersion; ≥15 bp indicates collateral/dealer friction') }}</span><b>{{ sr.sofr_disp_bp|num(1) }} bp</b>{% if sr.disp_pctile_1y is defined and sr.disp_pctile_1y is not none %} <span class="muted">(p{{ sr.disp_pctile_1y|round|int }} 1y)</span>{% endif %}</span>{% endif %}
-    {% if sr.sofr_tgcr_bp is defined and sr.sofr_tgcr_bp is not none %}<span class="kpi"><span class="kl">{{ gloss('SOFR−TGCR', 'Broad GC + bilateral repo premium over tri-party general collateral rate') }}</span><b>{{ '%+.1f'|format(sr.sofr_tgcr_bp) }} bp</b></span>{% endif %}
-    {% if sr.iqr_bp is defined and sr.iqr_bp is not none %}<span class="kpi"><span class="kl">p75−p25</span><b>{{ sr.iqr_bp|num(1) }} bp</b></span>{% endif %}
-    {% if sr.sofr_vol_b is defined and sr.sofr_vol_b is not none %}<span class="kpi"><span class="kl">SOFR vol</span><b>${{ sr.sofr_vol_b|num(0) }}B</b></span>{% endif %}
-    {% if sr_dt %}<span class="kpi muted"><span class="kl">NY Fed</span>{{ sr_dt }}</span>{% endif %}
-  </div>
-  {% endif %}
-  {% if liquidity.signals %}
-  <div class="scroll"><table class="textcells">
-    <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>Flip trigger</th><th>Mechanism</th></tr></thead>
-    <tbody>
-    {% for g in liquidity.signals %}
-      <tr><td><b>{{ g.name }}</b></td><td>{{ g.reading }}{% if g.turn %}<span class="turn-badge" title="Balance-sheet window dressing or corporate tax/settlement day">{{ g.turn }}</span>{% endif %}</td>
-        <td><span class="st st-{{ g.status }}">{{ g.status|capitalize }}</span></td>
-        <td>{{ g.flip }}</td><td class="why">{{ g.why }}</td></tr>
-    {% endfor %}
-    </tbody></table></div>
-  {% else %}
-  <p class="placeholder">No liquidity feeds available for this week.</p>
-  {% endif %}
-  {% if liquidity.history_8w and (liquidity.history_8w|rejectattr('score', 'none')|list) %}
-  <p class="muted" style="font-size:0.8rem;margin:7px 0 3px">8-week score path: {% for h in liquidity.history_8w %}{{ h.week_end[5:] }} {{ '%+d'|format(h.score) if h.score is not none else 'n/a' }}{{ ', ' if not loop.last }}{% endfor %}.</p>
-  {% endif %}
-  {% if liquidity.signals %}
-  <p class="muted" style="font-size:0.8rem;margin:2px 0 10px">Two underlying factors: overnight repo price/quantity ({{ gloss('SOFR − IORB', 'Rate spread above Fed floor') }}, {{ gloss('SRF', 'Standing Repo Facility') }}) and H.4.1 balance-sheet supply (Reserves/GDP, {{ gloss('WALCL − WDTGAL − WLRRAL', 'Fed Total Assets minus Treasury General Account minus Reverse Repo facility, $T') }}). {{ liquidity.srf_note }}</p>
-  {% endif %}
+  {{ liq_kpi_row(sofr_rates) }}
+  {{ liq_signals_table(liquidity) }}
+  {{ liq_path_8w(liquidity) }}
+  {{ liq_two_factors_note(liquidity) }}
   <div class="grid2">{{ fig('funding') }}{{ fig('reserves_gdp') }}</div>
   {% if 'net_liquidity' in figs or 'curve_2s10s' in figs %}
   <details class="data"><summary>Underlying balance-sheet &amp; curve history (Net Liquidity, 2s10s)</summary>
@@ -777,7 +814,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 16px; }
   </div>
 
   {% if vol_context or 'vol_panel' in figs %}
-  <h3>Volatility surface &amp; {{ gloss('VRP', 'Variance Risk Premium: VIX minus SPX 20-day realized volatility') }}</h3>
+  <h3 id="vol-panel">Volatility surface &amp; {{ gloss('VRP', 'Variance Risk Premium: VIX minus SPX 20-day realized volatility') }}</h3>
   {% if vol_context %}
   {% set vg = vol_context.gauges if vol_context.gauges is defined and vol_context.gauges else {} %}
   <div class="kpi-row">

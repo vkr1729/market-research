@@ -1,0 +1,799 @@
+{#- Editorial desk essay template — v4.1 quiet modern-minimal light theme -#}
+{%- from "_macros.html.j2" import gloss, liq_kpi_row, liq_signals_table, liq_path_8w, liq_two_factors_note -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>{{ desk_title }} — {{ s.week }}</title>
+<style>
+@font-face {
+  font-family: "Noto Serif Display";
+  src: url("../fonts/NotoSerifDisplay-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif Display";
+  src: url("../fonts/NotoSerifDisplay-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("../fonts/NotoSerif-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("../fonts/NotoSerif-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("../fonts/NotoSerif-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Lato";
+  src: url("../fonts/Lato-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Lato";
+  src: url("../fonts/Lato-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Lato";
+  src: url("../fonts/Lato-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+:root {
+  color-scheme: light;
+  --canvas: #FAFAF8;
+  --surface: #F3F2EF;
+  --card: #FFFFFF;
+  --rule: #E2E0DB;
+  --ink: #1E2022;
+  --muted: #5C6166;
+  --accent: #3D4F44;
+  --deviation: #8C3B2B;
+  --deviation-tint: #F6ECE9;
+  --font-display: "Noto Serif Display", Georgia, "Iowan Old Style", "Lato", serif;
+  --font-serif: "Noto Serif", Georgia, "Iowan Old Style", "Lato", serif;
+  --font-sans: "Lato", system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+html { background: var(--canvas); color: var(--ink); scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.68;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--ink); text-decoration-color: var(--muted); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { color: var(--accent); text-decoration-color: var(--accent); }
+abbr.g { text-decoration: none; border-bottom: 1px dotted var(--muted); cursor: help; }
+sup.pre { font-family: var(--font-sans); font-size: 0.68em; font-weight: 700; color: var(--muted); margin-left: 1px; white-space: nowrap; }
+sup.pre--stale { color: var(--deviation); }
+
+.page {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 0 max(18px, env(safe-area-inset-left, 0px)) 64px max(18px, env(safe-area-inset-right, 0px));
+}
+.topbar {
+  border-bottom: 1px solid var(--rule);
+  padding: 14px 0 12px;
+  margin-bottom: 30px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+.desk-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.desk-nav a {
+  text-decoration: none;
+  color: var(--muted);
+  font-weight: 400;
+  padding: 3px 0;
+  border-bottom: 2px solid transparent;
+}
+.desk-nav a:hover { color: var(--accent); }
+.desk-nav a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 700;
+  border-bottom-color: var(--accent);
+}
+.desk-nav .brand-link {
+  color: var(--ink);
+  font-weight: 700;
+  margin-right: 6px;
+}
+.week-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.masthead {
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 22px;
+  margin-bottom: 26px;
+}
+.kicker {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.mode-pill {
+  border: 1px solid var(--muted);
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 3px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.9rem, 3.6vw, 2.65rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  margin: 0 0 12px;
+  color: var(--ink);
+}
+.deck {
+  font-family: var(--font-serif);
+  font-size: 1.1rem;
+  font-weight: 400;
+  line-height: 1.54;
+  color: var(--muted);
+  margin: 0 0 12px;
+  max-width: 66ch;
+}
+.data-dates {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.video-band {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin: 0 0 30px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  font-family: var(--font-sans);
+}
+.yt-facade {
+  position: relative;
+  width: 300px;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--ink);
+  border-radius: 5px;
+  overflow: hidden;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.yt-facade img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.yt-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 58px;
+  height: 42px;
+  border: 1px solid var(--canvas);
+  border-radius: 6px;
+  background: rgba(30, 32, 34, 0.86);
+  color: var(--canvas);
+  font-size: 18px;
+  cursor: pointer;
+}
+.video-meta .vm-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.video-meta .vm-title { font-family: var(--font-serif); font-size: 1rem; font-weight: 700; margin: 4px 0; color: var(--ink); }
+.video-meta .vm-note { font-size: 12px; color: var(--muted); }
+.video-stub {
+  border-left: 2px solid var(--muted);
+  padding-left: 12px;
+}
+
+.essay {
+  max-width: none;
+  margin: 0 0 32px;
+}
+.essay p {
+  max-width: 68ch;
+  margin: 0 0 18px;
+  text-align: left;
+}
+.sb-figure {
+  margin: 26px 0;
+  padding: 0;
+}
+.sb-figure svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.sb-figure figcaption {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.schematic-section {
+  margin: 30px 0;
+  padding: 20px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+.section-kicker {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 12px;
+}
+.schematic-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 6px;
+}
+.schematic-scroll svg {
+  display: block;
+  min-width: 680px;
+  width: 100%;
+  height: auto;
+}
+.schematic-scroll svg.desk-schematic-svg--simple-flow {
+  min-width: 0;
+}
+.schematic-scroll-cue {
+  display: none;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: var(--muted);
+  margin: 4px 0 0;
+}
+.schematic-mobile { display: none; }
+.schematic-mobile svg { display: block; width: 100%; height: auto; }
+.schematic-caption {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--ink);
+  margin: 12px 0 4px;
+  font-weight: 700;
+}
+.schematic-source {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0;
+}
+.schematic-warn {
+  background: var(--deviation-tint);
+  border-left: 2px solid var(--deviation);
+  padding: 10px 14px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--deviation);
+}
+
+@keyframes sfCardHighlight {
+  0%, 100% { opacity: 0.88; }
+  12%, 26% { opacity: 1; }
+  40% { opacity: 0.88; }
+}
+.simple-flow-card {
+  animation: sfCardHighlight 14.4s ease-in-out infinite;
+}
+.simple-flow-card--0 { animation-delay: 0s; }
+.simple-flow-card--1 { animation-delay: 3.6s; }
+.simple-flow-card--2 { animation-delay: 7.2s; }
+.simple-flow-card--3 { animation-delay: 10.8s; }
+
+.charts-section { margin: 28px 0 32px; }
+.chart-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+.chart-card {
+  margin: 0;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 14px 16px 12px;
+  min-width: 0;
+}
+.chart-card figcaption {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0 0 6px;
+}
+.chart { width: 100%; min-height: 260px; }
+.chart-takeaway {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--muted);
+  margin: 6px 0 0;
+  font-style: italic;
+}
+
+details.data {
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  padding: 14px 0;
+  margin: 26px 0;
+  font-family: var(--font-sans);
+}
+details.data > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink);
+  list-style-position: inside;
+}
+details.data h3 {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  margin: 18px 0 8px;
+}
+.internal-score {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 12px 0 4px;
+  padding: 6px 12px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.internal-score .is-label { color: var(--muted); }
+.internal-score .is-value { font-weight: 700; color: var(--ink); }
+.internal-score .is-meta { color: var(--muted); font-size: 12px; }
+.score-delta {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.badge-rubric {
+  margin: 4px 0 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sources-section {
+  border-top: 1px solid var(--rule);
+  margin: 26px 0 8px;
+  padding-top: 16px;
+  font-family: var(--font-sans);
+}
+.sources-section h3 {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+.kpi-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 12px;
+  font-variant-numeric: tabular-nums;
+}
+.kpi {
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+.kpi .kl { color: var(--muted); margin-right: 5px; }
+.kpi b { font-weight: 700; color: var(--ink); }
+.scroll { overflow-x: auto; max-width: 100%; }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+th, td {
+  padding: 7px 9px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--rule);
+}
+th {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--muted);
+}
+td.why { color: var(--muted); font-size: 12px; }
+.st {
+  display: inline-block;
+  border-radius: 3px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid var(--muted);
+}
+.st-supportive { color: var(--accent); border-color: var(--accent); background: var(--card); }
+.st-neutral { color: var(--muted); border-color: var(--muted); background: var(--surface); }
+.st-caution { color: var(--deviation); border-color: var(--deviation); background: var(--deviation-tint); }
+.turn-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--muted);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+.liq-path, .liq-note, .muted { color: var(--muted); font-size: 12px; }
+.placeholder { color: var(--muted); font-style: italic; font-size: 13px; }
+.source-list { padding-left: 18px; margin: 6px 0 0; font-size: 13px; }
+.source-list li { margin-bottom: 4px; }
+
+footer {
+  margin-top: 22px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+@media (max-width: 760px) {
+  .desk-body { display: flex; flex-direction: column; }
+  .essay { display: contents; }
+  .essay > .essay-lede { order: 1; }
+  .video-band { order: 2; margin: 4px 0 22px; }
+  .essay > :not(.essay-lede) { order: 3; }
+  .schematic-desktop--simple-flow { display: none; }
+  .schematic-mobile--simple-flow { display: block; }
+}
+@media (max-width: 640px) {
+  body { font-size: 16px; }
+  .schematic-desktop { display: none; }
+  .schematic-mobile { display: block; }
+  .schematic-scroll-cue { display: block; }
+  .chart-grid { grid-template-columns: minmax(0, 1fr); }
+  .yt-facade { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .simple-flow-card { animation: none !important; opacity: 1 !important; }
+  .flow-dot { display: none !important; }
+}
+@media print {
+  @page { margin: 12mm; }
+  * { color-adjust: exact; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { background: #FAFAF8; color: #1E2022; font-size: 10pt; line-height: 1.48; }
+  .topbar, .yt-play, .schematic-scroll-cue, .flow-dot { display: none !important; }
+  .simple-flow-card { animation: none !important; opacity: 1 !important; }
+  .schematic-desktop { display: block !important; }
+  .schematic-mobile { display: none !important; }
+  .schematic-scroll { overflow: visible; }
+  .schematic-scroll svg { min-width: 0; width: 100%; }
+  .chart-card, .schematic-section, .video-band, .pullquote { break-inside: avoid; page-break-inside: avoid; }
+  .scroll { overflow: visible; }
+  details.data > summary { margin-bottom: 8px; }
+  a { color: #1E2022; text-decoration: none; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <nav class="desk-nav" aria-label="Desk navigation">
+      <a class="brand-link" href="dashboard.html">Overview</a>
+      {% for did in desk_ids %}
+      <a href="{% if did in available_desks %}{{ did }}.html{% else %}dashboard.html#{{ desk_meta[did].anchor }}{% endif %}"{% if did == desk_id %} aria-current="page"{% endif %}>{{ desk_meta[did].title }}</a>
+      {% endfor %}
+    </nav>
+    <div class="week-nav">
+      {% if prev_week %}<a href="{{ prev_week_href }}">← {{ prev_week }}</a>{% endif %}
+      <a href="{{ archive_href }}">Archive</a>
+      {% if mode == 'local' and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
+      {% if next_week %}<a href="{{ next_week_href }}">{{ next_week }} →</a>{% endif %}
+      <span>{{ s.week }} · as of {{ s.asof }}</span>
+    </div>
+  </header>
+
+  <main>
+    <div class="masthead">
+      <div class="kicker">
+        <span>{{ desk_title }} Desk</span>
+        {% if desk.mode == 'quiet' %}<span class="mode-pill">Quiet Brief</span>{% endif %}
+      </div>
+      <h1>{{ desk.thesis_headline or desk_title }}</h1>
+      {% if desk.deck %}<p class="deck">{{ desk.deck|gdp_q }}</p>{% endif %}
+      {%- set dates_ns = namespace(items=[]) -%}
+      {%- set dates_line = desk.data_dates_line if desk.data_dates_line is defined and desk.data_dates_line else '' -%}
+      {%- if not dates_line and desk.meta_badges -%}
+        {%- for b in desk.meta_badges -%}
+          {%- if b.as_of and b.as_of != s.week and b.as_of not in dates_ns.items -%}
+            {%- set dates_ns.items = dates_ns.items + [b.as_of] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- set dates_line = dates_ns.items|join(' · ') -%}
+      {%- endif -%}
+      <p class="data-dates">{{ (dates_line|gdp_q) if dates_line else 'Week ending ' ~ s.asof }}</p>
+    </div>
+
+    <div class="desk-body">
+    <section class="video-band" aria-label="Video companion">
+      {% if desk_video %}
+      {% set vthumb = desk_video.thumb_local_rel if mode == 'local' else desk_video.thumb_public_rel %}
+      <div class="yt-facade" id="yt-facade" data-yt-id="{{ desk_video.video_id }}" data-yt-title="{{ desk_video.title }}">
+        {% if vthumb %}<img src="{{ vthumb }}" alt="{{ desk_video.title }}">{% endif %}
+        <button type="button" class="yt-play" aria-label="Play {{ desk_video.title }}">▶</button>
+      </div>
+      <div class="video-meta">
+        <div class="vm-kicker">Video Briefing{% if mode == 'local' and desk_video.privacy_actual == 'unlisted' %} · Unlisted Preview{% endif %}</div>
+        <div class="vm-title">{{ desk_video.title }}</div>
+        <a href="{{ desk_video.url }}" rel="noopener noreferrer">Open on YouTube →</a>
+      </div>
+      {% else %}
+      <div class="video-meta video-stub">
+        <div class="vm-kicker">Video Briefing · Unpublished</div>
+        <div class="vm-title">{{ (desk.video.selected_title if desk.video is defined and desk.video and desk.video.selected_title else desk_title ~ ' companion essay') }}</div>
+        <div class="vm-note">Video edition pending publication. Written essay and charts below carry the full analysis.</div>
+      </div>
+      {% endif %}
+    </section>
+
+    <article class="essay">
+      {% set paras = desk.essay_paragraphs or [] %}
+      {% for p in paras %}
+        {% set ptext = p.text if p is mapping else p %}
+        <p{% if loop.first %} class="essay-lede"{% endif %}>{{ ptext|gdp_q }}</p>
+        {% if desk_svgs and loop.index0 < desk_svgs|length %}
+          {% set svg_item = desk_svgs[loop.index0] %}
+          <figure class="sb-figure" data-scene-id="{{ svg_item.id }}">{{ svg_item.svg|safe }}</figure>
+        {% endif %}
+      {% endfor %}
+      {% if desk_svgs and paras|length < desk_svgs|length %}
+        {% for svg_item in desk_svgs[paras|length:] %}
+        <figure class="sb-figure" data-scene-id="{{ svg_item.id }}">{{ svg_item.svg|safe }}</figure>
+        {% endfor %}
+      {% endif %}
+    </article>
+    </div>
+
+    {% if not desk_svgs and (schematic_desktop_svg or schematic_warnings) %}
+    {% set is_simple_flow = (desk_schematic.archetype == 'simple_flow') %}
+    <section class="schematic-section" aria-label="Diagram">
+      {% if schematic_desktop_svg %}
+      <div class="schematic-desktop{% if is_simple_flow %} schematic-desktop--simple-flow{% endif %}">
+        <div class="schematic-scroll">{{ schematic_desktop_svg|safe }}</div>
+        {% if not is_simple_flow %}<p class="schematic-scroll-cue">Scroll sideways to view full diagram.</p>{% endif %}
+      </div>
+      {% if schematic_mobile_svg %}
+      <div class="schematic-mobile{% if is_simple_flow %} schematic-mobile--simple-flow{% endif %}">{{ schematic_mobile_svg|safe }}</div>
+      {% endif %}
+      {% if desk_schematic.caption %}<p class="schematic-caption">{{ desk_schematic.caption|gdp_q }}</p>{% endif %}
+      {% if desk_schematic.source_note %}<p class="schematic-source">{{ desk_schematic.source_note|gdp_q }}</p>{% endif %}
+      {% else %}
+      <p class="schematic-warn">Diagram unavailable: {{ schematic_warnings|join('; ') }}</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if desk_charts %}
+    <section class="charts-section" aria-label="Key charts">
+      <p class="section-kicker">Evidence</p>
+      <div class="chart-grid">
+        {% for c in desk_charts %}
+        <figure class="chart-card">
+          <figcaption>{{ c.title }}</figcaption>
+          <div class="chart" data-fig="{{ c.id }}"></div>
+          {% if c.takeaway %}<p class="chart-takeaway">{{ c.takeaway }}</p>{% endif %}
+        </figure>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    <details class="data">
+      <summary>Reference Tables &amp; Internal Score</summary>
+
+      {% if desk_id == 'liquidity' and liquidity %}
+      {% if liquidity.score is defined and liquidity.score is not none %}
+      <div class="internal-score">
+        <span class="is-label">Liquidity Score:</span>
+        <strong class="is-value">{{ '%+d'|format(liquidity.score) if liquidity.score != 0 else '0' }}/{{ liquidity.max if liquidity.max is defined and liquidity.max else 4 }}</strong>
+        {% if liquidity.label %}<span class="is-meta">{{ liquidity.label }}</span>{% endif %}
+      </div>
+      {% endif %}
+      {% if desk.score_delta_note is defined and desk.score_delta_note %}
+      <p class="score-delta">{{ desk.score_delta_note|gdp_q }}</p>
+      {% endif %}
+      <p class="badge-rubric">Calibration: ● Normal (&lt; p60) · ◐ Mild drift (p60–p90) · ▲ Deviation (&gt; p90 or beyond trigger)</p>
+      <h3>Liquidity &amp; Funding Readings</h3>
+      {{ liq_kpi_row(sofr_rates) }}
+      {{ liq_signals_table(liquidity) }}
+      {{ liq_path_8w(liquidity) }}
+      {{ liq_two_factors_note(liquidity) }}
+      {% if extra_desk_charts %}
+      <div class="chart-grid" style="margin-top:12px">
+        {% for c in extra_desk_charts %}
+        <figure class="chart-card">
+          <figcaption>{{ c.title }}</figcaption>
+          <div class="chart" data-fig="{{ c.id }}"></div>
+        </figure>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% endif %}
+    </details>
+
+    {% if desk_sources %}
+    <section class="sources-section" aria-label="Sources">
+      <h3>Sources</h3>
+      <ul class="source-list">
+        {% for src in desk_sources %}
+        <li>{% if src.url %}<a href="{{ src.url }}" rel="noopener noreferrer">{{ src.name }}</a>{% else %}{{ src.name }}{% endif %}{% if src.as_of %} <span class="muted">({{ src.as_of }})</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
+    <footer>
+      <span>Edition: {{ edition_date or s.generated_at }} · Data through {{ data_through or s.asof }}</span>
+      <a href="dashboard.html">Overview</a>
+      <a href="{{ archive_href }}">Archive</a>
+    </footer>
+  </main>
+</div>
+
+{% for id, f in desk_figs.items() %}<script type="application/json" id="fig-{{ id }}">{{ f|safe }}</script>
+{% endfor %}
+{% if desk_figs %}
+<script src="{{ plotly_url }}" integrity="{{ plotly_sri }}" crossorigin="anonymous"></script>
+<script>
+(function () {
+  var nodes = document.querySelectorAll("[data-fig]");
+  if (!window.Plotly) {
+    nodes.forEach(function (el) { el.textContent = "Charts need an internet connection to load plotly.js."; el.className += " placeholder"; });
+    return;
+  }
+  function draw(el) {
+    if (el.dataset.drawn) return;
+    var scriptEl = document.getElementById("fig-" + el.dataset.fig);
+    if (!scriptEl) return;
+    var fig = JSON.parse(scriptEl.textContent);
+    if (!el.clientWidth) return;
+    el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
+    var layout = Object.assign({}, fig.layout || {});
+    if (el.clientWidth < 520 && layout.margin) {
+      layout.margin = Object.assign({}, layout.margin, {
+        l: Math.min(layout.margin.l || 48, 46),
+        r: Math.max(layout.margin.r || 58, 58)
+      });
+    }
+    Plotly.newPlot(el, fig.data, layout, { responsive: true, displayModeBar: false });
+    el.dataset.drawn = "1";
+  }
+  nodes.forEach(draw);
+  document.querySelectorAll("details.data").forEach(function (d) {
+    d.addEventListener("toggle", function () { if (d.open) d.querySelectorAll("[data-fig]").forEach(draw); });
+  });
+  var savedOpen = [];
+  window.addEventListener("beforeprint", function () {
+    savedOpen = [];
+    document.querySelectorAll("details.data").forEach(function (d) {
+      savedOpen.push([d, d.open]);
+      d.open = true;
+    });
+    document.querySelectorAll("[data-fig]").forEach(draw);
+  });
+  window.addEventListener("afterprint", function () {
+    savedOpen.forEach(function (pair) { pair[0].open = pair[1]; });
+    savedOpen = [];
+  });
+})();
+</script>
+{% endif %}
+{% if desk_video %}
+<script>
+(function () {
+  var el = document.getElementById("yt-facade");
+  if (!el) return;
+  el.addEventListener("click", function () {
+    var id = el.getAttribute("data-yt-id");
+    if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) return;
+    var f = document.createElement("iframe");
+    f.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(id) + "?autoplay=1&rel=0";
+    f.title = el.getAttribute("data-yt-title") || "Desk Video Briefing";
+    f.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
+    f.allowFullscreen = true;
+    f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+    f.style.cssText = "width:100%;height:100%;border:0";
+    el.textContent = "";
+    el.appendChild(f);
+  });
+})();
+</script>
+{% endif %}
+</body>
+</html>

@@ -8,6 +8,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG_PATH = ROOT / "config" / "video.toml"
+DESK_IDS: tuple[str, ...] = (
+    "equities",
+    "rates",
+    "credit-vol",
+    "liquidity",
+    "gold-metals",
+    "global-macro",
+)
+DESK_LABELS: dict[str, str] = {
+    "equities": "Equities",
+    "rates": "Rates",
+    "credit-vol": "Credit & Vol",
+    "liquidity": "Liquidity & Funding",
+    "gold-metals": "Gold & Metals",
+    "global-macro": "Global & Macro",
+}
 
 
 @dataclass(frozen=True)
@@ -49,6 +65,38 @@ class VoicesConfig:
     skeptic: str = "Kore"
     strategist_style: str = ""
     skeptic_style: str = ""
+    narrator: str = "Kore"
+    narrator_style: str = ""
+    narrator_language_code: str = ""
+
+
+@dataclass(frozen=True)
+class DeskEpisodeConfig:
+    veo_model: str = "veo-3.1-lite-generate-001"
+    min_words: int = 300
+    max_words: int = 375
+    prose_light_min_words: int = 480
+    prose_light_max_words: int = 560
+    quiet_min_words: int = 115
+    quiet_max_words: int = 145
+    turn_max_words: int = 95
+    spoken_turn_warn_words: int = 75
+    max_figures_per_beat_warn: int = 4
+    max_figures_per_beat_error: int = 7
+    max_figures_per_episode_warn: int = 14
+    max_figures_per_episode_error: int = 20
+    max_dates_per_beat_warn: int = 2
+    desk_title_max_chars: int = 90
+    pause_same_speaker_ms: int = 600
+    pause_turn_handoff_ms: int = 800
+    pause_act_break_ms: int = 1500
+    end_slate_hold_ms: int = 6000
+    sfx_style: str = "paper_tick"
+    ambient_bed: bool = True
+    embed_unlisted: bool = False
+    estimated_wpm: float = 122.0
+    atempo: float = 1.0
+    max_tts_calls_per_run: int = 60
 
 
 @dataclass(frozen=True)
@@ -80,6 +128,7 @@ class CacheConfig:
     tts_cache_dir: str = ".cache/video_assets/tts"
     veo_cache_dir: str = ".cache/video_assets/veo"
     backdrop_cache_dir: str = ".cache/video_assets/backdrops"
+    playlist_registry_path: str = ".cache/video_assets/youtube_playlists.json"
 
 
 @dataclass(frozen=True)
@@ -100,6 +149,7 @@ class VideoConfig:
     cache: CacheConfig
     youtube: YouTubeConfig
     gcp_profiles: tuple[GcpProfile, ...]
+    desk_episode: DeskEpisodeConfig = field(default_factory=DeskEpisodeConfig)
 
 
 def load_video_config(path: Path | None = None) -> VideoConfig:
@@ -116,4 +166,5 @@ def load_video_config(path: Path | None = None) -> VideoConfig:
         cache=CacheConfig(**raw.get("cache", {})),
         youtube=YouTubeConfig(**raw.get("youtube", {})),
         gcp_profiles=profiles,
+        desk_episode=DeskEpisodeConfig(**raw.get("desk_episode", {})),
     )

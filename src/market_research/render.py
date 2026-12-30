@@ -24,20 +24,75 @@ import nh3
 import pandas as pd
 from jinja2 import Environment, FileSystemLoader, Undefined, select_autoescape
 
-from . import analytics, charts, forecast, storymap
+from . import analytics, charts, forecast, schematic, storymap
 
 SCORECARD = ["spx", "nifty", "ndx", "gold", "gdx", "ust10", "ust2", "dxy", "vix", "hy_oas"]
 MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"  # pinned; artifacts render natively
 MERMAID_SRI = "sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I"
 WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,64}$")
+SVG_ID_RE = re.compile(r"^[a-z0-9_]+$")
+_UNSAFE_SVG_RE = re.compile(r"<\s*(?:script|style|foreignobject)\b|javascript:|xlink:href|\bon[a-z]+\s*=", re.IGNORECASE)
+_GDP_STAMP_INLINE_RE = re.compile(
+    r"(?i)(\bgdp\b[\s:(]{1,3})(\d{4})-(01|04|07|10)-01\b|\b(\d{4})-(01|04|07|10)-01(?=\s+(?:gdp|stamp)\b)"
+)
+_GDP_QUARTER_MAP = {"01": "Q1", "04": "Q2", "07": "Q3", "10": "Q4"}
+PLAYLIST_URL_PREFIX = "https://www.youtube.com/playlist?list="
 PUBLIC_THUMB_MAX_BYTES = 200_000
+DESK_IDS: tuple[str, ...] = ("equities", "rates", "credit-vol", "liquidity", "gold-metals", "global-macro")
+DESK_ALLOWLIST: frozenset[str] = frozenset(DESK_IDS)
+DESK_ID_RE = re.compile(r"^[a-z0-9-]+$")
+DESK_META: dict[str, dict[str, str]] = {
+    "equities": {"title": "Equities", "anchor": "equities"},
+    "rates": {"title": "Rates", "anchor": "rates"},
+    "credit-vol": {"title": "Credit & Vol", "anchor": "credit-vol"},
+    "liquidity": {"title": "Liquidity & Funding", "anchor": "macro"},
+    "gold-metals": {"title": "Gold & Metals", "anchor": "metals"},
+    "global-macro": {"title": "Global & Macro", "anchor": "global-macro"},
+}
+DESK_CHART_ALIASES: dict[str, str] = {
+    "sofr_iorb": "funding",
+    "sofr": "funding",
+    "srf": "funding",
+    "curve_2s10s": "curve_2s10s",
+}
+FONTS_DIR_NAME = "fonts"
+FONT_EXTS = frozenset({".woff2", ".ttf"})
 logger = logging.getLogger(__name__)
 
 
-def load_published_video(week_dir: Path) -> dict | None:
-    """Safely load `<week_dir>/video/published.json`, skipping corrupt, invalid, or private entries."""
-    pub_path = week_dir / "video" / "published.json"
+def is_valid_desk_id(desk_id: str) -> bool:
+    """Return True iff `desk_id` matches the strict 6-desk slug allowlist."""
+    return bool(isinstance(desk_id, str) and DESK_ID_RE.fullmatch(desk_id) and desk_id in DESK_ALLOWLIST)
+
+
+def load_published_video(
+    week_dir: Path,
+    *,
+    desk_id: str | None = None,
+    embed_unlisted: bool = True,
+) -> dict | None:
+    """Safely load weekly or desk `published.json`, skipping corrupt, invalid, or restricted entries.
+
+    Legacy weekly calls omit `desk_id` and keep `embed_unlisted=True`.
+    Public desk editions pass `desk_id=<slug>, embed_unlisted=False` so only `public` videos embed.
+    """
+    if desk_id is not None:
+        if not is_valid_desk_id(desk_id):
+            logger.warning("Ignoring invalid desk_id %r for published video lookup", desk_id)
+            return None
+        vdir = week_dir / "video" / "desks" / desk_id
+        thumb_local_rel = f"video/desks/{desk_id}/video_thumb.jpg"
+        thumb_public_rel = f"video_thumb_{desk_id}.jpg"
+        default_title = f"{week_dir.name} {DESK_META[desk_id]['title']} Briefing"
+    else:
+        vdir = week_dir / "video"
+        thumb_local_rel = "video/video_thumb.jpg"
+        thumb_public_rel = "video_thumb.jpg"
+        default_title = f"{week_dir.name} Video Briefing"
+
+    pub_path = vdir / "published.json"
     if not pub_path.exists():
         return None
     try:
@@ -48,23 +103,171 @@ def load_published_video(week_dir: Path) -> dict | None:
     if not isinstance(pv, dict):
         logger.warning("Ignoring non-object %s", pub_path)
         return None
-    if pv.get("privacy_actual") == "private":
+    privacy = str(pv.get("privacy_actual") or "")
+    if privacy == "private":
         logger.warning("Skipping private YouTube video in %s", pub_path)
+        return None
+    if not embed_unlisted and privacy != "public":
+        logger.warning("Skipping non-public YouTube video (%r) in %s", privacy or "missing", pub_path)
         return None
     vid = str(pv.get("video_id", ""))
     if not VIDEO_ID_RE.fullmatch(vid):
         logger.warning("Ignoring invalid YouTube video_id %r in %s", vid, pub_path)
         return None
-    thumb_path = week_dir / "video" / "video_thumb.jpg"
+    thumb_path = vdir / "video_thumb.jpg"
     has_thumb = thumb_path.exists()
     public_thumb = has_thumb and thumb_path.stat().st_size <= PUBLIC_THUMB_MAX_BYTES
     return {
         "video_id": vid,
         "url": safe_http_url(f"https://www.youtube.com/watch?v={vid}"),
-        "title": str(pv.get("title") or f"{week_dir.name} Video Briefing"),
-        "thumb_local_rel": "video/video_thumb.jpg" if has_thumb else "",
-        "thumb_public_rel": "video_thumb.jpg" if public_thumb else "",
+        "title": str(pv.get("title") or default_title),
+        "privacy_actual": privacy,
+        "thumb_local_rel": thumb_local_rel if has_thumb else "",
+        "thumb_public_rel": thumb_public_rel if public_thumb else "",
     }
+
+
+def _load_weekly_playlist(week_dir: Path) -> dict | None:
+    """Safely load `<week_dir>/video/weekly_playlist.json`, skipping invalid or empty entries."""
+    pl_path = week_dir / "video" / "weekly_playlist.json"
+    if not pl_path.exists():
+        return None
+    try:
+        raw = json.loads(pl_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Ignoring unreadable/corrupt %s: %s", pl_path, exc)
+        return None
+    if not isinstance(raw, dict):
+        logger.warning("Ignoring non-object %s", pl_path)
+        return None
+    pid = raw.get("playlist_id")
+    if not isinstance(pid, str) or not PLAYLIST_ID_RE.fullmatch(pid):
+        logger.warning("Ignoring invalid playlist_id %r in %s", pid, pl_path)
+        return None
+    url = safe_http_url(raw.get("url"))
+    if not url or not url.startswith(PLAYLIST_URL_PREFIX) or any(ch in url for ch in ('"', "'", "<", ">")):
+        logger.warning("Ignoring invalid playlist url %r in %s", raw.get("url"), pl_path)
+        return None
+    vids = raw.get("video_ids")
+    if not isinstance(vids, list) or not all(isinstance(v, str) and VIDEO_ID_RE.fullmatch(v) for v in vids):
+        logger.warning("Ignoring invalid video_ids in %s", pl_path)
+        return None
+    desk_count = raw.get("desk_count")
+    expected_count = raw.get("expected_count")
+    if isinstance(desk_count, bool) or not isinstance(desk_count, int) or desk_count < 0:
+        logger.warning("Ignoring invalid desk_count %r in %s", desk_count, pl_path)
+        return None
+    if isinstance(expected_count, bool) or not isinstance(expected_count, int) or expected_count < 1:
+        logger.warning("Ignoring invalid expected_count %r in %s", expected_count, pl_path)
+        return None
+    if not vids or desk_count == 0:
+        return None
+    if desk_count != len(vids):
+        logger.warning("Ignoring mismatched desk_count (%d != %d video_ids) in %s", desk_count, len(vids), pl_path)
+        return None
+    title_raw = raw.get("title")
+    title = str(title_raw).strip() if isinstance(title_raw, str) and title_raw.strip() else f"All {expected_count} Desks · {week_dir.name}"
+    return {
+        "week": str(raw.get("week") or week_dir.name),
+        "playlist_id": pid,
+        "url": url,
+        "title": title,
+        "video_ids": list(vids),
+        "desk_count": desk_count,
+        "expected_count": expected_count,
+        "updated_at": str(raw.get("updated_at") or ""),
+    }
+
+
+def _load_desk_svgs(week_dir: Path, desk_id: str, storyboard: dict | None = None) -> list[dict]:
+    """Safely load inline storyboard SVGs from `video/desks/<desk>/svgs/*.svg`."""
+    if not is_valid_desk_id(desk_id):
+        return []
+    svg_dir = week_dir / "video" / "desks" / desk_id / "svgs"
+    if not svg_dir.is_dir():
+        return []
+
+    scenes_meta: list[dict] = []
+    if isinstance(storyboard, dict) and isinstance(storyboard.get("scenes"), list):
+        for sc in storyboard["scenes"]:
+            if not isinstance(sc, dict) or not sc.get("blog_embed"):
+                continue
+            sid = sc.get("id")
+            if isinstance(sid, str) and SVG_ID_RE.fullmatch(sid):
+                scenes_meta.append(sc)
+    else:
+        for fp in sorted(svg_dir.glob("*.svg")):
+            if fp.is_file() and not fp.is_symlink() and SVG_ID_RE.fullmatch(fp.stem):
+                scenes_meta.append({"id": fp.stem})
+
+    out: list[dict] = []
+    for sc in scenes_meta:
+        sid = str(sc["id"])
+        fp = svg_dir / f"{sid}.svg"
+        if not fp.is_file() or fp.is_symlink():
+            continue
+        try:
+            raw = fp.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            logger.warning("Ignoring unreadable SVG %s: %s", fp, exc)
+            continue
+        if not (raw.startswith("<svg ") or raw.startswith("<svg>")) or not raw.endswith("</svg>"):
+            logger.warning("Ignoring non-SVG content in %s", fp)
+            continue
+        if _UNSAFE_SVG_RE.search(raw):
+            logger.warning("Ignoring unsafe SVG content in %s", fp)
+            continue
+        out.append({
+            "id": sid,
+            "svg": raw,
+            "headline": str(sc.get("headline") or ""),
+            "chapter": str(sc.get("chapter") or ""),
+            "archetype": str(sc.get("archetype") or ""),
+        })
+    return out
+
+
+def fmt_gdp_quarter(val) -> str:
+    """Replace BEA quarter-start stamps only in explicit GDP context (`GDP 2026-07-01` -> `GDP Q3 2026`)."""
+    if val is None or isinstance(val, Undefined):
+        return ""
+
+    def _sub(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            return f"{m.group(1)}{_GDP_QUARTER_MAP[m.group(3)]} {m.group(2)}"
+        return f"{_GDP_QUARTER_MAP[m.group(5)]} {m.group(4)}"
+
+    return _GDP_STAMP_INLINE_RE.sub(_sub, str(val))
+
+
+def _fmt_short_date(raw: str | None) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    head = raw.strip()[:10]
+    try:
+        dt = pd.Timestamp(head)
+        return f"{dt:%b} {dt.day}, {dt.year}"
+    except (ValueError, TypeError):
+        return head
+
+
+def load_desk_editions(week_dir: Path) -> dict[str, dict]:
+    """Load allowlisted `desks/<desk_id>.json` files from `week_dir`."""
+    desks_dir = week_dir / "desks"
+    if not desks_dir.is_dir():
+        return {}
+    out: dict[str, dict] = {}
+    for did in DESK_IDS:
+        data = read_json(desks_dir / f"{did}.json")
+        if isinstance(data, dict):
+            out[did] = data
+    return out
+
+
+def load_overview(week_dir: Path) -> dict | None:
+    """Load `<week_dir>/overview.json` if present and valid."""
+    data = read_json(week_dir / "overview.json")
+    return data if isinstance(data, dict) else None
 
 ALLOWED_MD_TAGS = {
     "p", "br", "hr", "strong", "b", "em", "i", "code", "pre", "blockquote",
@@ -502,7 +705,7 @@ def list_weeks(reports: Path) -> list[str]:
 
 def read_json(path: Path, default=None):
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return default
 
@@ -520,6 +723,7 @@ def week_summary(week_dir: Path) -> dict:
         "spx_1w": by_key.get("spx", {}).get("chg_1w"), "gold_1w": by_key.get("gold", {}).get("chg_1w"),
         "ust10_1w": by_key.get("ust10", {}).get("chg_1w"),
         "deepdive": secs.get("deepdive", {}).get("heading", "").split(":", 1)[-1].strip(),
+        "weekly_playlist": _load_weekly_playlist(week_dir),
     }
 
 
@@ -585,12 +789,21 @@ def minutes(words: int, charts_n: int = 0, tables_n: int = 0) -> int:
     return max(1, round(words / 180 + charts_n * 1.2 + tables_n * 1.5))
 
 
-def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | None = None):
-    """Build Jinja template, serialized charts, and context dict for a week directory."""
-    snapshot = json.loads((week_dir / "snapshot.json").read_text())
+def _make_template_env(template_dir: Path) -> Environment:
+    env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "j2"]))
+    env.filters.update(level=fmt_level, chg=fmt_chg, cls=chg_class, z=fmt_z, pct=fmt_pct, num=fmt_num,
+                       wlevel=fmt_watch_level, dist=fmt_distance, trend=trend_tag, sortnum=sort_key_num,
+                       gdp_q=fmt_gdp_quarter)
+    env.globals.update(figure=figure_html, titles=CHART_TITLES, spark_svg=sparkline)
+    return env
+
+
+def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None = None):
+    """Build template, serialized charts, context, snapshot, raw figs, and desk editions for a week."""
+    snapshot = json.loads((week_dir / "snapshot.json").read_text(encoding="utf-8"))
     weekly = pd.read_csv(week_dir / "weekly_closes.csv", index_col=0, parse_dates=True)
     narrative_path = week_dir / "narrative.md"
-    text = narrative_path.read_text() if narrative_path.exists() else ""
+    text = narrative_path.read_text(encoding="utf-8") if narrative_path.exists() else ""
 
     rows = snapshot["instruments"]
     by_key = {r["key"]: r for r in rows}
@@ -684,23 +897,25 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
         "calendar": minutes(story.words("calendar"), 0, 1),
     }
 
-    env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "j2"]))
-    env.filters.update(level=fmt_level, chg=fmt_chg, cls=chg_class, z=fmt_z, pct=fmt_pct, num=fmt_num,
-                       wlevel=fmt_watch_level, dist=fmt_distance, trend=trend_tag, sortnum=sort_key_num)
-    env.globals.update(figure=figure_html, titles=CHART_TITLES, spark_svg=sparkline)
+    env = _make_template_env(template_dir)
     tpl = env.get_template("dashboard.html.j2")
 
     spark = {}
     for k in wl.get("featured", []):
         if k in weekly:
             spark[k] = sparkline(list(weekly[k].dropna().tail(26)))
-    playbook_html = md_html(playbook.read_text()) if playbook and playbook.exists() else ""
+    playbook_html = md_html(playbook.read_text(encoding="utf-8")) if playbook and playbook.exists() else ""
 
     published_video = load_published_video(week_dir)
+    weekly_playlist = _load_weekly_playlist(week_dir)
+    desk_editions = load_desk_editions(week_dir)
+    available_desks = [d for d in DESK_IDS if d in desk_editions]
+    overview = load_overview(week_dir)
 
     ctx = dict(
         s=snapshot, groups=groups, group_labels=snapshot["groups"]["labels"], group_order=snapshot["groups"]["order"],
-        published_video=published_video,
+        published_video=published_video, weekly_playlist=weekly_playlist,
+        available_desks=available_desks, desk_ids=DESK_IDS, desk_meta=DESK_META, overview=overview,
         by_key=by_key, units=units,
         scorecard=[by_key[k] for k in SCORECARD if k in by_key],
         scorecard_matrix=_scorecard_matrix(SCORECARD, by_key, weekly),
@@ -738,12 +953,141 @@ def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | Non
     )
     serialize_ids = builtin_rendered | story.used
     fig_json = {k: charts.to_json(f) for k, f in figs.items() if k in serialize_ids}
+    return tpl, fig_json, ctx, snapshot, figs, desk_editions
+
+
+def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | None = None):
+    """Build Jinja template, serialized charts, and context dict for a week directory."""
+    tpl, fig_json, ctx, _snap, _figs, _desks = _build_week_bundle(week_dir, template_dir, playbook)
     return tpl, fig_json, ctx
 
 
+def _sibling_desk_href(reports: Path, week: str | None, desk_id: str) -> str | None:
+    if not week:
+        return None
+    if (reports / week / "desks" / f"{desk_id}.json").is_file():
+        return f"../{week}/{desk_id}.html"
+    return f"../{week}/dashboard.html#{DESK_META[desk_id]['anchor']}"
+
+
+def _build_desk_context(
+    week_dir: Path,
+    desk_id: str,
+    desk: dict,
+    snapshot: dict,
+    figs: dict,
+    ctx: dict,
+    *,
+    mode: str,
+    embed_unlisted: bool,
+) -> dict:
+    reports = week_dir.parent
+    storyboard = read_json(week_dir / "video" / "desks" / desk_id / "storyboard.json")
+    desk_storyboard = storyboard if isinstance(storyboard, dict) else {}
+    desk_svgs = _load_desk_svgs(week_dir, desk_id, desk_storyboard or None)
+
+    spec = desk.get("desk_schematic") if isinstance(desk.get("desk_schematic"), dict) else None
+    schematic_desktop_svg = ""
+    schematic_mobile_svg = ""
+    schematic_warnings: list[str] = []
+    if spec and not desk_svgs:
+        beats = (desk.get("video") or {}).get("beats") if isinstance(desk.get("video"), dict) else None
+        cited = desk.get("cited_values") if isinstance(desk.get("cited_values"), list) else None
+        errors, warns = schematic.validate(spec, snapshot=snapshot, mode="web", beats=beats, cited_values=cited)
+        for msg in warns:
+            logger.warning("Schematic warning (%s/%s): %s", week_dir.name, desk_id, msg)
+        if errors:
+            logger.warning("Schematic invalid (%s/%s); rendering fallback: %s", week_dir.name, desk_id, "; ".join(errors))
+            schematic_warnings = errors
+        else:
+            schematic_desktop_svg = schematic.render_svg(spec, variant="desktop", snapshot=snapshot)
+            schematic_mobile_svg = schematic.render_svg(spec, variant="mobile", snapshot=snapshot)
+
+    desk_charts: list[dict] = []
+    desk_figs: dict[str, str] = {}
+    seen_fids: set[str] = set()
+    for raw_ref in desk.get("chart_refs") or []:
+        if not isinstance(raw_ref, str):
+            continue
+        fid = DESK_CHART_ALIASES.get(raw_ref, raw_ref)
+        if fid in seen_fids or fid not in figs:
+            continue
+        seen_fids.add(fid)
+        desk_figs[fid] = charts.to_json(charts.apply_editorial_theme(figs[fid]))
+        desk_charts.append({
+            "id": fid,
+            "title": CHART_TITLES.get(fid, fid),
+            "takeaway": "",
+        })
+        if len(desk_charts) >= 2:
+            break
+
+    extra_desk_charts: list[dict] = []
+    if desk_id == "liquidity":
+        if "net_liquidity" not in seen_fids and "net_liquidity" in figs:
+            seen_fids.add("net_liquidity")
+            desk_figs["net_liquidity"] = charts.to_json(charts.apply_editorial_theme(figs["net_liquidity"]))
+            desk_charts.append({"id": "net_liquidity", "title": CHART_TITLES.get("net_liquidity", "net_liquidity"), "takeaway": ""})
+        if "curve_2s10s" not in seen_fids and "curve_2s10s" in figs:
+            desk_figs["curve_2s10s"] = charts.to_json(charts.apply_editorial_theme(figs["curve_2s10s"]))
+            extra_desk_charts.append({"id": "curve_2s10s", "title": CHART_TITLES.get("curve_2s10s", "curve_2s10s")})
+
+    desk_sources: list[dict] = []
+    for src in desk.get("sources") or []:
+        if not isinstance(src, dict) or not src.get("name"):
+            continue
+        src_name = str(src["name"])
+        raw_asof = str(src.get("as_of") or "")
+        if "gdp" in src_name.lower() and raw_asof:
+            asof_fmt = fmt_gdp_quarter(f"GDP {raw_asof}")[4:]
+        else:
+            asof_fmt = raw_asof
+        if asof_fmt and asof_fmt.lower() in src_name.lower():
+            asof_fmt = ""
+        desk_sources.append({
+            "name": src_name,
+            "url": safe_http_url(src.get("url")),
+            "as_of": asof_fmt,
+        })
+
+    return dict(
+        s=snapshot,
+        mode=mode,
+        desk_id=desk_id,
+        desk_title=DESK_META[desk_id]["title"],
+        desk=desk,
+        desk_storyboard=desk_storyboard,
+        desk_svgs=desk_svgs,
+        desk_schematic=spec or {},
+        schematic_desktop_svg=schematic_desktop_svg,
+        schematic_mobile_svg=schematic_mobile_svg,
+        schematic_warnings=schematic_warnings,
+        desk_charts=desk_charts,
+        extra_desk_charts=extra_desk_charts,
+        desk_figs=desk_figs,
+        desk_sources=desk_sources,
+        edition_date=_fmt_short_date(snapshot.get("generated_at")),
+        data_through=_fmt_short_date(snapshot.get("asof")),
+        desk_video=load_published_video(week_dir, desk_id=desk_id, embed_unlisted=embed_unlisted),
+        available_desks=ctx["available_desks"],
+        desk_ids=DESK_IDS,
+        desk_meta=DESK_META,
+        prev_week=ctx["prev_week"],
+        next_week=ctx["next_week"],
+        prev_week_href=_sibling_desk_href(reports, ctx["prev_week"], desk_id),
+        next_week_href=_sibling_desk_href(reports, ctx["next_week"], desk_id),
+        archive_href="../index.html",
+        fc_scores=ctx["fc_scores"],
+        liquidity=ctx["liquidity"],
+        sofr_rates=ctx["sofr_rates"],
+        plotly_url=charts.PLOTLYJS_URL,
+        plotly_sri=charts.PLOTLYJS_SRI,
+    )
+
+
 def render_week(week_dir: Path, template_dir: Path, playbook: Path | None = None) -> list[Path]:
-    """Render local and artifact HTML outputs for a single week directory."""
-    tpl, fig_json, ctx = _build_week_context(week_dir, template_dir, playbook)
+    """Render local, artifact, and any desk essay HTML outputs for a single week directory."""
+    tpl, fig_json, ctx, snapshot, figs, desk_editions = _build_week_bundle(week_dir, template_dir, playbook)
 
     modes = {
         "dashboard.html": dict(standalone=True, mode="local", archive_href="../index.html",
@@ -756,8 +1100,21 @@ def render_week(week_dir: Path, template_dir: Path, playbook: Path | None = None
     written = []
     for name, mode in modes.items():
         path = week_dir / name
-        path.write_text(tpl.render(figs=fig_json, **mode, **ctx))
+        path.write_text(tpl.render(figs=fig_json, **mode, **ctx), encoding="utf-8")
         written.append(path)
+
+    if desk_editions:
+        desk_tpl = _make_template_env(template_dir).get_template("desk.html.j2")
+        for did in DESK_IDS:
+            if did not in desk_editions:
+                continue
+            dctx = _build_desk_context(
+                week_dir, did, desk_editions[did], snapshot, figs, ctx,
+                mode="local", embed_unlisted=True,
+            )
+            dest = week_dir / f"{did}.html"
+            dest.write_text(desk_tpl.render(**dctx), encoding="utf-8")
+            written.append(dest)
     return written
 
 
@@ -774,17 +1131,36 @@ def render_index(reports: Path, template_dir: Path) -> list[Path]:
     out = []
     for name, href in (("index.html", "{w}/dashboard.html"), ("archive_artifact.html", "weeks/{w}.html")):
         path = reports / name
-        path.write_text(tpl.render(weeks=weeks, href=href))
+        path.write_text(tpl.render(weeks=weeks, href=href), encoding="utf-8")
         out.append(path)
     return out
+
+
+def _copy_public_fonts(reports: Path, out_dir: Path) -> list[Path]:
+    """Copy subsetted web fonts into `<out_dir>/fonts/` when at least one desk page is emitted."""
+    src_dir = reports / FONTS_DIR_NAME
+    if not src_dir.is_dir():
+        return []
+    copied: list[Path] = []
+    dst_dir = out_dir / FONTS_DIR_NAME
+    for fp in sorted(src_dir.iterdir()):
+        if not fp.is_file() or fp.is_symlink() or fp.suffix.lower() not in FONT_EXTS:
+            continue
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        dst = dst_dir / fp.name
+        shutil.copy2(fp, dst)
+        copied.append(dst)
+    return copied
 
 
 def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
                        playbook: Path | None = None) -> tuple[list[Path], str]:
     """Build a standalone static site in `out_dir` with local refresh controls stripped.
 
-    Includes each week's public `dashboard.html`, `index.html`, `robots.txt`, and `vercel.json`
-    redirecting `/` to the latest week. Forecasts remain strictly local-only. Returns `(files, latest_week)`.
+    Includes each week's public `dashboard.html`, any desk essays `{desk}.html` (with `embed_unlisted=False`
+    and flattened `video_thumb_{desk}.jpg`), shared `fonts/` only when >=1 desk page is emitted,
+    `index.html`, `robots.txt`, and `vercel.json` redirecting `/` to the latest week.
+    Forecasts remain strictly local-only. Returns `(files, latest_week)`.
     """
     weeks = list_weeks(reports)
     if not weeks:
@@ -795,9 +1171,12 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    desk_tpl = None
+    emitted_desks = 0
     written: list[Path] = []
     for w in weeks:
-        tpl, fig_json, ctx = _build_week_context(reports / w, template_dir, playbook)
+        week_dir = reports / w
+        tpl, fig_json, ctx, snapshot, figs, desk_editions = _build_week_bundle(week_dir, template_dir, playbook)
         dest = out_dir / w / "dashboard.html"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(tpl.render(
@@ -807,21 +1186,48 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
             archive_href="../index.html",
             week_href="../{w}/dashboard.html",
             **ctx,
-        ))
+        ), encoding="utf-8")
         written.append(dest)
-        thumb_src = reports / w / "video" / "video_thumb.jpg"
+        thumb_src = week_dir / "video" / "video_thumb.jpg"
         if ctx["published_video"] and thumb_src.exists() and thumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES:
             thumb_dst = out_dir / w / "video_thumb.jpg"
             shutil.copy2(thumb_src, thumb_dst)
             written.append(thumb_dst)
 
+        if desk_editions:
+            if desk_tpl is None:
+                desk_tpl = _make_template_env(template_dir).get_template("desk.html.j2")
+            for did in DESK_IDS:
+                if did not in desk_editions:
+                    continue
+                dctx = _build_desk_context(
+                    week_dir, did, desk_editions[did], snapshot, figs, ctx,
+                    mode="public", embed_unlisted=False,
+                )
+                d_dest = out_dir / w / f"{did}.html"
+                d_dest.write_text(desk_tpl.render(**dctx), encoding="utf-8")
+                written.append(d_dest)
+                emitted_desks += 1
+                dthumb_src = week_dir / "video" / "desks" / did / "video_thumb.jpg"
+                if (
+                    dctx["desk_video"]
+                    and dthumb_src.exists()
+                    and dthumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES
+                ):
+                    dthumb_dst = out_dir / w / f"video_thumb_{did}.jpg"
+                    shutil.copy2(dthumb_src, dthumb_dst)
+                    written.append(dthumb_dst)
+
+    if emitted_desks > 0:
+        written.extend(_copy_public_fonts(reports, out_dir))
+
     idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir)
     idx_dest = out_dir / "index.html"
-    idx_dest.write_text(idx_tpl.render(weeks=idx_weeks, href="{w}/dashboard.html"))
+    idx_dest.write_text(idx_tpl.render(weeks=idx_weeks, href="{w}/dashboard.html"), encoding="utf-8")
     written.append(idx_dest)
 
     robots = out_dir / "robots.txt"
-    robots.write_text("User-agent: *\nDisallow: /\n")
+    robots.write_text("User-agent: *\nDisallow: /\n", encoding="utf-8")
     written.append(robots)
 
     vercel_cfg = out_dir / "vercel.json"
@@ -837,6 +1243,6 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
                 "headers": [{"key": "X-Content-Type-Options", "value": "nosniff"}],
             },
         ],
-    }, indent=2) + "\n")
+    }, indent=2) + "\n", encoding="utf-8")
     written.append(vercel_cfg)
     return written, latest

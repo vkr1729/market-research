@@ -8,7 +8,7 @@ export const CitedValueSchema = z.object({
 });
 
 export const TurnSchema = z.object({
-  speaker: z.enum(["strategist", "skeptic"]),
+  speaker: z.enum(["narrator", "strategist", "skeptic"]),
   display_text: z.string(),
   spoken_text: z.string(),
   cited_values: z.array(CitedValueSchema).default([]),

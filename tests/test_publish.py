@@ -797,10 +797,10 @@ def test_cli_video_build_end_to_end_and_flags(tmp_path, monkeypatch, capsys):
     whisper_flags = []
     monkeypatch.setattr(valign, "align_manifest", lambda m, d, c, use_whisper=True: whisper_flags.append(use_whisper) or {"duration_in_frames": 240})
     monkeypatch.setattr(vbundle, "build_episode_bundle", lambda *a, **kw: {"schema_version": "1.0", "week": "2026-W48"})
-    monkeypatch.setattr(audio_mix, "build_final_mix", lambda t, d: (d / "mix.wav").write_bytes(b"wav") and (d / "mix.wav"))
+    monkeypatch.setattr(audio_mix, "build_final_mix", lambda t, d, **_kw: (d / "mix.wav").write_bytes(b"wav") and (d / "mix.wav"))
 
     run_cmds = []
-    durations = {"raw_video.mp4": "10.00", "mix.wav": "10.02"}
+    durations = {"raw_video.mp4": "10.00", "mix.wav": "10.02", "opening_horizon.mp4": "4.00"}
 
     def _fake_run(cmd, cwd=None, check=False, capture_output=False, text=False):
         run_cmds.append((cmd, cwd))
@@ -845,12 +845,12 @@ def test_cli_video_build_end_to_end_and_flags(tmp_path, monkeypatch, capsys):
     assert "Duration mismatch" in capsys.readouterr().out
     assert not (vdir / "final.mp4").exists()
 
-    # --audio-only stops after staging
+    # --audio-only stops after staging (no render/mux; ffprobe only probes Veo duration metadata)
     run_cmds.clear()
     with pytest.raises(SystemExit) as exc:
         cli.main(["video-build", "--asof", "2026-11-27", "--skip-tts", "--audio-only"])
     assert exc.value.code == 0
-    assert run_cmds == []
+    assert not any(c[0][0] in ("npx", "ffmpeg") for c in run_cmds)
 
     # --act 1 renders preview only (no mux)
     run_cmds.clear()
@@ -977,7 +977,7 @@ def test_cli_video_build_real_ffmpeg_mux_smoke(tmp_path, monkeypatch):
     monkeypatch.setattr(script_check, "check_script_file", lambda *a, **kw: ([], []))
     monkeypatch.setattr(valign, "align_manifest", lambda *a, **kw: {"duration_in_frames": 6})
     monkeypatch.setattr(vbundle, "build_episode_bundle", lambda *a, **kw: {"schema_version": "1.0", "week": "2026-W48"})
-    monkeypatch.setattr(audio_mix, "build_final_mix", lambda _t, _d: mix_wav)
+    monkeypatch.setattr(audio_mix, "build_final_mix", lambda _t, _d, **_kw: mix_wav)
 
     with pytest.raises(SystemExit) as exc:
         cli.main(["video-build", "--asof", "2026-11-27", "--skip-tts", "--skip-render", "--no-whisper"])
@@ -991,3 +991,534 @@ def test_cli_video_build_real_ffmpeg_mux_smoke(tmp_path, monkeypatch):
     )
     streams = {s["codec_type"]: s["codec_name"] for s in json.loads(probe.stdout)["streams"]}
     assert streams == {"video": "h264", "audio": "aac"}
+
+
+def _minimal_desk_json(week: str = "2026-W48") -> dict:
+    return {
+        "schema_version": "1.0",
+        "desk_id": "liquidity",
+        "week": week,
+        "mode": "active",
+        "prev_week_continuity": "Score moved 0/4 -> +1/4.",
+        "thesis_headline": "The Fed's Cash Floor Holds",
+        "deck": "Short deck summarizing the funding window.",
+        "thesis_pullquote": "Repo clears near the floor while dispersion ticks up.",
+        "meta_badges": [
+            {"label": "Score", "value": "+1/4", "as_of": week},
+            {"label": "Curve", "value": "19 bp", "as_of": "2026-11-27", "is_prelim": True},
+        ],
+        "essay_paragraphs": [
+            {"id": "p1", "text": "Opening paragraph explaining calm SRF readings.", "figure_refs": []},
+            {"id": "p2", "text": "Second paragraph on reserve balances and repo.", "figure_refs": []},
+            {"id": "p3", "text": "Third paragraph covering triggers and lags.", "figure_refs": []},
+        ],
+        "desk_schematic": {
+            "schema_version": "1.0",
+            "id": "liq_test_w48",
+            "archetype": "plumbing_flow",
+            "alt": "Simple plumbing diagram.",
+            "aria_label": "Liquidity plumbing diagram",
+            "caption": "Fed liabilities feed reserves.",
+            "source_note": "NY Fed; H.4.1.",
+            "grid": {"cols": 2, "rows": 1},
+            "nodes": [
+                {"id": "walcl", "shape": "reservoir", "label": "Fed Assets", "sublabel": "H.4.1", "tone": "teal", "column": 0, "row": 0},
+                {"id": "reserves", "shape": "gauge", "label": "Bank Reserves", "sublabel": "Floor", "tone": "amber", "column": 1, "row": 0},
+            ],
+            "edges": [
+                {"id": "e1", "from": "walcl", "to": "reserves", "label": "feeds", "polarity": "positive", "weight": 2, "routing": "orthogonal"},
+            ],
+        },
+        "chart_refs": ["sofr_iorb", "reserves_gdp"],
+        "flip_triggers": [{"label": "SOFR-IORB", "threshold_ref": "liquidity.signals[0].flip", "value": "> +5 bp"}],
+        "sources": [
+            {"name": "NY Fed", "url": "https://www.newyorkfed.org/markets/reference-rates", "as_of": "2026-11-27"},
+            {"name": "Evil", "url": "javascript:alert(1)", "as_of": "2026-11-27"},
+        ],
+        "cited_values": [{"id": "s1", "value": "+1/4", "snapshot_path": "liquidity.score", "as_of": "2026-11-27"}],
+        "video": {
+            "selected_title": "Fed Cash Floor Holds | Liquidity · W48",
+            "beats": [],
+            "disclosure": {"educational_only": True, "synthetic_media": True, "spoken_line": "Educational market analysis only."},
+        },
+    }
+
+
+def test_desk_edition_render_public_fonts_thumbs_and_unlisted_gate(tmp_path, monkeypatch, caplog, sample_w48):
+    fc_dir = tmp_path / "forecasts"
+    fc_dir.mkdir()
+    (fc_dir / "scores.json").write_text(json.dumps({"summary": {"n": 1, "hit": 1.0}, "pending": 0}), encoding="utf-8")
+    monkeypatch.setattr(forecast, "FORECASTS", fc_dir)
+
+    reports = tmp_path / "reports"
+    w48 = reports / "2026-W48"
+    shutil.copytree(sample_w48, w48)
+    (reports / "fonts").mkdir()
+    (reports / "fonts" / "Lato-Regular.woff2").write_bytes(b"wOF2dummy")
+    (w48 / "overview.json").write_text(json.dumps({
+        "schema_version": "1.0",
+        "week": "2026-W48",
+        "headline": "Weekly summary",
+        "summary_paragraph": "Markets moved steadily during W48 with calm funding.",
+        "desk_cards": [{"desk_id": "liquidity", "mode": "active", "score_badge": "+1/4", "thesis_one_liner": "Cash floor holds"}],
+    }), encoding="utf-8")
+    (w48 / "desks").mkdir()
+    (w48 / "desks" / "liquidity.json").write_text(json.dumps(_minimal_desk_json("2026-W48")), encoding="utf-8")
+    (w48 / "desks" / "evil.json").write_text(json.dumps({"thesis_headline": "Must be ignored"}), encoding="utf-8")
+
+    # Legacy weekly video stays unlisted-embeddable (embed_unlisted=True by default).
+    legacy_vdir = w48 / "video"
+    legacy_vdir.mkdir()
+    (legacy_vdir / "published.json").write_text(json.dumps({
+        "video_id": "dQw4w9WgXcQ", "title": "Legacy Weekly", "privacy_actual": "unlisted",
+    }), encoding="utf-8")
+    (legacy_vdir / "video_thumb.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"a" * 128)
+
+    # Desk video starts unlisted.
+    desk_vdir = legacy_vdir / "desks" / "liquidity"
+    desk_vdir.mkdir(parents=True)
+    desk_thumb_bytes = b"\xff\xd8\xff\xe0" + b"d" * 256
+    (desk_vdir / "video_thumb.jpg").write_bytes(desk_thumb_bytes)
+    (desk_vdir / "published.json").write_text(json.dumps({
+        "video_id": "abc123DEF45", "title": "Desk Pilot", "privacy_actual": "unlisted",
+    }), encoding="utf-8")
+
+    assert render.load_published_video(w48) is not None
+    assert render.load_published_video(w48, desk_id="liquidity", embed_unlisted=True) is not None
+    assert render.load_published_video(w48, desk_id="liquidity", embed_unlisted=False) is None
+    assert render.load_published_video(w48, desk_id="../etc", embed_unlisted=True) is None
+    assert render.load_published_video(w48, desk_id="evil", embed_unlisted=True) is None
+
+    # Local render keeps Unlisted Preview + local scorecard link.
+    written_local = render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+    assert (w48 / "liquidity.html") in written_local
+    assert not (w48 / "evil.html").exists()
+    local_desk = (w48 / "liquidity.html").read_text(encoding="utf-8")
+    assert 'src="video/desks/liquidity/video_thumb.jpg"' in local_desk
+    assert "Unlisted Preview" in local_desk
+    assert 'href="../forecasts.html"' in local_desk
+    assert 'id="yt-facade"' in local_desk
+
+    # Public render gates unlisted desk video while keeping legacy weekly thumb, copies fonts, strips leaks.
+    out_unlisted = tmp_path / "site_unlisted"
+    written_pub, latest = render.render_public_site(reports, TEMPLATES, out_unlisted, ROOT / "content" / "playbook.md")
+    assert latest == "2026-W48"
+    assert (out_unlisted / "fonts" / "Lato-Regular.woff2").exists()
+    assert (out_unlisted / "2026-W48" / "video_thumb.jpg").exists()
+    assert not (out_unlisted / "2026-W48" / "video_thumb_liquidity.jpg").exists()
+    assert not (out_unlisted / "2026-W48" / "evil.html").exists()
+    pub_desk = (out_unlisted / "2026-W48" / "liquidity.html").read_text(encoding="utf-8")
+    for forbidden in (
+        "forecasts.html", "MR_LOCAL", "#refresh", "mr-theme", "javascript:",
+        'id="yt-facade"', "video_thumb_liquidity.jpg",
+        'class="disclosure"', "Disclosure:", "not investment advice", "synthetic voice",
+    ):
+        assert forbidden not in pub_desk, forbidden
+    above_fold, rest = pub_desk.split("<details", 1)
+    details_block = rest.split("</details>", 1)[0]
+    for hidden_above in ("+1/4", 'class="meta-badge"', 'class="continuity"', "Score moved 0/4"):
+        assert hidden_above not in above_fold, hidden_above
+    assert "Reference Tables &amp; Internal Score" in details_block
+    assert "2026-11-27" in above_fold  # compact unique meta_badges[].as_of fallback date line
+    assert "Cited Data Audit" not in pub_desk
+    assert "Flip Triggers (Macro / Index / Spread Only)" not in pub_desk
+    assert 'class="sources-section"' in pub_desk.split("</details>", 1)[1]
+    assert "Edition:" in pub_desk and "Data through" in pub_desk
+    assert "Generated " not in pub_desk
+    assert "EXPLAINER SCHEMATIC" not in pub_desk
+    for required in ("Video Briefing · Unpublished", "color-scheme", "liq_test_w48", "NY Fed", "#FAFAF8", "#3D4F44", "#8C3B2B"):
+        assert required in pub_desk, required
+    assert "<svg" in pub_desk and "desk-schematic-svg--desktop" in pub_desk and "desk-schematic-svg--mobile" in pub_desk
+    assert (out_unlisted / "fonts" / "Lato-Regular.woff2") in written_pub
+
+    pub_dash = (out_unlisted / "2026-W48" / "dashboard.html").read_text(encoding="utf-8")
+    for anchor in ('id="rates"', 'id="credit-vol"', 'id="vol-panel"', 'id="global-macro"', "Week in one paragraph", 'href="liquidity.html"'):
+        assert anchor in pub_dash, anchor
+
+    # Flip desk video to public -> flattened video_thumb_liquidity.jpg copied & embedded.
+    (desk_vdir / "published.json").write_text(json.dumps({
+        "video_id": "abc123DEF45", "title": "Desk Pilot Public", "privacy_actual": "public",
+    }), encoding="utf-8")
+    out_pub = tmp_path / "site_public"
+    written_pub2, _ = render.render_public_site(reports, TEMPLATES, out_pub, ROOT / "content" / "playbook.md")
+    flat_thumb = out_pub / "2026-W48" / "video_thumb_liquidity.jpg"
+    assert flat_thumb.exists() and flat_thumb in written_pub2
+    assert flat_thumb.read_bytes() == desk_thumb_bytes
+    pub_desk2 = (out_pub / "2026-W48" / "liquidity.html").read_text(encoding="utf-8")
+    assert 'src="video_thumb_liquidity.jpg"' in pub_desk2
+    assert "video/desks/liquidity/" not in pub_desk2
+    assert 'id="yt-facade"' in pub_desk2
+
+    # Oversized desk thumb is not copied and not emitted.
+    (desk_vdir / "video_thumb.jpg").write_bytes(b"0" * (render.PUBLIC_THUMB_MAX_BYTES + 1))
+    out_big = tmp_path / "site_big"
+    render.render_public_site(reports, TEMPLATES, out_big, ROOT / "content" / "playbook.md")
+    assert not (out_big / "2026-W48" / "video_thumb_liquidity.jpg").exists()
+    assert 'src="video_thumb_liquidity.jpg"' not in (out_big / "2026-W48" / "liquidity.html").read_text(encoding="utf-8")
+
+    # Corrupt, non-dict, bad video_id, and private desk published.json are rejected.
+    (desk_vdir / "video_thumb.jpg").write_bytes(desk_thumb_bytes)
+    for bad in (
+        "{bad json",
+        json.dumps(["not-dict"]),
+        json.dumps({"video_id": "short", "privacy_actual": "public"}),
+        json.dumps({"video_id": "abc123DEF45", "privacy_actual": "private"}),
+    ):
+        caplog.clear()
+        (desk_vdir / "published.json").write_text(bad, encoding="utf-8")
+        assert render.load_published_video(w48, desk_id="liquidity", embed_unlisted=False) is None
+        assert caplog.records
+
+
+def test_desk_v3_minimal_masthead_simple_flow_and_internal_score(tmp_path, sample_w48):
+    from market_research import charts, schematic
+    import plotly.graph_objects as go
+
+    w48 = tmp_path / "reports" / "2026-W48"
+    shutil.copytree(sample_w48, w48)
+    snap = json.loads((w48 / "snapshot.json").read_text(encoding="utf-8"))
+    snap["liquidity"] = {
+        "score": 1,
+        "max": 4,
+        "label": "Balanced",
+        "signals": [{"name": "Reserves/GDP", "reading": "9.06%", "status": "neutral", "flip": "< 8%", "why": "Above LCLoR"}],
+        "history_8w": [],
+        "series": {
+            "sofr_iorb": {"dates": ["2026-11-20", "2026-11-27"], "values": [2.0, 4.0], "turns": [None, "turn"]},
+            "srf": {"dates": ["2026-11-20", "2026-11-27"], "accepted_b": [1.0, 0.0], "turns": [None, None]},
+            "reserves_gdp": {"dates": ["2026-11-20", "2026-11-27"], "values": [9.05, 9.06]},
+        },
+        "sofr_rates": {"series": {"dates": ["2026-11-20", "2026-11-27"], "sofr_disp_bp": [10.0, 15.0], "sofr_tgcr_bp": [4.0, 2.0]}},
+    }
+    (w48 / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+
+    desk = _minimal_desk_json("2026-W48")
+    desk["data_dates_line"] = "NY Fed Dec 23–24 · H.4.1 Dec 16"
+    desk["cited_values"] = []
+    desk["desk_schematic"] = {
+        "schema_version": "1.0",
+        "id": "liq_sf_w48",
+        "archetype": "simple_flow",
+        "alt": "Four-step liquidity flow.",
+        "aria_label": "Liquidity flow diagram",
+        "caption": "Mechanism and current readings.",
+        "source_note": "NY Fed; H.4.1.",
+        "grid": {"cols": 4, "rows": 1},
+        "nodes": [
+            {"id": "res", "label": "01 · Bank Reserves", "state": "normal", "mechanism": "Banks hold cash above the 8% scarce line.", "value_snapshot_key": "liquidity.series.reserves_gdp.values[1]", "value_format": "pct_2", "sublabel": "H.4.1 Dec 16 · Q3 GDP · 26w drift", "column": 0, "row": 0},
+            {"id": "repo", "label": "02 · Repo Floor", "state": "drift", "mechanism": "Overnight repo clears near the Fed's floor (4.15%).", "value_snapshot_key": "liquidity.series.sofr_iorb.values[1]", "value_format": "bp_signed", "sublabel": "Dec 23 · 5d ex-turn med +2 bp", "column": 1, "row": 0},
+            {"id": "tails", "label": "03 · Price Tails", "state": "deviation", "mechanism": "Most overnight trades cluster near the median.", "value_snapshot_key": "liquidity.sofr_rates.series.sofr_disp_bp[1]", "value_format": "bp", "sublabel": "p99−p1 · 73rd pct (clustered) · Dec 23", "column": 2, "row": 0},
+            {"id": "srf", "label": "04 · Fed Backstop", "state": "normal", "mechanism": "Standing Repo offers cash at 4.25%.", "value_snapshot_key": "liquidity.series.srf.accepted_b[1]", "value_format": "b_usd", "sublabel": "Dec 24 · last draw $1.0B (Dec 18)", "column": 3, "row": 0},
+        ],
+        "edges": [
+            {"id": "e1", "from": "res", "to": "repo", "polarity": "neutral", "weight": 2},
+            {"id": "e2", "from": "repo", "to": "tails", "polarity": "neutral", "weight": 2},
+            {"id": "e3", "from": "tails", "to": "srf", "polarity": "neutral", "weight": 2},
+        ],
+    }
+    (w48 / "desks").mkdir()
+    (w48 / "desks" / "liquidity.json").write_text(json.dumps(desk), encoding="utf-8")
+
+    render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+    html_out = (w48 / "liquidity.html").read_text(encoding="utf-8")
+    above_fold, rest = html_out.split("<details", 1)
+    details_block = rest.split("</details>", 1)[0]
+
+    assert '<p class="data-dates">NY Fed Dec 23–24 · H.4.1 Dec 16</p>' in above_fold
+    assert "+1/4" not in above_fold and "Liquidity Score" not in above_fold
+    assert 'class="disclosure"' not in html_out and "not investment advice" not in html_out
+    assert "Liquidity Score:" in details_block and "+1/4" in details_block
+    assert "desk-schematic-svg--simple-flow" in html_out
+    assert "max-width: 760px" in html_out and "prefers-reduced-motion: reduce" in html_out
+    assert "liq_sf_w48_flow_0" in html_out and "liq_sf_w48_mob_flow_0" in html_out
+    assert "● Normal" in html_out and "◐ Mild drift" in html_out and "▲ Deviation" in html_out
+    for bound_val in ("9.06%", "+4 bp", "15 bp", "$0.00B"):
+        assert bound_val in html_out, bound_val
+    svg_block = html_out.split('class="desk-schematic-svg', 1)[1].split("</svg>", 1)[0]
+    assert "#F6ECE9" in html_out and "<style>" not in svg_block
+    svg_open = html_out.split("<svg ", 1)[1].split(">", 1)[0]
+    assert "aria-labelledby=" in svg_open and "aria-label=" not in svg_open
+
+    # simple_flow topology validation: rejects rows != 1 and non-linear edges; warns on edge.label.
+    bad_rows = json.loads(json.dumps(desk["desk_schematic"]))
+    bad_rows["grid"]["rows"] = 2
+    errs, _ = schematic.validate(bad_rows, snap)
+    assert any("grid.rows == 1" in e for e in errs)
+    bad_edge = json.loads(json.dumps(desk["desk_schematic"]))
+    bad_edge["edges"][0]["to"] = "tails"
+    bad_edge["edges"][0]["label"] = "skip"
+    errs, warns = schematic.validate(bad_edge, snap)
+    assert any("linear nodes[i] -> nodes[i+1]" in e for e in errs)
+    assert any("edge.label is not rendered" in w for w in warns)
+
+    # Charts themed for desk pages emit only v3.1 sage/rust/muted/rule tokens (zero teal/gold/red rgba leaks).
+    for fn in (charts.funding, charts.reserves_gdp):
+        raw_fig = fn(snap["liquidity"])
+        assert raw_fig is not None
+        themed_json = charts.to_json(charts.apply_editorial_theme(raw_fig))
+        for leak in ("#2E7A8C", "#B85935", "#0F5C6E", "#9E3E18", "#765410", "239,68,68", "217,119,6", "16,185,129"):
+            assert leak not in themed_json, leak
+        assert "#3D4F44" in themed_json
+        assert "140,59,43" in themed_json
+    assert '"dash":"dash"' in charts.to_json(charts.apply_editorial_theme(charts.reserves_gdp(snap["liquidity"])))
+    assert '"symbol":"circle-open"' in charts.to_json(charts.apply_editorial_theme(charts.funding(snap["liquidity"])))
+    lbl_fig = go.Figure(go.Scatter(x=[1], y=[2], mode="text", text=["A"], textfont=dict(color="#60a5fa")))
+    lbl_json = charts.to_json(charts.apply_editorial_theme(lbl_fig))
+    assert "#60a5fa" not in lbl_json and "#3D4F44" in lbl_json
+
+
+def test_desk_v4_inline_svgs_gdp_quarter_and_sources_outside_details(tmp_path, sample_w48):
+    from market_research import liquidity
+
+    assert liquidity.format_gdp_quarter("2026-07-01") == "Q3 2026"
+    assert liquidity.format_gdp_quarter("2026-01-01") == "Q1 2026"
+    assert render.fmt_gdp_quarter("GDP 2026-07-01 lag") == "GDP Q3 2026 lag"
+    assert render.fmt_gdp_quarter("on 2026-10-01 the turn cleared") == "on 2026-10-01 the turn cleared"
+    assert render.fmt_gdp_quarter("2026-04-01 auction") == "2026-04-01 auction"
+
+    w48 = tmp_path / "reports" / "2026-W48"
+    shutil.copytree(sample_w48, w48)
+    snap = json.loads((w48 / "snapshot.json").read_text(encoding="utf-8"))
+    snap["asof"] = "2026-12-25"
+    snap["generated_at"] = "2026-12-26 10:00 UTC"
+    snap["liquidity"] = {
+        "score": 1,
+        "max": 4,
+        "label": "Mixed / transitional",
+        "signals": [{"name": "Reserves / GDP", "reading": "9.06% (GDP 2026-07-01)", "status": "neutral", "flip": "< 8%", "why": "Above 8%"}],
+        "history_8w": [],
+        "series": {
+            "net_liquidity": {"dates": ["2026-12-09", "2026-12-16"], "values": [5.59, 5.49]},
+            "curve_2s10s": {"dates": ["2026-12-09", "2026-12-16"], "values": [18.0, 19.0]},
+        },
+        "curve_regime": {"spread_bp": 19.0, "d3m_bp": -12.0, "shape": "Normal", "history": {"dates": ["2026-12-09", "2026-12-16"], "values": [18.0, 19.0]}},
+    }
+    (w48 / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+
+    desk = _minimal_desk_json("2026-W48")
+    desk["data_dates_line"] = "NY Fed Dec 23–24 · Q3 2026 GDP (2026-07-01)"
+    desk["score_delta_note"] = "Moved 0/4 → +1/4 as Dec 18 $1.0B SRF draw rolled off."
+    desk["sources"].append({"name": "BEA Nominal GDP (Q3 2026)", "url": "https://www.bea.gov/", "as_of": "2026-07-01"})
+    (w48 / "desks").mkdir()
+    (w48 / "desks" / "liquidity.json").write_text(json.dumps(desk), encoding="utf-8")
+
+    svgs_dir = w48 / "video" / "desks" / "liquidity" / "svgs"
+    svgs_dir.mkdir(parents=True)
+    (w48 / "video" / "desks" / "liquidity" / "storyboard.json").write_text(json.dumps({
+        "schema_version": "4.0",
+        "scenes": [
+            {"id": "s1_tank", "archetype": "flow_waterfall", "headline": "Tank Bridge", "chapter": "Tank", "blog_embed": True},
+            {"id": "s_bad", "archetype": "shift_bars", "headline": "Unsafe", "chapter": "Bad", "blog_embed": True},
+            {"id": "s2_ruler", "archetype": "corridor_whisker", "headline": "Rate Ruler", "chapter": "Corridor", "blog_embed": True},
+            {"id": "s_skip", "archetype": "hook_title", "headline": "Hook", "chapter": "Hook", "blog_embed": False},
+        ],
+    }), encoding="utf-8")
+    (svgs_dir / "s1_tank.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"><title>Tank</title><rect width="10" height="10"/></svg>', encoding="utf-8")
+    (svgs_dir / "s_bad.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"><script>alert(1)</script></svg>', encoding="utf-8")
+    (svgs_dir / "s2_ruler.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"><title>Ruler</title><line x1="0" y1="0" x2="10" y2="10"/></svg>', encoding="utf-8")
+    (svgs_dir / "s_skip.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"><title>Skip</title></svg>', encoding="utf-8")
+
+    render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+    html_out = (w48 / "liquidity.html").read_text(encoding="utf-8")
+    assert 'data-scene-id="s1_tank"' in html_out and 'data-scene-id="s2_ruler"' in html_out
+    assert 'data-scene-id="s_bad"' not in html_out and 'data-scene-id="s_skip"' not in html_out
+    assert "<script>alert(1)</script>" not in html_out
+    assert 'class="schematic-section"' not in html_out  # legacy schematic suppressed when desk_svgs present
+    assert "2026-07-01" not in html_out and "Q3 2026" in html_out
+    assert "Edition: Dec 26, 2026 · Data through Dec 25, 2026" in html_out
+    assert "Moved 0/4 → +1/4" in html_out.split("<details", 1)[1].split("</details>", 1)[0]
+    assert 'data-fig="net_liquidity"' in html_out.split("<details", 1)[0]
+    assert 'data-fig="curve_2s10s"' in html_out.split("<details", 1)[1]
+    assert 'class="sources-section"' in html_out.split("</details>", 1)[1]
+    assert "● Normal (&lt; p60)" in html_out.split("<details", 1)[1].split("</details>", 1)[0]
+    assert "p60–p90" in html_out and "p60–p85" not in html_out
+    assert "BEA Nominal GDP (Q3 2026)</a> <span" not in html_out
+    assert "BEA Nominal GDP (Q3 2026)</a></li>" in html_out
+    assert 'class="essay-lede"' in html_out and ".video-band { order: 2;" in html_out
+    assert "Math.max(layout.margin.r || 58, 58)" in html_out
+
+
+def test_desk_prev_week_fallback_and_email_desk_editions(tmp_path, sample_w48):
+    reports = tmp_path / "reports"
+    w48 = reports / "2026-W48"
+    w49 = reports / "2026-W49"
+    shutil.copytree(sample_w48, w48)
+    shutil.copytree(sample_w48, w49)
+    snap49 = json.loads((w49 / "snapshot.json").read_text(encoding="utf-8"))
+    snap49["week"] = "2026-W49"
+    snap49["asof"] = "2026-12-04"
+    (w49 / "snapshot.json").write_text(json.dumps(snap49), encoding="utf-8")
+    (w49 / "desks").mkdir()
+    (w49 / "desks" / "liquidity.json").write_text(json.dumps(_minimal_desk_json("2026-W49")), encoding="utf-8")
+
+    render.render_week(w49, TEMPLATES, ROOT / "content" / "playbook.md")
+    desk49 = (w49 / "liquidity.html").read_text(encoding="utf-8")
+    assert 'href="../2026-W48/dashboard.html#macro"' in desk49
+    assert "../2026-W48/liquidity.html" not in desk49
+
+    plain, html_body = publish._build_email_bodies(
+        "2026-W49",
+        snap49,
+        "## Thesis\nCalm week.\n",
+        None,
+        None,
+        "https://weekly-market-dashboard.vercel.app",
+        desk_editions=[
+            {
+                "desk_id": "liquidity",
+                "title": "Liquidity & Funding",
+                "score_badge": "+1/4",
+                "thesis_headline": "Cash floor holds",
+                "published_video": {
+                    "url": "https://www.youtube.com/watch?v=abc123DEF45",
+                    "privacy_actual": "unlisted",
+                    "thumb_public_rel": "video_thumb_liquidity.jpg",
+                },
+            },
+            {
+                "desk_id": "rates",
+                "title": "Rates",
+                "score_badge": "",
+                "thesis_headline": "Curve steady",
+                "url": "javascript:alert(1)",
+                "published_video": {
+                    "url": "https://www.youtube.com/watch?v=xyz987UVW12",
+                    "privacy_actual": "public",
+                    "thumb_public_rel": "video_thumb_rates.jpg",
+                },
+            },
+        ],
+    )
+    assert "DESK EDITIONS" in plain and "https://weekly-market-dashboard.vercel.app/2026-W49/liquidity.html" in plain
+    assert "abc123DEF45" not in plain and "abc123DEF45" not in html_body
+    assert "xyz987UVW12" in plain and "video_thumb_rates.jpg" in html_body
+    assert "Georgia" in html_body and "javascript:" not in html_body and "forecasts.html" not in html_body
+
+
+def test_weekly_playlist_bar_and_archive_link_validation(tmp_path, caplog, sample_w48):
+    reports = tmp_path / "reports"
+    w48 = reports / "2026-W48"
+    shutil.copytree(sample_w48, w48)
+    vdir = w48 / "video"
+    vdir.mkdir(exist_ok=True)
+    pl_path = vdir / "weekly_playlist.json"
+
+    # Absent -> hidden cleanly on dashboard and archive.
+    render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+    render.render_index(reports, TEMPLATES)
+    assert 'class="playlist-bar"' not in (w48 / "dashboard.html").read_text(encoding="utf-8")
+    assert 'class="pl-link"' not in (reports / "index.html").read_text(encoding="utf-8")
+
+    # Invalid / malicious / empty payloads rejected without rendering.
+    bad_cases = [
+        "{bad json",
+        json.dumps(["not-dict"]),
+        json.dumps({"playlist_id": "short", "url": "https://www.youtube.com/playlist?list=short", "video_ids": ["dQw4w9WgXcQ"], "desk_count": 1, "expected_count": 6}),
+        json.dumps({"playlist_id": "PL1234567890", "url": "javascript:alert(1)", "video_ids": ["dQw4w9WgXcQ"], "desk_count": 1, "expected_count": 6}),
+        json.dumps({"playlist_id": "PL1234567890", "url": "https://evil.example/playlist?list=PL1234567890", "video_ids": ["dQw4w9WgXcQ"], "desk_count": 1, "expected_count": 6}),
+        json.dumps({"playlist_id": "PL1234567890", "url": "https://www.youtube.com/playlist?list=PL1234567890", "video_ids": ["bad!"], "desk_count": 1, "expected_count": 6}),
+        json.dumps({"playlist_id": "PL1234567890", "url": "https://www.youtube.com/playlist?list=PL1234567890", "video_ids": ["dQw4w9WgXcQ"], "desk_count": True, "expected_count": 6}),
+        json.dumps({"playlist_id": "PL1234567890", "url": "https://www.youtube.com/playlist?list=PL1234567890", "video_ids": ["dQw4w9WgXcQ"], "desk_count": 1, "expected_count": 0}),
+        json.dumps({"playlist_id": "PL1234567890", "url": "https://www.youtube.com/playlist?list=PL1234567890", "video_ids": [], "desk_count": 0, "expected_count": 6}),
+        json.dumps({"playlist_id": "PL1234567890", "url": "https://www.youtube.com/playlist?list=PL1234567890", "video_ids": ["dQw4w9WgXcQ"], "desk_count": 6, "expected_count": 6}),
+    ]
+    for payload in bad_cases:
+        caplog.clear()
+        pl_path.write_text(payload, encoding="utf-8")
+        assert render._load_weekly_playlist(w48) is None
+
+    # Partial rollout (4 of 6) + title XSS escaping + no nested <a> tags in index.html.
+    vids = ["dQw4w9WgXcQ", "abc123DEF45", "xyz987UVW12", "l9Olbd0e9oM"]
+    pl_path.write_text(json.dumps({
+        "week": "2026-W48",
+        "playlist_id": "PL1234567890ab",
+        "url": "https://www.youtube.com/playlist?list=PL1234567890ab",
+        "title": "All 6 Desks · <script>alert(1)</script>",
+        "video_ids": vids,
+        "desk_count": 4,
+        "expected_count": 6,
+        "updated_at": "2026-12-30T12:00:00Z",
+    }), encoding="utf-8")
+    render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+    render.render_index(reports, TEMPLATES)
+    dash = (w48 / "dashboard.html").read_text(encoding="utf-8")
+    assert 'class="playlist-bar"' in dash
+    assert "VIDEO BRIEFINGS · 2026-W48".lower() in dash.lower()
+    assert "4 of 6 published" in dash
+    assert "Watch playlist →" in dash
+    assert "<script>alert(1)</script>" not in dash
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in dash
+    assert "<video" not in dash
+
+    idx_html = (reports / "index.html").read_text(encoding="utf-8")
+    assert 'href="https://www.youtube.com/playlist?list=PL1234567890ab"' in idx_html
+    assert "▶ Playlist (4)" in idx_html
+    assert '<a class="week"' not in idx_html
+
+    # Full weekly edition (6 of 6) switches meta copy cleanly.
+    pl_path.write_text(json.dumps({
+        "week": "2026-W48",
+        "playlist_id": "PL1234567890ab",
+        "url": "https://www.youtube.com/playlist?list=PL1234567890ab",
+        "title": "All 6 Desks · 2026-W48",
+        "video_ids": vids + ["aaaaaaaaaaa", "bbbbbbbbbbb"],
+        "desk_count": 6,
+        "expected_count": 6,
+    }), encoding="utf-8")
+    out_dir = tmp_path / "site_pl"
+    render.render_public_site(reports, TEMPLATES, out_dir, ROOT / "content" / "playbook.md")
+    pub_dash = (out_dir / "2026-W48" / "dashboard.html").read_text(encoding="utf-8")
+    assert "Full weekly edition" in pub_dash
+    assert "4 of 6 published" not in pub_dash
+    assert "▶ Playlist (6)" in (out_dir / "index.html").read_text(encoding="utf-8")
+
+
+def test_verify_desk_allowlist_media_skip_and_server_woff2_mime(tmp_path, monkeypatch):
+    import http.client
+    import threading
+    from market_research import server, verify
+
+    res = verify.classify([
+        ("??", "reports/fonts/Lato-Regular.woff2"),
+        ("M", "reports/2026-W52/liquidity.html"),
+        ("??", "reports/2026-W52/overview.json"),
+        ("??", "reports/2026-W52/desks/liquidity.json"),
+        ("??", "reports/2026-W52/video/desks/liquidity/final.mp4"),
+        ("??", "reports/2026-W52/desks/evil.json"),
+        ("??", "reports/2026-W52/video/desks/evil/final.mp4"),
+        ("??", "reports/2026-W52/video/desks/liquidity/../escape.txt"),
+    ], week="2026-W52", mode="weekly")
+    assert len(res["ok"]) == 5
+    assert len(res["errors"]) == 3
+
+    pulse_res = verify.classify([
+        ("??", "reports/fonts/Lato-Regular.woff2"),
+        ("??", "reports/2026-W52/desks/liquidity.json"),
+        ("??", "reports/2026-W52/video/desks/liquidity/final.mp4"),
+    ], week=None, pulse="2026-12-23", mode="pulse")
+    assert len(pulse_res["errors"]) == 3
+
+    mp4 = tmp_path / "reports" / "2026-W52" / "video" / "desks" / "liquidity" / "final.mp4"
+    mp4.parent.mkdir(parents=True)
+    mp4.write_bytes(b"0123456789")
+    assert verify._file_fingerprint(mp4, "reports/2026-W52/video/desks/liquidity/final.mp4") == "stat:10"
+
+    fonts_dir = tmp_path / "reports" / "fonts"
+    fonts_dir.mkdir(parents=True)
+    (fonts_dir / "Lato-Regular.woff2").write_bytes(b"wOF2test")
+    monkeypatch.setattr(server, "REPORTS", tmp_path / "reports")
+    srv = server.DashboardServer(0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=5)
+        c.request("GET", "/fonts/Lato-Regular.woff2", headers={"Host": f"127.0.0.1:{srv.port}"})
+        r = c.getresponse()
+        body = r.read()
+        assert r.status == 200
+        assert r.getheader("Content-Type") == "font/woff2"
+        assert body == b"wOF2test"
+        c.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()

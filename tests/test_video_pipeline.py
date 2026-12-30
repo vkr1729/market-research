@@ -276,8 +276,11 @@ def test_veo_cache_key_includes_dur_resolution_and_thumbnail_long_word(tmp_path:
     assert p720 != p1080
     assert "6s_720p" in p720.name
     assert "8s_1080p" in p1080.name
-    assert calls[0]["est_cost_usd"] == 0.6
+    assert calls[0]["est_cost_usd"] == 0.48
     assert calls[1]["est_cost_usd"] == 0.8
+    assert assets.veo_rate_usd("veo-3.1-lite-generate-001", "720p", has_audio=False) == 0.03
+    assert assets.veo_rate_usd("veo-3.1-lite-generate-001", "1080p", has_audio=False) == 0.05
+    assert "atrium_dawn" in assets.VEO_PROMPTS
 
     from PIL import Image
 
@@ -446,3 +449,742 @@ def test_is_failover_error_tight_http_regex_and_billing_not_enabled():
     assert gcp.is_failover_error(RuntimeError("HTTP 403: billing not enabled on project")) is True
     assert gcp.is_failover_error(RuntimeError("status=402 payment required")) is True
     assert gcp.is_failover_error(RuntimeError("HTTP 400 bad request")) is False
+
+
+def test_tts_narrator_slot_call_cap_and_cache_prune(tmp_path: Path, monkeypatch):
+    import io
+    import os
+    import pytest
+    from market_research.video import gcp
+
+    raw_buf = io.BytesIO()
+    with wave.open(raw_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(bytes(2400 * 2))
+    raw_bytes = raw_buf.getvalue()
+
+    class FakeResp:
+        candidates = [type("Cand", (), {"content": type("Cont", (), {"parts": [type("P", (), {"inline_data": type("I", (), {"data": raw_bytes})()})()]})()})()]
+        usage_metadata = None
+
+    class FakeClient:
+        models = type("M", (), {"generate_content": lambda self, **_kw: FakeResp()})()
+
+    cdir = tmp_path / "tts_cache"
+    cfg = vconfig.VideoConfig(
+        models=vconfig.ModelsConfig(),
+        voices=vconfig.VoicesConfig(narrator="Charon", narrator_style="editorial essayist"),
+        episode=vconfig.EpisodeConfig(),
+        cache=vconfig.CacheConfig(tts_cache_dir=str(cdir)),
+        youtube=vconfig.YouTubeConfig(),
+        gcp_profiles=(vconfig.GcpProfile("acct2_sg", "p2", "p2", "SGD", 12.91, 8.0, "unused", enabled=True),),
+    )
+    pool = gcp.VertexClientPool(cfg, ledger_path=tmp_path / "ledger.jsonl", client_factory=lambda _p, _l: FakeClient(), env={})
+    monkeypatch.setattr(tts, "ROOT", Path("/"))
+    assert tts._resolve_voice_and_style(cfg, "narrator") == ("Charon", "editorial essayist")
+
+    script = {
+        "week": "2026-W52",
+        "acts": [{
+            "act": 1,
+            "chapter_title": "Open",
+            "beats": [
+                {"beat_id": "b1", "turns": [{"speaker": "narrator", "display_text": "One.", "spoken_text": "One."}]},
+                {"beat_id": "b2", "turns": [{"speaker": "narrator", "display_text": "Two.", "spoken_text": "Two."}]},
+            ],
+        }],
+    }
+    with pytest.raises(RuntimeError, match="max_calls=1"):
+        tts.synthesize_script_turns(script, cfg, tmp_path / "out", pool=pool, max_calls=1)
+
+    old_wav = cdir / "old.wav"
+    old_wav.write_bytes(b"0" * 500)
+    os.utime(old_wav, (1_000_000, 1_000_000))
+    removed, freed = tts.prune_tts_cache(cdir, max_age_days=28, max_bytes=10_000_000)
+    assert removed == 1 and freed == 500 and not old_wav.exists()
+
+
+def test_audio_mix_numpy_bed_envelope_paper_tick_and_true_peak(tmp_path: Path):
+    import numpy as np
+
+    sr = 48000
+    lines = tmp_path / "lines"
+    lines.mkdir()
+    # 1.0 s loud sine turn to exercise 2-pass loudnorm + alimiter + ebur128 TP check.
+    t = np.arange(sr, dtype=np.float64) / float(sr)
+    tone = (0.75 * np.sin(2.0 * np.pi * 440.0 * t) * 32767.0).astype("<i2")
+    stereo = np.column_stack((tone, tone))
+    turn_wav = lines / "b1_t0_narrator.wav"
+    with wave.open(str(turn_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(stereo.tobytes())
+
+    total_samples = sr * 12
+    tl = {
+        "sample_rate": sr,
+        "total_samples": total_samples,
+        "turns": [
+            {"act": 1, "start_sample": sr * 2, "end_sample": sr * 3, "wav": turn_wav.name},
+            {"act": 2, "start_sample": int(sr * 4.5), "end_sample": int(sr * 5.5), "wav": turn_wav.name},
+            {"act": "slate", "start_sample": sr * 7, "end_sample": sr * 8, "wav": turn_wav.name},
+        ],
+    }
+    env = audio_mix.build_bed_envelope(tl, total_samples=total_samples, sample_rate=sr)
+    # 1.5 s fade-in starts at 0, speech center (2.5 s) sits at -24 dB (0.0631),
+    # 1.5 s chapter break center (3.75 s) rises to -17 dB (0.1413), 3.5 s fade-out ends at 0.
+    assert float(env[0]) < 1e-4
+    assert float(env[-1]) < 1e-4
+    assert abs(float(env[int(sr * 2.5)]) - 10.0 ** (-24.0 / 20.0)) < 0.005
+    assert abs(float(env[int(sr * 3.75)]) - 10.0 ** (-17.0 / 20.0)) < 0.005
+
+    mix = audio_mix.build_final_mix(tl, tmp_path, ambient_bed=True, sfx_style="paper_tick")
+    with wave.open(str(mix), "rb") as wf:
+        assert wf.getnframes() == total_samples
+    stats = audio_mix.measure_ebur128(mix)
+    assert stats["true_peak_dbtp"] is not None and stats["true_peak_dbtp"] <= -1.5
+
+
+def test_youtube_idempotency_playlists_privacy_flip_and_prune(tmp_path: Path):
+    calls: list[str] = []
+
+    class FakeInsertReq:
+        def next_chunk(self):
+            calls.append("videos.insert")
+            return None, {"id": "abcDEF12345", "status": {"privacyStatus": "unlisted"}}
+
+    class FakeExec:
+        def __init__(self, payload, tag: str):
+            self._payload = payload
+            self._tag = tag
+
+        def execute(self):
+            calls.append(self._tag)
+            return self._payload
+
+    class FakeVideos:
+        def insert(self, **_kw):
+            return FakeInsertReq()
+
+        def list(self, **_kw):
+            return FakeExec(
+                {
+                    "items": [
+                        {
+                            "status": {
+                                "privacyStatus": "unlisted",
+                                "selfDeclaredMadeForKids": False,
+                                "containsSyntheticMedia": True,
+                            }
+                        }
+                    ]
+                },
+                "videos.list",
+            )
+
+        def update(self, *, body, **_kw):
+            assert body["status"]["privacyStatus"] == "public"
+            assert body["status"]["containsSyntheticMedia"] is True
+            assert body["status"]["selfDeclaredMadeForKids"] is False
+            return FakeExec({"status": body["status"]}, "videos.update")
+
+    class FakeThumbs:
+        def set(self, **_kw):
+            return FakeExec({}, "thumbnails.set")
+
+    class FakeCaptions:
+        def insert(self, **_kw):
+            return FakeExec({}, "captions.insert")
+
+    class FakePlaylists:
+        def list(self, **_kw):
+            return FakeExec(
+                {"items": [{"id": "PL_EXIST_1", "snippet": {"title": "Liquidity & Funding This Week"}}]},
+                "playlists.list",
+            )
+
+        def insert(self, **_kw):
+            raise AssertionError("Should reuse existing playlist rather than calling playlists.insert")
+
+    class FakePlaylistItems:
+        def list(self, **_kw):
+            return FakeExec({"items": []}, "playlistItems.list")
+
+        def insert(self, **_kw):
+            return FakeExec({}, "playlistItems.insert")
+
+    class FakeYT:
+        def videos(self):
+            return FakeVideos()
+
+        def thumbnails(self):
+            return FakeThumbs()
+
+        def captions(self):
+            return FakeCaptions()
+
+        def playlists(self):
+            return FakePlaylists()
+
+        def playlistItems(self):
+            return FakePlaylistItems()
+
+    vdir = tmp_path / "video"
+    vdir.mkdir()
+    (vdir / "final.mp4").write_bytes(b"mp4")
+    (vdir / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+    (vdir / "lines").mkdir()
+    (vdir / "lines" / "b1.wav").write_bytes(b"wav")
+    (vdir / "mix.wav").write_bytes(b"mix")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "raw_video.mp4").write_bytes(b"raw")
+    manifest = vdir / "published.json"
+    registry = tmp_path / "youtube_playlists.json"
+
+    # Pre-seed published.json missing only captions & playlist -> must SKIP videos.insert and thumbnails.set.
+    manifest.write_text(json.dumps({
+        "week": "2026-W52",
+        "video_id": "abcDEF12345",
+        "url": "https://www.youtube.com/watch?v=abcDEF12345",
+        "title": "Liquidity",
+        "privacy_requested": "unlisted",
+        "privacy_actual": "unlisted",
+        "thumbnail_uploaded": True,
+        "captions_uploaded": False,
+        "playlist_added": False,
+        "warning": "",
+    }), encoding="utf-8")
+
+    # Monkeypatch loader via flip/upload
+    import market_research.video.youtube as ytmod
+    orig_loader = ytmod._load_youtube_service
+    ytmod._load_youtube_service = lambda _cfg: FakeYT()
+    try:
+        res = youtube.upload_episode(
+            video_path=vdir / "final.mp4",
+            thumbnail_path=vdir / "thumb.jpg",
+            captions_path=vdir / "captions.srt",
+            title="Liquidity",
+            description=youtube.build_description(
+                summary="Summary",
+                chapters_text="00:00 Open",
+                dashboard_url="https://weekly-market-dashboard.vercel.app",
+                week="2026-W52",
+                page_url="https://weekly-market-dashboard.vercel.app/2026-W52/liquidity.html",
+            ),
+            tags=["liquidity", "sofr"],
+            privacy="unlisted",
+            cfg=vconfig.YouTubeConfig(),
+            out_manifest=manifest,
+            week="2026-W52",
+            desk_id="liquidity",
+            playlist_title="Liquidity & Funding This Week",
+            playlist_registry_path=registry,
+        )
+        assert "videos.insert" not in calls
+        assert "thumbnails.set" not in calls
+        assert "captions.insert" in calls
+        assert "playlists.list" in calls
+        assert "playlistItems.list" in calls
+        assert "playlistItems.insert" in calls
+        assert res["playlist_id"] == "PL_EXIST_1"
+        assert res["playlist_added"] is True
+        assert json.loads(registry.read_text(encoding="utf-8"))["liquidity"] == "PL_EXIST_1"
+
+        flipped = youtube.flip_video_privacy(
+            manifest_path=manifest,
+            target_privacy="public",
+            cfg=vconfig.YouTubeConfig(),
+        )
+        assert flipped["privacy_actual"] == "public"
+        assert calls[-2:] == ["videos.list", "videos.update"]
+    finally:
+        ytmod._load_youtube_service = orig_loader
+
+    desc = youtube.build_description(
+        summary="Summary",
+        chapters_text="00:00 Open",
+        dashboard_url="https://weekly-market-dashboard.vercel.app",
+        week="2026-W52",
+        page_url="https://weekly-market-dashboard.vercel.app/2026-W52/liquidity.html",
+    )
+    assert "2026-W52/liquidity.html" in desc
+    assert "106-series appendix" not in desc
+
+    pruned = youtube.prune_desk_intermediates(vdir, out_dir=out_dir)
+    assert pruned["freed_bytes"] > 0
+    assert not (vdir / "lines").exists()
+    assert not (vdir / "mix.wav").exists()
+    assert not (out_dir / "raw_video.mp4").exists()
+    assert (vdir / "final.mp4").exists()
+
+
+def test_build_desk_bundle_exports_metadata_and_veo_durations(tmp_path: Path):
+    from market_research.video import bundle
+
+    wd = tmp_path / "2026-W52"
+    wd.mkdir()
+    (wd / "snapshot.json").write_text(json.dumps({
+        "week": "2026-W52",
+        "asof": "2026-12-25",
+        "liquidity": {"score": 1, "max": 4, "series": {}},
+        "instruments": [],
+    }), encoding="utf-8")
+    desk_json = {
+        "schema_version": "1.0",
+        "desk_id": "liquidity",
+        "week": "2026-W52",
+        "mode": "active",
+        "video": {"selected_title": "Liquidity", "beats": [], "disclosure": {"educational_only": True, "synthetic_media": True}},
+    }
+    out = bundle.build_desk_bundle(
+        wd,
+        "liquidity",
+        desk_json=desk_json,
+        veo_durations_frames={"atrium_dawn": 96},
+        available_veo=["atrium_dawn"],
+        backdrops=[],
+    )
+    assert out["desk_id"] == "liquidity"
+    assert out["veo_durations_frames"] == {"atrium_dawn": 96}
+    assert out["available_veo"] == ["atrium_dawn"]
+    assert out["video"]["end_slate_hold_ms"] == 6000
+    assert out["script"]["acts"][-1]["act"] == "slate"
+    assert out["script"]["acts"][-1]["chapter_title"] == "Sources"
+    assert out["script"]["acts"][-1]["beats"][0]["turns"] == []
+
+
+def test_build_desk_bundle_passes_beat_footnote(tmp_path: Path):
+    from market_research.video import bundle
+
+    wd = tmp_path / "2026-W52"
+    wd.mkdir()
+    (wd / "snapshot.json").write_text(json.dumps({
+        "week": "2026-W52",
+        "asof": "2026-12-25",
+        "liquidity": {"score": 1, "max": 4, "series": {}},
+        "instruments": [],
+    }), encoding="utf-8")
+    desk_json = {
+        "schema_version": "1.0",
+        "desk_id": "liquidity",
+        "week": "2026-W52",
+        "mode": "active",
+        "video": {
+            "selected_title": "Liquidity",
+            "beats": [
+                {
+                    "id": "b1",
+                    "display_text": "Line.",
+                    "spoken_text": "Line.",
+                    "footnote": "p1 4.12% · p99 4.27% · SRF 4.25%",
+                }
+            ],
+        },
+    }
+    out = bundle.build_desk_bundle(wd, "liquidity", desk_json=desk_json)
+    assert out["script"]["acts"][0]["beats"][0]["footnote"] == "p1 4.12% · p99 4.27% · SRF 4.25%"
+
+    # Even if pre-compiled script omitted footnote, build_desk_bundle syncs it without mutating caller input.
+    pre_script = {"acts": [{"act": 1, "beats": [{"beat_id": "b1"}]}]}
+    out2 = bundle.build_desk_bundle(wd, "liquidity", desk_json=desk_json, script=pre_script)
+    assert out2["script"]["acts"][0]["beats"][0]["footnote"] == "p1 4.12% · p99 4.27% · SRF 4.25%"
+    assert "footnote" not in pre_script["acts"][0]["beats"][0]
+
+
+def test_youtube_build_description_include_disclaimer_flag():
+    default_desc = youtube.build_description(
+        summary="Weekly summary",
+        chapters_text="00:00 Open",
+        dashboard_url="https://weekly-market-dashboard.vercel.app",
+        week="2026-W52",
+    )
+    assert "Disclosure:" in default_desc
+    assert "not investment advice" in default_desc
+
+    desk_desc = youtube.build_description(
+        summary="Desk summary",
+        chapters_text="00:00 Open",
+        dashboard_url="https://weekly-market-dashboard.vercel.app",
+        week="2026-W52",
+        page_url="https://weekly-market-dashboard.vercel.app/2026-W52/liquidity.html",
+        include_disclaimer=False,
+    )
+    assert "Disclosure:" not in desk_desc
+    assert "not investment advice" not in desk_desc
+    assert "2026-W52/liquidity.html" in desk_desc
+
+
+def test_tts_atempo_cache_key_ffmpeg_smoke_desk_pauses_and_cost(tmp_path: Path, monkeypatch):
+    import io
+    import pytest
+    from market_research.video import gcp
+
+    k_default = tts.line_cache_key("m", "Charon", "calm", "hello", "h1")
+    k_one = tts.line_cache_key("m", "Charon", "calm", "hello", "h1", atempo=1.0)
+    k_slow = tts.line_cache_key("m", "Charon", "calm", "hello", "h1", atempo=0.90)
+    assert k_default == k_one
+    assert k_slow != k_one
+
+    for bad in (0.70, 1.30, float("nan")):
+        with pytest.raises(ValueError, match="atempo"):
+            tts.line_cache_key("m", "Charon", "calm", "hello", "h1", atempo=bad)
+
+    # Calibrated 122 WPM / 1.6 prompt tok/w cost formula.
+    text = " ".join(["word"] * 550)
+    expected_est_s = 550 / (122.0 / 60.0)
+    expected_usd = round((550 * 1.6 * 1.0 + expected_est_s * 25.0 * 18.0) / 1_000_000.0, 6)
+    assert tts.estimate_tts_cost_usd(text) == pytest.approx(expected_usd)
+
+    # Real ffmpeg smoke test for pitch-preserving atempo=0.90 (duration expands ~1 / 0.90 = 1.111x).
+    raw_wav = tmp_path / "raw.wav"
+    out_norm = tmp_path / "norm.wav"
+    out_slow = tmp_path / "slow.wav"
+    with wave.open(str(raw_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(bytes(24000 * 2))  # 1.0s mono
+
+    d_norm = tts._normalize_line_wav(raw_wav, out_norm, sample_rate=48000, atempo=1.0)
+    captured_cmds: list[list[str]] = []
+    real_run = tts.subprocess.run
+
+    def spy_run(cmd, *args, **kwargs):
+        captured_cmds.append(list(cmd))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(tts.subprocess, "run", spy_run)
+    d_slow = tts._normalize_line_wav(raw_wav, out_slow, sample_rate=48000, atempo=0.90)
+    assert any("atempo=0.9000" in arg for arg in captured_cmds[0])
+    assert d_norm == pytest.approx(1.0, abs=0.02)
+    assert d_slow == pytest.approx(1.0 / 0.90, abs=0.03)
+
+    # desk_cfg pauses apply and silent slate beat (turns: []) is skipped cleanly.
+    raw_buf = io.BytesIO()
+    with wave.open(raw_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(bytes(2400 * 2))
+    raw_bytes = raw_buf.getvalue()
+
+    class FakeResp:
+        candidates = [type("Cand", (), {"content": type("Cont", (), {"parts": [type("P", (), {"inline_data": type("I", (), {"data": raw_bytes})()})()]})()})()]
+        usage_metadata = None
+
+    class FakeClient:
+        models = type("M", (), {"generate_content": lambda self, **_kw: FakeResp()})()
+
+    cfg = vconfig.VideoConfig(
+        models=vconfig.ModelsConfig(),
+        voices=vconfig.VoicesConfig(narrator="Charon", narrator_style="calm"),
+        episode=vconfig.EpisodeConfig(),
+        cache=vconfig.CacheConfig(tts_cache_dir=str(tmp_path / "tts_cache")),
+        youtube=vconfig.YouTubeConfig(),
+        gcp_profiles=(vconfig.GcpProfile("acct2_sg", "p2", "p2", "SGD", 12.91, 8.0, "unused", enabled=True),),
+        desk_episode=vconfig.DeskEpisodeConfig(atempo=0.90),
+    )
+    pool = gcp.VertexClientPool(cfg, ledger_path=tmp_path / "ledger.jsonl", client_factory=lambda _p, _l: FakeClient(), env={})
+    monkeypatch.setattr(tts, "ROOT", Path("/"))
+    monkeypatch.setattr(tts.subprocess, "run", real_run)
+    script = {
+        "week": "2026-W52",
+        "acts": [
+            {
+                "act": 1,
+                "chapter_title": "Open",
+                "beats": [
+                    {
+                        "beat_id": "b1",
+                        "turns": [
+                            {"speaker": "narrator", "display_text": "One.", "spoken_text": "One."},
+                            {"speaker": "narrator", "display_text": "Two.", "spoken_text": "Two."},
+                            {"speaker": "skeptic", "display_text": "Three.", "spoken_text": "Three."},
+                        ],
+                    }
+                ],
+            },
+            {
+                "act": "slate",
+                "chapter_title": "Sources",
+                "beats": [{"beat_id": "slate_b1", "turns": []}],
+            },
+        ],
+    }
+    manifest = tts.synthesize_script_turns(script, cfg, tmp_path / "out", pool=pool, desk_cfg=cfg.desk_episode)
+    assert manifest["atempo"] == 0.9
+    assert [t["gap_after_ms"] for t in manifest["turns"]] == [600, 800, 1500]
+
+
+def test_tts_language_code_cache_key_and_speech_config(monkeypatch):
+    import io
+
+    k_base = tts.line_cache_key("m", "Kore", "calm", "hello", "h1")
+    k_empty = tts.line_cache_key("m", "Kore", "calm", "hello", "h1", language_code="")
+    k_in = tts.line_cache_key("m", "Kore", "calm", "hello", "h1", language_code="en-IN")
+    k_tempo = tts.line_cache_key("m", "Kore", "calm", "hello", "h1", atempo=0.90)
+    assert k_base == k_empty
+    assert k_in not in (k_base, k_tempo)
+
+    raw_buf = io.BytesIO()
+    with wave.open(raw_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(bytes(240 * 2))
+    raw_bytes = raw_buf.getvalue()
+    captured: list[object] = []
+
+    class FakeResp:
+        candidates = [type("Cand", (), {"content": type("Cont", (), {"parts": [type("P", (), {"inline_data": type("I", (), {"data": raw_bytes})()})()]})()})()]
+        usage_metadata = None
+
+    class FakeModels:
+        def generate_content(self, *, config, **_kw):
+            captured.append(config)
+            return FakeResp()
+
+    fake_client = type("C", (), {"models": FakeModels()})()
+    tts._synth_one_vertex(fake_client, "m", "Kore", "", "hi", speaker="narrator", language_code="")
+    tts._synth_one_vertex(fake_client, "m", "Kore", "", "hi", speaker="narrator", language_code="en-IN")
+    assert getattr(captured[0].speech_config, "language_code", None) is None
+    assert captured[1].speech_config.language_code == "en-IN"
+
+
+def test_youtube_resume_preserves_privacy_mismatch_warning_and_clears_fixed_step(tmp_path: Path, monkeypatch):
+    class FakeExec:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def execute(self):
+            return self._payload
+
+    class FakeCaptions:
+        def insert(self, **_kw):
+            return FakeExec({})
+
+    class FakeYT:
+        def captions(self):
+            return FakeCaptions()
+
+    vdir = tmp_path / "video"
+    vdir.mkdir()
+    (vdir / "final.mp4").write_bytes(b"mp4")
+    (vdir / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+    manifest = vdir / "published.json"
+    manifest.write_text(json.dumps({
+        "week": "2026-W52",
+        "video_id": "abcDEF12345",
+        "url": "https://www.youtube.com/watch?v=abcDEF12345",
+        "title": "Liquidity",
+        "privacy_requested": "unlisted",
+        "privacy_actual": "private",
+        "thumbnail_uploaded": True,
+        "captions_uploaded": False,
+        "playlist_added": True,
+        "warning": (
+            "YouTube returned privacyStatus='private' (requested 'unlisted'). "
+            "Unverified API projects may lock uploads to 'private'. | "
+            "captions upload failed: RuntimeError: transient"
+        ),
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(youtube, "_load_youtube_service", lambda _cfg: FakeYT())
+    res = youtube.upload_episode(
+        video_path=vdir / "final.mp4",
+        thumbnail_path=None,
+        captions_path=vdir / "captions.srt",
+        title="Liquidity",
+        description="Summary",
+        tags=["liquidity"],
+        privacy="unlisted",
+        cfg=vconfig.YouTubeConfig(),
+        out_manifest=manifest,
+        week="2026-W52",
+    )
+    assert res["captions_uploaded"] is True
+    assert "privacyStatus='private'" in res["warning"]
+    assert "captions upload failed" not in res["warning"]
+
+    # Even if warning was cleared externally while privacy still mismatches, resume re-emits it.
+    saved = json.loads(manifest.read_text(encoding="utf-8"))
+    saved["warning"] = ""
+    manifest.write_text(json.dumps(saved), encoding="utf-8")
+    res2 = youtube.upload_episode(
+        video_path=vdir / "final.mp4",
+        thumbnail_path=None,
+        captions_path=vdir / "captions.srt",
+        title="Liquidity",
+        description="Summary",
+        tags=["liquidity"],
+        privacy="unlisted",
+        cfg=vconfig.YouTubeConfig(),
+        out_manifest=manifest,
+        week="2026-W52",
+    )
+    assert "privacyStatus='private'" in res2["warning"]
+
+
+def test_cli_publish_passes_include_disclaimer_by_mode(tmp_path: Path, monkeypatch):
+    import argparse
+    import pandas as pd
+    from market_research import cli
+
+    wd = tmp_path / "reports" / "2026-W52"
+    (wd / "desks").mkdir(parents=True)
+    (wd / "desks" / "liquidity.json").write_text(json.dumps({
+        "deck": "Repo spread update.",
+        "video": {"selected_title": "Liquidity W52"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "week_dir", lambda _asof: wd)
+
+    calls: list[dict] = []
+    real_build_desc = youtube.build_description
+
+    def spy_build_desc(**kw):
+        calls.append(dict(kw))
+        return real_build_desc(**kw)
+
+    monkeypatch.setattr(youtube, "build_description", spy_build_desc)
+    monkeypatch.setattr(youtube, "upload_episode", lambda **kw: {"dry_run": True, "description": kw["description"]})
+
+    asof = pd.Timestamp("2026-12-25")
+    assert cli.cmd_video("publish", asof, args=argparse.Namespace(desk="liquidity", dry_run=True)) == 0
+    assert cli.cmd_video("publish", asof, args=argparse.Namespace(desk=None, dry_run=True)) == 0
+    assert len(calls) == 2
+    assert calls[0]["include_disclaimer"] is False
+    assert calls[1]["include_disclaimer"] is True
+
+
+def test_add_to_playlist_dedup_position_and_weekly_playlist_cli(tmp_path: Path, monkeypatch):
+    import argparse
+    import pandas as pd
+    import pytest
+    from market_research import cli
+
+    inserted_bodies: list[dict] = []
+    playlist_state: dict[str, list[str]] = {"PL_WEEK": ["exist111111"]}
+
+    class FakeExec:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def execute(self):
+            return self._payload
+
+    class FakePlaylists:
+        def list(self, **_kw):
+            return FakeExec({"items": []})
+
+        def insert(self, *, body, **_kw):
+            assert body["snippet"]["title"] == "All 6 Desks · 2026-W52"
+            return FakeExec({"id": "PL_WEEK"})
+
+    class FakePlaylistItems:
+        def list(self, *, playlistId, **_kw):
+            items = [{"contentDetails": {"videoId": v}} for v in playlist_state.get(playlistId, [])]
+            return FakeExec({"items": items})
+
+        def insert(self, *, body, **_kw):
+            inserted_bodies.append(body)
+            pid = body["snippet"]["playlistId"]
+            vid = body["snippet"]["resourceId"]["videoId"]
+            pos = body["snippet"].get("position")
+            arr = playlist_state.setdefault(pid, [])
+            if pos is not None:
+                arr.insert(pos, vid)
+            else:
+                arr.append(vid)
+            return FakeExec({})
+
+    class FakeYT:
+        def playlists(self):
+            return FakePlaylists()
+
+        def playlistItems(self):
+            return FakePlaylistItems()
+
+    yt = FakeYT()
+    # Duplicate skipped cleanly.
+    assert youtube.add_to_playlist(yt, playlist_id="PL_WEEK", video_id="exist111111", position=0) is False
+    assert inserted_bodies == []
+    # Out-of-range position clamps to current length (1).
+    assert youtube.add_to_playlist(yt, playlist_id="PL_WEEK", video_id="second22222", position=9) is True
+    assert inserted_bodies[-1]["snippet"]["position"] == 1
+
+    # sync_weekly_playlist respects DESK_IDS order, skips private/unlisted/invalid, deduplicates on re-run.
+    wd = tmp_path / "reports" / "2026-W52"
+    desks_root = wd / "video" / "desks"
+    for slug, vid, priv in (
+        ("liquidity", "liqVid11111", "public"),
+        ("equities", "eqVid222222", "public"),
+        ("credit-vol", "unlVid44444", "unlisted"),
+        ("rates", "privVid3333", "private"),
+        ("gold-metals", "bad", "public"),
+    ):
+        d = desks_root / slug
+        d.mkdir(parents=True)
+        (d / "published.json").write_text(
+            json.dumps({"video_id": vid, "privacy_actual": priv}), encoding="utf-8"
+        )
+    reg = tmp_path / "youtube_playlists.json"
+    out_m = wd / "video" / "weekly_playlist.json"
+
+    dry = youtube.sync_weekly_playlist(
+        week_dir=wd, week="2026-W52", cfg=vconfig.YouTubeConfig(), registry_path=reg, out_manifest=out_m, dry_run=True
+    )
+    assert dry["dry_run"] is True
+    assert dry["desks"] == ["equities", "liquidity"]
+    assert dry["video_ids"] == ["eqVid222222", "liqVid11111"]
+    assert dry["skipped_private"] == ["rates"]
+    assert dry["skipped_unlisted"] == ["credit-vol"]
+    assert not out_m.exists()
+
+    dry_unl = youtube.sync_weekly_playlist(
+        week_dir=wd,
+        week="2026-W52",
+        cfg=vconfig.YouTubeConfig(),
+        registry_path=reg,
+        out_manifest=out_m,
+        dry_run=True,
+        include_unlisted=True,
+    )
+    assert dry_unl["desks"] == ["equities", "credit-vol", "liquidity"]
+    assert dry_unl["skipped_unlisted"] == []
+
+    playlist_state["PL_WEEK"] = []
+    inserted_bodies.clear()
+    live = youtube.sync_weekly_playlist(
+        week_dir=wd, week="2026-W52", cfg=vconfig.YouTubeConfig(), yt=yt, registry_path=reg, out_manifest=out_m
+    )
+    assert live["playlist_id"] == "PL_WEEK"
+    assert live["url"] == "https://www.youtube.com/playlist?list=PL_WEEK"
+    assert live["video_ids"] == ["eqVid222222", "liqVid11111"]
+    assert live["desk_count"] == 2
+    assert live["expected_count"] == 6
+    assert live["added"] == 2 and live["already_present"] == 0
+    assert json.loads(reg.read_text(encoding="utf-8"))["all-desks:2026-W52"] == "PL_WEEK"
+    assert json.loads(out_m.read_text(encoding="utf-8"))["video_ids"] == ["eqVid222222", "liqVid11111"]
+
+    # Second run is 100% idempotent (0 inserts).
+    inserted_bodies.clear()
+    live2 = youtube.sync_weekly_playlist(
+        week_dir=wd, week="2026-W52", cfg=vconfig.YouTubeConfig(), yt=yt, registry_path=reg, out_manifest=out_m
+    )
+    assert live2["added"] == 0 and live2["already_present"] == 2
+    assert inserted_bodies == []
+
+    # CLI defaults to dry-run without --approve and blocks during MR_AGENT_RUN=1.
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "week_dir", lambda _asof: wd)
+    asof = pd.Timestamp("2026-12-25")
+    assert cli.cmd_video("weekly-playlist", asof, args=argparse.Namespace(approve=False, dry_run=False)) == 0
+    monkeypatch.setenv("MR_AGENT_RUN", "1")
+    with pytest.raises(SystemExit, match="blocked"):
+        cli.cmd_video("weekly-playlist", asof, args=argparse.Namespace(approve=True, dry_run=False))

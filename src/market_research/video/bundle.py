@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..metrics import DIAGNOSTIC_KEYS
-from .config import EpisodeConfig
+from .config import DeskEpisodeConfig, EpisodeConfig
 
 EXCLUDED_Z_GROUPS = frozenset({"regime_inputs", "breadth"})
 HIST_VOL_KEYS = ("vvix", "vix9d", "vix6m", "move")
@@ -166,7 +166,9 @@ def build_episode_bundle(
     prev_week_dir: Path | None = None,
     script: dict[str, Any] | None = None,
     words: list[dict[str, Any]] | None = None,
+    spoken_words: list[dict[str, Any]] | None = None,
     cfg: EpisodeConfig | None = None,
+    veo_durations_frames: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Compile a compact, public-safe `episode_bundle.json` (schema v1.0) for Remotion."""
     ep = EpisodeConfig() if cfg is None else cfg
@@ -213,7 +215,7 @@ def build_episode_bundle(
     if ws_hit is None and ws_items:
         ws_hit = sum(1 for it in ws_items if str(it.get("result", "")).lower() == "hit")
 
-    return {
+    out: dict[str, Any] = {
         "schema_version": ep.schema_version,
         "week": snap.get("week"),
         "asof": snap.get("asof"),
@@ -285,3 +287,81 @@ def build_episode_bundle(
         "script": script_data,
         "words": words or [],
     }
+    if veo_durations_frames is not None:
+        out["veo_durations_frames"] = dict(veo_durations_frames)
+    return out
+
+
+def build_desk_bundle(
+    week_dir: Path,
+    desk_id: str,
+    *,
+    desk_json: dict[str, Any],
+    prev_week_dir: Path | None = None,
+    script: dict[str, Any] | None = None,
+    words: list[dict[str, Any]] | None = None,
+    spoken_words: list[dict[str, Any]] | None = None,
+    cfg: EpisodeConfig | None = None,
+    desk_cfg: DeskEpisodeConfig | None = None,
+    veo_durations_frames: dict[str, int] | None = None,
+    available_veo: list[str] | None = None,
+    backdrops: list[str] | None = None,
+    storyboard: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Export `episode_bundle.json` for `DeskEssay`, reusing snapshot data + desk JSON metadata."""
+    from .script_check import compile_desk_script
+
+    ep = EpisodeConfig() if cfg is None else cfg
+    dcfg = DeskEpisodeConfig() if desk_cfg is None else desk_cfg
+    snap = _read_json(week_dir / "snapshot.json") or {}
+    compiled = (
+        script
+        if script is not None
+        else compile_desk_script(desk_json, snapshot=snap, episode_cfg=ep, desk_cfg=dcfg)
+    )
+    beat_footnotes = {
+        str(b.get("id") or b.get("beat_id")): str(b.get("footnote") or "").strip()
+        for b in ((desk_json.get("video") or {}).get("beats") or [])
+        if isinstance(b, dict) and str(b.get("footnote") or "").strip()
+    }
+    if beat_footnotes and isinstance(compiled, dict) and isinstance(compiled.get("acts"), list):
+        synced_acts: list[dict[str, Any]] = []
+        for act in compiled["acts"]:
+            if not isinstance(act, dict):
+                synced_acts.append(act)
+                continue
+            synced_beats: list[dict[str, Any]] = []
+            for beat in act.get("beats") or []:
+                if isinstance(beat, dict) and not beat.get("footnote"):
+                    fn = beat_footnotes.get(str(beat.get("beat_id") or ""))
+                    if fn:
+                        beat = {**beat, "footnote": fn}
+                synced_beats.append(beat)
+            synced_acts.append({**act, "beats": synced_beats})
+        compiled = {**compiled, "acts": synced_acts}
+    out = build_episode_bundle(
+        week_dir,
+        prev_week_dir=prev_week_dir,
+        script=compiled,
+        words=words,
+        cfg=ep,
+        veo_durations_frames=veo_durations_frames if veo_durations_frames is not None else {},
+    )
+    out["video"]["end_slate_hold_ms"] = dcfg.end_slate_hold_ms
+    out["desk_id"] = desk_id
+    out["mode"] = str(desk_json.get("mode") or "active")
+    out["desk"] = desk_json
+    out["available_veo"] = list(available_veo or [])
+    out["backdrops"] = list(backdrops or [])
+    if storyboard is not None:
+        out["storyboard"] = storyboard
+    resolved_spoken = spoken_words
+    if resolved_spoken is None:
+        sw_path = week_dir / "video" / "desks" / desk_id / "spoken_words.json"
+        if sw_path.exists():
+            loaded_sw = _read_json(sw_path)
+            if isinstance(loaded_sw, list):
+                resolved_spoken = loaded_sw
+    if resolved_spoken is not None:
+        out["spoken_words"] = resolved_spoken
+    return out

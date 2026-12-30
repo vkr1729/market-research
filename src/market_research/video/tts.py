@@ -8,11 +8,12 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 import wave
 from pathlib import Path
 from typing import Any
 
-from .config import ROOT, VideoConfig
+from .config import ROOT, DeskEpisodeConfig, VideoConfig
 from .gcp import VertexClientPool, convert_usd
 
 _log = logging.getLogger(__name__)
@@ -28,16 +29,39 @@ def _hints_hash(hints: dict[str, str]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 
-def line_cache_key(model: str, voice: str, style: str, spoken_text: str, hints_hash: str) -> str:
-    raw = json.dumps([model, voice, style, spoken_text, hints_hash], ensure_ascii=False, separators=(",", ":"))
+def _validate_atempo(atempo: float) -> float:
+    val = float(atempo)
+    if not (0.75 <= val <= 1.25):
+        raise ValueError(f"atempo must be within [0.75, 1.25], got {atempo!r}")
+    return val
+
+
+def line_cache_key(
+    model: str,
+    voice: str,
+    style: str,
+    spoken_text: str,
+    hints_hash: str,
+    *,
+    atempo: float = 1.0,
+    language_code: str = "",
+) -> str:
+    payload: list[Any] = [model, voice, style, spoken_text, hints_hash]
+    tempo = _validate_atempo(atempo)
+    if abs(tempo - 1.0) > 1e-6:
+        payload.append(round(tempo, 4))
+    lang = language_code.strip()
+    if lang:
+        payload.append(f"lang={lang}")
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
 def estimate_tts_cost_usd(spoken_text: str) -> float:
-    """Conservative Jan 2027+ USD estimate calibrated on `spoken_text` ($1/1M in, $18/1M out)."""
+    """Calibrated Jan 2027+ USD estimate (`122 WPM`, `1.6` prompt tok/w, `25 tok/s`, `$1/$18` per 1M)."""
     words = max(1, len(spoken_text.split()))
-    est_s = max(2.0, words / (145.0 / 60.0) * 1.15)
-    usd = (words * 1.4 * 1.0 + est_s * 25.0 * 18.0) / 1_000_000.0
+    est_s = max(2.0, words / (122.0 / 60.0))
+    usd = (words * 1.6 * 1.0 + est_s * 25.0 * 18.0) / 1_000_000.0
     return round(usd, 6)
 
 
@@ -68,19 +92,27 @@ def _is_valid_cached_wav(path: Path, sample_rate: int) -> float | None:
         return None
 
 
-def _normalize_line_wav(raw_wav: Path, out_wav: Path, sample_rate: int = 48000) -> float:
-    """Resample 24 kHz mono WAV → 48 kHz stereo PCM atomically with non-overlapping micro-fades."""
+def _normalize_line_wav(
+    raw_wav: Path,
+    out_wav: Path,
+    sample_rate: int = 48000,
+    *,
+    atempo: float = 1.0,
+) -> float:
+    """Resample 24 kHz mono WAV → 48 kHz stereo PCM atomically with optional `atempo` and micro-fades."""
+    tempo = _validate_atempo(atempo)
+    use_atempo = abs(tempo - 1.0) > 1e-6
     dur = wav_duration_s(raw_wav)
-    if dur <= 0.001:
-        af = f"aresample={sample_rate}"
-    else:
-        fade_d = min(0.008, dur / 2.0)
-        fade_out_st = max(fade_d, dur - fade_d)
-        af = (
-            f"aresample={sample_rate},"
-            f"afade=t=in:st=0:d={fade_d:.6f},"
-            f"afade=t=out:st={fade_out_st:.6f}:d={fade_d:.6f}"
-        )
+    eff_dur = dur / tempo if use_atempo else dur
+    parts = [f"aresample={sample_rate}"]
+    if use_atempo:
+        parts.append(f"atempo={tempo:.4f}")
+    if eff_dur > 0.001:
+        fade_d = min(0.008, eff_dur / 2.0)
+        fade_out_st = max(fade_d, eff_dur - fade_d)
+        parts.append(f"afade=t=in:st=0:d={fade_d:.6f}")
+        parts.append(f"afade=t=out:st={fade_out_st:.6f}:d={fade_d:.6f}")
+    af = ",".join(parts)
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     tmp_wav = out_wav.with_name(f".{out_wav.stem}.{os.getpid()}.tmp.wav")
     try:
@@ -127,16 +159,21 @@ def _synth_one_vertex(
     spoken_text: str,
     *,
     speaker: str = "",
+    language_code: str = "",
 ) -> tuple[bytes, dict[str, int] | None]:
     from google.genai import types
 
+    speech_kwargs: dict[str, Any] = {
+        "voice_config": types.VoiceConfig(
+            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)
+        )
+    }
+    lang = language_code.strip()
+    if lang:
+        speech_kwargs["language_code"] = lang
     cfg = types.GenerateContentConfig(
         response_modalities=["AUDIO"],
-        speech_config=types.SpeechConfig(
-            voice_config=types.VoiceConfig(
-                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)
-            )
-        ),
+        speech_config=types.SpeechConfig(**speech_kwargs),
     )
     contents: Any = spoken_text
     if style:
@@ -172,6 +209,66 @@ def _synth_one_vertex(
     return bytes(data), _extract_usage_metadata(resp)
 
 
+def _resolve_voice_and_style(cfg: VideoConfig, speaker: str) -> tuple[str, str]:
+    spk = (speaker or "").strip().lower()
+    if spk == "narrator":
+        return cfg.voices.narrator, cfg.voices.narrator_style
+    if spk == "strategist":
+        return cfg.voices.strategist, cfg.voices.strategist_style
+    if spk == "skeptic":
+        return cfg.voices.skeptic, cfg.voices.skeptic_style
+    raise ValueError(f"Unknown TTS speaker {speaker!r}; expected narrator|strategist|skeptic.")
+
+
+def prune_tts_cache(
+    cache_dir: Path,
+    *,
+    max_age_days: int = 28,
+    max_bytes: int = 2 * 1024**3,
+    now_ts: float | None = None,
+) -> tuple[int, int]:
+    """Evict cached TTS WAVs older than `max_age_days` or exceeding `max_bytes` (oldest first)."""
+    if not cache_dir.exists():
+        return 0, 0
+    cutoff = (time.time() if now_ts is None else now_ts) - max_age_days * 86400.0
+    files: list[tuple[float, int, Path]] = []
+    for p in cache_dir.glob("*.wav"):
+        if p.name.startswith("."):
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        files.append((st.st_mtime, st.st_size, p))
+
+    removed = 0
+    freed = 0
+    kept: list[tuple[float, int, Path]] = []
+    for mtime, size, p in sorted(files, key=lambda row: row[0]):
+        if mtime < cutoff:
+            try:
+                p.unlink()
+                removed += 1
+                freed += size
+            except OSError:
+                kept.append((mtime, size, p))
+        else:
+            kept.append((mtime, size, p))
+
+    total_bytes = sum(size for _mt, size, _p in kept)
+    for _mtime, size, p in kept:
+        if total_bytes <= max_bytes:
+            break
+        try:
+            p.unlink()
+            removed += 1
+            freed += size
+            total_bytes -= size
+        except OSError:
+            continue
+    return removed, freed
+
+
 def _synthesize_turn_with_usage(
     pool: VertexClientPool,
     cfg: VideoConfig,
@@ -180,24 +277,43 @@ def _synthesize_turn_with_usage(
     spoken_text: str,
     week: str,
     cache_dir: Path | None = None,
+    pronounce_overrides: dict[str, str] | None = None,
+    before_miss: Any = None,
+    atempo: float = 1.0,
 ) -> tuple[Path, float, bool, dict[str, int] | None]:
-    voice = cfg.voices.strategist if speaker == "strategist" else cfg.voices.skeptic
-    style = cfg.voices.strategist_style if speaker == "strategist" else cfg.voices.skeptic_style
-    h_hints = _hints_hash(cfg.episode.pronounce_hints)
-    key = line_cache_key(cfg.models.tts, voice, style, spoken_text, h_hints)
+    tempo = _validate_atempo(atempo)
+    voice, style = _resolve_voice_and_style(cfg, speaker)
+    lang = cfg.voices.narrator_language_code.strip() if (speaker or "").strip().lower() == "narrator" else ""
+    hints = (
+        {**cfg.episode.pronounce_hints, **pronounce_overrides}
+        if pronounce_overrides
+        else cfg.episode.pronounce_hints
+    )
+    h_hints = _hints_hash(hints)
+    key = line_cache_key(cfg.models.tts, voice, style, spoken_text, h_hints, atempo=tempo, language_code=lang)
     cdir = cache_dir if cache_dir is not None else (ROOT / cfg.cache.tts_cache_dir)
     out_wav = cdir / f"{key}.wav"
     cached_dur = _is_valid_cached_wav(out_wav, cfg.episode.sample_rate)
     if cached_dur is not None:
         return out_wav, cached_dur, True, None
 
+    if callable(before_miss):
+        before_miss(spoken_text)
+
     cdir.mkdir(parents=True, exist_ok=True)
     raw_wav = cdir / f"{key}.{os.getpid()}.raw.wav"
     est_cost_usd = estimate_tts_cost_usd(spoken_text)
 
     def _call(client: Any, _profile: Any) -> tuple[bytes, dict[str, int] | None]:
-        return _synth_one_vertex(client, cfg.models.tts, voice, style, spoken_text, speaker=speaker)
+        return _synth_one_vertex(
+            client, cfg.models.tts, voice, style, spoken_text, speaker=speaker, language_code=lang
+        )
 
+    meta: dict[str, Any] = {"speaker": speaker, "voice": voice, "chars": len(spoken_text), "has_style": bool(style)}
+    if abs(tempo - 1.0) > 1e-6:
+        meta["atempo"] = round(tempo, 4)
+    if lang:
+        meta["language_code"] = lang
     (audio_bytes, usage_meta), _prof = pool.run(
         kind="tts",
         model=cfg.models.tts,
@@ -205,11 +321,11 @@ def _synthesize_turn_with_usage(
         est_cost_usd=est_cost_usd,
         fn=_call,
         week=week,
-        meta={"speaker": speaker, "voice": voice, "chars": len(spoken_text), "has_style": bool(style)},
+        meta=meta,
     )
     raw_wav.write_bytes(audio_bytes)
     try:
-        dur = _normalize_line_wav(raw_wav, out_wav, sample_rate=cfg.episode.sample_rate)
+        dur = _normalize_line_wav(raw_wav, out_wav, sample_rate=cfg.episode.sample_rate, atempo=tempo)
     finally:
         raw_wav.unlink(missing_ok=True)
     return out_wav, dur, False, usage_meta
@@ -223,6 +339,7 @@ def synthesize_turn(
     spoken_text: str,
     week: str,
     cache_dir: Path | None = None,
+    atempo: float = 1.0,
 ) -> tuple[Path, float, bool]:
     """Return `(wav_48k_path, duration_s, cache_hit)` for one dialogue turn."""
     out_wav, dur, is_hit, _usage = _synthesize_turn_with_usage(
@@ -232,6 +349,7 @@ def synthesize_turn(
         spoken_text=spoken_text,
         week=week,
         cache_dir=cache_dir,
+        atempo=atempo,
     )
     return out_wav, dur, is_hit
 
@@ -242,8 +360,19 @@ def synthesize_script_turns(
     out_dir: Path,
     *,
     pool: VertexClientPool | None = None,
+    max_calls: int | None = None,
+    max_chars: int | None = None,
+    desk_cfg: DeskEpisodeConfig | None = None,
+    atempo: float | None = None,
 ) -> dict[str, Any]:
     """Synthesize every turn in `video_script.json` into cached 48 kHz WAVs + manifest."""
+    default_act_pause = desk_cfg.pause_act_break_ms if desk_cfg is not None else cfg.episode.pause_act_break_ms
+    same_spk_pause = desk_cfg.pause_same_speaker_ms if desk_cfg is not None else cfg.episode.pause_same_speaker_ms
+    handoff_pause = desk_cfg.pause_turn_handoff_ms if desk_cfg is not None else cfg.episode.pause_turn_handoff_ms
+    eff_atempo = _validate_atempo(
+        atempo if atempo is not None else (desk_cfg.atempo if desk_cfg is not None else 1.0)
+    )
+
     active_pool = VertexClientPool(cfg) if pool is None else pool
     week = str(script.get("week", ""))
     lines_dir = out_dir / "lines"
@@ -252,29 +381,47 @@ def synthesize_script_turns(
     usage_totals: dict[str, int] = {}
     hits = 0
     misses = 0
+    synth_chars = 0
+
+    def _guard_miss(text: str) -> None:
+        if max_calls is not None and misses >= max_calls:
+            raise RuntimeError(f"Per-run TTS call cap exceeded (max_calls={max_calls}).")
+        if max_chars is not None and synth_chars + len(text) > max_chars:
+            raise RuntimeError(
+                f"Per-run TTS character cap exceeded ({synth_chars + len(text)} > {max_chars})."
+            )
 
     for act in script.get("acts", []):
         act_id = act.get("act")
         chapter_title = str(act.get("chapter_title", ""))
         for beat in act.get("beats", []):
             bid = str(beat["beat_id"])
-            pause_after_ms = int(beat.get("pause_after_ms", cfg.episode.pause_act_break_ms))
+            pause_after_ms = int(beat.get("pause_after_ms", default_act_pause))
+            beat_overrides = beat.get("pronounce_overrides") if isinstance(beat.get("pronounce_overrides"), dict) else None
             turns = beat.get("turns") or []
             for ti, turn in enumerate(turns):
                 speaker = str(turn["speaker"]).lower()
                 spoken_text = str(turn["spoken_text"])
                 display_text = str(turn["display_text"])
+                turn_overrides = turn.get("pronounce_overrides") if isinstance(turn.get("pronounce_overrides"), dict) else None
+                merged_overrides = None
+                if beat_overrides or turn_overrides:
+                    merged_overrides = {**(beat_overrides or {}), **(turn_overrides or {})}
                 cached_wav, dur_s, is_hit, usage_meta = _synthesize_turn_with_usage(
                     active_pool,
                     cfg,
                     speaker=speaker,
                     spoken_text=spoken_text,
                     week=week,
+                    pronounce_overrides=merged_overrides,
+                    before_miss=_guard_miss,
+                    atempo=eff_atempo,
                 )
                 if is_hit:
                     hits += 1
                 else:
                     misses += 1
+                    synth_chars += len(spoken_text)
                 if usage_meta:
                     for uk, uv in usage_meta.items():
                         usage_totals[uk] = usage_totals.get(uk, 0) + uv
@@ -285,7 +432,7 @@ def synthesize_script_turns(
                     gap_ms = pause_after_ms
                 else:
                     next_spk = str(turns[ti + 1]["speaker"]).lower()
-                    gap_ms = cfg.episode.pause_same_speaker_ms if next_spk == speaker else cfg.episode.pause_turn_handoff_ms
+                    gap_ms = same_spk_pause if next_spk == speaker else handoff_pause
                 manifest.append({
                     "act": act_id,
                     "chapter_title": chapter_title,
@@ -300,7 +447,7 @@ def synthesize_script_turns(
                     "usage_metadata": usage_meta,
                 })
 
-    payload = {
+    payload: dict[str, Any] = {
         "week": week,
         "model": cfg.models.tts,
         "sample_rate": cfg.episode.sample_rate,
@@ -309,6 +456,8 @@ def synthesize_script_turns(
         "usage_totals": usage_totals,
         "turns": manifest,
     }
+    if abs(eff_atempo - 1.0) > 1e-6:
+        payload["atempo"] = round(eff_atempo, 4)
     manifest_path = out_dir / "tts_manifest.json"
     tmp_manifest = manifest_path.with_name(f".{manifest_path.stem}.{os.getpid()}.tmp.json")
     try:

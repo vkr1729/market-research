@@ -31,6 +31,10 @@ VEO_PROMPTS: dict[str, tuple[str, int]] = {
         "Ultra-subtle slow camera glide past brushed dark basalt columns catching warm muted gold edge light in deep shadow, minimalist luxury editorial look, zero text, zero coins with markings, zero logos.",
         6,
     ),
+    "atrium_dawn": (
+        "Slow meditative glide past tall muted limestone colonnade arches in an empty neoclassical atrium at soft dawn, warm archival stone light casting subtle diagonal shafts across pale travertine floors, calm editorial documentary atmosphere, zero text, zero numbers, zero logos, zero charts, zero people.",
+        4,
+    ),
 }
 
 _FONT_CANDIDATES = (
@@ -49,6 +53,47 @@ def _pick_font(size: int) -> Any:
     return ImageFont.load_default()
 
 
+def veo_rate_usd(model: str, resolution: str = "720p", *, has_audio: bool = False) -> float:
+    """Vertex AI `us-central1` per-second rate keyed by `(model_tier, resolution, has_audio)`."""
+    m = (model or "").lower()
+    res = (resolution or "720p").lower()
+    is_1080 = res == "1080p"
+    if "lite" in m:
+        if has_audio:
+            return 0.08 if is_1080 else 0.05
+        return 0.05 if is_1080 else 0.03
+    if "fast" in m:
+        if has_audio:
+            return 0.15 if is_1080 else 0.10
+        return 0.10 if is_1080 else 0.08
+    return 0.40 if has_audio else 0.20
+
+
+def probe_veo_durations_frames(veo_dir: Path, *, fps: int = 24) -> dict[str, int]:
+    """Probe each staged Veo MP4 duration via `ffprobe` and convert to frame count."""
+    out: dict[str, int] = {}
+    if not veo_dir.exists():
+        return out
+    for mp4 in sorted(veo_dir.glob("*.mp4")):
+        if mp4.name.startswith("."):
+            continue
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(mp4),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        dur_s = float(res)
+        if dur_s > 0:
+            out[mp4.stem] = max(1, round(dur_s * fps))
+    return out
+
+
 def transcode_veo_clip(src_mp4: Path, dst_mp4: Path, *, width: int = 1920, height: int = 1080, fps: int = 24) -> Path:
     """Conform Veo clip atomically to muted 1080p24 H.264 with short GOP and complete bt709 VUI tags."""
     dst_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -63,6 +108,7 @@ def transcode_veo_clip(src_mp4: Path, dst_mp4: Path, *, width: int = 1920, heigh
                 "-c:v", "libx264", "-crf", "20", "-preset", "medium", "-g", str(fps),
                 "-pix_fmt", "yuv420p",
                 "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
                 "-movflags", "+faststart",
                 str(tmp_mp4),
             ],
@@ -99,7 +145,7 @@ def ensure_veo_clip(
     raw_mp4 = cache_dir / f"{theme}_{dur}s_{resolution}_{model_tag}.{os.getpid()}.raw.mp4"
     clean_mp4 = cache_dir / f"{theme}_{dur}s_{resolution}_{model_tag}.mp4"
     if not clean_mp4.exists():
-        rate_usd = 0.05 if "lite" in use_model else (0.10 if "fast" in use_model else 0.20)
+        rate_usd = veo_rate_usd(use_model, resolution, has_audio=False)
         est_cost_usd = round(dur * rate_usd, 6)
 
         def _call(client: Any, _profile: Any) -> bytes:

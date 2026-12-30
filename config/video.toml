@@ -19,6 +19,35 @@ strategist = "Charon"
 skeptic = "Kore"
 strategist_style = "Calm, sharp institutional macro strategist. Crisp pacing, clear numerical emphasis, dry confidence."
 skeptic_style = "Measured quantitative skeptic. Probing, concise, pushes back with base rates, caveats, and data limits."
+narrator = "Kore"
+narrator_style = "Poised, crisp Indian English broadcast news anchor. Speak at a measured, brisk newsroom pace with clear diction, warm authority, and brief pauses after key figures. Zero urgency or theatricality."
+
+[desk_episode]
+veo_model = "veo-3.1-lite-generate-001"
+min_words = 300
+max_words = 375
+prose_light_min_words = 480
+prose_light_max_words = 560
+quiet_min_words = 115
+quiet_max_words = 145
+turn_max_words = 95
+spoken_turn_warn_words = 75
+max_figures_per_beat_warn = 4
+max_figures_per_beat_error = 7
+max_figures_per_episode_warn = 14
+max_figures_per_episode_error = 20
+max_dates_per_beat_warn = 2
+desk_title_max_chars = 90
+pause_same_speaker_ms = 600
+pause_turn_handoff_ms = 800
+pause_act_break_ms = 1500
+end_slate_hold_ms = 6000
+sfx_style = "paper_tick"
+ambient_bed = true
+embed_unlisted = false
+estimated_wpm = 122.0
+atempo = 1.0
+max_tts_calls_per_run = 60
 
 [episode]
 width = 1920

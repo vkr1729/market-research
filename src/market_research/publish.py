@@ -226,7 +226,8 @@ def _format_scorecard_rows(snapshot: dict) -> list[dict[str, str]]:
 
 def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week: dict | None,
                         fc_scores: dict | None, live_url: str | None,
-                        published_video: dict | None = None) -> tuple[str, str]:
+                        published_video: dict | None = None,
+                        desk_editions: list[dict] | None = None) -> tuple[str, str]:
     sections = render.split_sections(narrative_text) if narrative_text else {}
     thesis_raw = sections.get("thesis", {}).get("raw", "").strip()
     deep_heading = sections.get("deepdive", {}).get("heading", "").strip()
@@ -276,6 +277,67 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
         text_lines += ["THESIS", thesis_raw, ""]
     if deep_heading:
         text_lines += [deep_heading, ""]
+
+    desk_text_items: list[str] = []
+    desk_html_items: list[str] = []
+    for d in desk_editions or []:
+        if not isinstance(d, dict):
+            continue
+        did = str(d.get("desk_id", ""))
+        if not render.is_valid_desk_id(did):
+            continue
+        title = str(d.get("title") or render.DESK_META[did]["title"])
+        headline = str(d.get("thesis_headline") or "").strip()
+        badge = str(d.get("score_badge") or "").strip()
+        d_mode = str(d.get("mode") or "active")
+        d_url = render.safe_http_url(f"{safe_live_url.rstrip('/')}/{week}/{did}.html") if safe_live_url else None
+        if not d_url and d.get("url"):
+            d_url = render.safe_http_url(str(d["url"]))
+        pv = d.get("published_video") if isinstance(d.get("published_video"), dict) else None
+        v_url = None
+        v_thumb = None
+        if pv and pv.get("privacy_actual") == "public":
+            v_url = render.safe_http_url(str(pv.get("url") or ""))
+            if safe_live_url and pv.get("thumb_public_rel"):
+                v_thumb = render.safe_http_url(f"{safe_live_url.rstrip('/')}/{week}/{pv['thumb_public_rel']}")
+        line = f"- {title}" + (f" [{badge}]" if badge else "") + (f" ({d_mode})" if d_mode == "quiet" else "")
+        if headline:
+            line += f": {headline}"
+        if d_url:
+            line += f" — {d_url}"
+        if v_url:
+            line += f" (Video: {v_url})"
+        desk_text_items.append(line)
+
+        hdr = html.escape(title) + (f" <span style='color:#475569;font-weight:400'>({html.escape(badge)})</span>" if badge else "")
+        if d_url:
+            hdr = f"<a href='{html.escape(d_url)}' style='color:#0F5C6E;text-decoration:none'>{hdr}</a>"
+        sub = f"<div style='font-family:Georgia,serif;color:#1C1917;font-size:14px;margin-top:2px'>{html.escape(headline)}</div>" if headline else ""
+        v_html = ""
+        if v_url:
+            t_img = (
+                f"<img src='{html.escape(v_thumb)}' alt='{html.escape(title)} video thumbnail' "
+                f"style='display:block;width:100%;max-width:260px;border-radius:6px;margin-top:6px;border:1px solid #D6CEC0'>"
+                if v_thumb else ""
+            )
+            v_html = f"<div style='margin-top:4px;font-size:12px'><a href='{html.escape(v_url)}' style='color:#9E3E18;text-decoration:none'>▶ Watch desk briefing</a>{t_img}</div>"
+        desk_html_items.append(
+            f"<div style='padding:10px 12px;border-top:1px solid #D6CEC0;background:#F7F3EC'>"
+            f"<div style='font-weight:700;font-size:13px;color:#1C1917'>{hdr}</div>{sub}{v_html}</div>"
+        )
+    if desk_text_items:
+        text_lines += ["DESK EDITIONS", *desk_text_items, ""]
+    desks_html = ""
+    if desk_html_items:
+        desks_html = (
+            "<div style='margin:16px 0;border:1px solid #D6CEC0;border-radius:8px;overflow:hidden;"
+            "font-family:Georgia,system-ui,-apple-system,Segoe UI,sans-serif'>"
+            "<div style='padding:8px 12px;background:#EFE9DF;font-size:11px;font-weight:700;"
+            "letter-spacing:0.07em;text-transform:uppercase;color:#475569'>Desk Editions</div>"
+            + "".join(desk_html_items)
+            + "</div>"
+        )
+
     text_lines.append("SCORECARD (Close | 1W | 1M)")
     for r in rows:
         text_lines.append(f"- {r['label']}: {r['close']} ({r['chg_1w']} 1W, {r['chg_1m']} 1M)")
@@ -308,6 +370,7 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
         f"{links_html}"
         f"{video_html}"
         f"<div style='background:#f8fafc;border:1px solid #e2e3e7;border-radius:10px;padding:14px 16px;margin:16px 0'>{thesis_html}</div>"
+        f"{desks_html}"
         f"{deep_html}"
         "<table style='border-collapse:collapse;width:100%;font-size:14px;margin:14px 0'>"
         "<thead><tr>"
@@ -358,8 +421,29 @@ def send_email(
     fc_week = forecast.load_week(snapshot["asof"])
     fc_scores = forecast.load_scores()
     published_video = render.load_published_video(wd)
+    loaded_desks = render.load_desk_editions(wd)
+    desk_editions = []
+    for did in render.DESK_IDS:
+        dj = loaded_desks.get(did)
+        if not dj:
+            continue
+        score_badge = ""
+        for b in dj.get("meta_badges") or []:
+            if isinstance(b, dict) and str(b.get("label", "")).lower() == "score":
+                score_badge = str(b.get("value") or "")
+                break
+        desk_editions.append({
+            "desk_id": did,
+            "title": render.DESK_META[did]["title"],
+            "mode": dj.get("mode", "active"),
+            "score_badge": score_badge,
+            "thesis_headline": dj.get("thesis_headline", ""),
+            "published_video": render.load_published_video(wd, desk_id=did, embed_unlisted=False),
+        })
     text_body, html_body = _build_email_bodies(
-        week, snapshot, narrative_text, fc_week, fc_scores, live_url, published_video=published_video
+        week, snapshot, narrative_text, fc_week, fc_scores, live_url,
+        published_video=published_video,
+        desk_editions=desk_editions or None,
     )
 
     recipients = [r.strip() for r in env["RECIPIENT_EMAIL"].split(",") if r.strip()]
