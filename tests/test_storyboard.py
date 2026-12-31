@@ -37,11 +37,47 @@ def test_context_pack_liquidity_verified_facts_and_generic_fallback():
     assert len(dist["sofr_tgcr_recent_5"]) == 5
     assert any("scalar" in c.lower() for c in pack["caveats"])
 
-    # Generic fallback works cleanly for non-liquidity desks.
+    # Generic check replaced with rich verified extractors across all 5 remaining desks.
     eq = context_pack.build_context_pack(snapshot, "equities")
     assert eq["desk_id"] == "equities"
-    assert eq["desk_summary"]["instruments_count"] > 0
+    assert len(eq["regime_flips"]) == 4
+    assert len(eq["regime_history_12w"]) == 12
+    assert eq["breadth_internals"]["buckets"]["industries"]
+    assert {r["key"] for r in eq["positioning"]} == {"es_lev", "es_am", "ndx_lev"}
     assert eq["upcoming_turns"] == [{"date": "2026-12-31", "kind": "year-end turn"}]
+
+    rt = context_pack.build_context_pack(snapshot, "rates")
+    assert rt["curve"]["tenors"]
+    assert rt["decomp_10y"]["nominal_bp"] == 5.0
+    assert "effr" in rt["fed_path"]
+    assert any("THREEFYTP10" in w for w in rt["warnings"])
+    assert {r["key"] for r in rt["positioning"]} == {"ust2_lev", "ust10_lev", "ust30_lev"}
+
+    cv = context_pack.build_context_pack(snapshot, "credit-vol")
+    hy = next(r for r in cv["instruments"] if r["key"] == "hy_oas")
+    assert hy["oas_bp"] == 355.0
+    assert round(cv["vol"]["vrp"], 1) == -6.2
+    assert {r["key"] for r in cv["positioning"]} == {"vix_lev"}
+
+    gm = context_pack.build_context_pack(snapshot, "gold-metals")
+    assert gm["gold_fv"]["level_fit"]["out_of_domain"] is True
+    assert gm["gold_fv"]["chg26w_fit"]["attribution"]["real10_pct"]
+    assert gm["miners_beta"]["gdx"]
+    assert {r["key"] for r in gm["positioning"]} == {"gold_mm", "silver_mm", "copper_mm"}
+
+    glb = context_pack.build_context_pack(snapshot, "global-macro")
+    assert glb["corr_breaks"]["total_breaks"] == 18
+    assert glb["corr_breaks"]["strong_breaks_z28_count"] == 8
+    assert glb["corr_breaks"]["strong_ust10_breaks_count"] == 4
+    assert glb["corr_breaks"]["strong_real10_breaks_count"] == 4
+    assert glb["corr_breaks"]["nominal_ust10_breaks_count"] == 6
+    assert (
+        glb["corr_breaks"]["reconciliation_note"]
+        == "18 total flagged breaks in snapshot; 8 strong (4 UST10 + 4 real10), 6 nominal UST10 pairs overall."
+    )
+    jpy = next(r for r in glb["positioning"] if r["key"] == "jpy_lev")
+    assert jpy["inverse_price"] is True
+    assert any("DTWEXBGS" in w for w in glb["warnings"])
 
 
 def test_calibrated_state_and_quarter_label():

@@ -66,15 +66,15 @@
 }
 :root {
   color-scheme: light;
-  --canvas: #FAFAF8;
-  --surface: #F3F2EF;
+  --canvas: #F8F9FA;
+  --surface: #F1F3F5;
   --card: #FFFFFF;
-  --rule: #E2E0DB;
-  --ink: #1E2022;
-  --muted: #5C6166;
-  --accent: #3D4F44;
-  --deviation: #8C3B2B;
-  --deviation-tint: #F6ECE9;
+  --rule: #E5E7EB;
+  --ink: #111827;
+  --muted: #5B6270;
+  --accent: #2F5D50;
+  --deviation: #A64632;
+  --deviation-tint: #F8ECE9;
   --font-display: "Noto Serif Display", Georgia, "Iowan Old Style", "Lato", serif;
   --font-serif: "Noto Serif", Georgia, "Iowan Old Style", "Lato", serif;
   --font-sans: "Lato", system-ui, -apple-system, sans-serif;
@@ -232,7 +232,7 @@ h1 {
   height: 42px;
   border: 1px solid var(--canvas);
   border-radius: 6px;
-  background: rgba(30, 32, 34, 0.86);
+  background: rgba(17, 24, 39, 0.86);
   color: var(--canvas);
   font-size: 18px;
   cursor: pointer;
@@ -547,7 +547,7 @@ footer {
 @media print {
   @page { margin: 12mm; }
   * { color-adjust: exact; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  body { background: #FAFAF8; color: #1E2022; font-size: 10pt; line-height: 1.48; }
+  body { background: #F8F9FA; color: #111827; font-size: 10pt; line-height: 1.48; }
   .topbar, .yt-play, .schematic-scroll-cue, .flow-dot { display: none !important; }
   .simple-flow-card { animation: none !important; opacity: 1 !important; }
   .schematic-desktop { display: block !important; }
@@ -557,7 +557,7 @@ footer {
   .chart-card, .schematic-section, .video-band, .pullquote { break-inside: avoid; page-break-inside: avoid; }
   .scroll { overflow: visible; }
   details.data > summary { margin-bottom: 8px; }
-  a { color: #1E2022; text-decoration: none; }
+  a { color: #111827; text-decoration: none; }
 }
 </style>
 </head>
@@ -566,6 +566,7 @@ footer {
   <header class="topbar">
     <nav class="desk-nav" aria-label="Desk navigation">
       <a class="brand-link" href="dashboard.html">Overview</a>
+      <a href="regime.html">Regime</a>
       {% for did in desk_ids %}
       <a href="{% if did in available_desks %}{{ did }}.html{% else %}dashboard.html#{{ desk_meta[did].anchor }}{% endif %}"{% if did == desk_id %} aria-current="page"{% endif %}>{{ desk_meta[did].title }}</a>
       {% endfor %}
@@ -674,6 +675,7 @@ footer {
     </section>
     {% endif %}
 
+    {% if desk_id == 'liquidity' or desk_reference %}
     <details class="data">
       <summary>Reference Tables &amp; Internal Score</summary>
 
@@ -704,8 +706,77 @@ footer {
         {% endfor %}
       </div>
       {% endif %}
+      {% elif desk_reference %}
+      {% if desk_reference.score_label %}
+      <div class="internal-score">
+        <span class="is-label">{{ desk_reference.score_label }}</span>
+        <strong class="is-value">{{ desk_reference.score_value }}</strong>
+        {% if desk_reference.score_meta %}<span class="is-meta">{{ desk_reference.score_meta }}</span>{% endif %}
+      </div>
+      {% endif %}
+      {% if desk_reference.delta_note %}
+      <p class="score-delta">{{ desk_reference.delta_note|gdp_q }}</p>
+      {% endif %}
+      {% for sec in desk_reference.sections %}
+        <h3>{{ sec.title }}</h3>
+        {% if sec.kind == 'kpis' %}
+        <div class="kpi-row">
+          {% for it in sec['items'] %}<span class="kpi"><span class="kl">{{ it.label }}</span><b>{{ it.value }}</b></span>{% endfor %}
+        </div>
+        {% elif sec.kind == 'inst' %}
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Instrument</th>{% for c in sec.cols %}<th>{{ {'last':'Last','1w':'1W','z':'z','1m':'1M','3m':'3M','ytd':'YTD','v200':'vs 200d'}[c] }}</th>{% endfor %}</tr></thead>
+            <tbody>
+              {% for r in sec.rows %}
+              <tr>
+                <td>{{ r.label }}{% if r.prelim %}<sup class="pre" title="Preliminary Treasury.gov print">P</sup>{% endif %}{% if r.stale %}<sup class="pre pre--stale" title="Last print {{ r.last_date }}">S</sup>{% endif %}</td>
+                {% if 'last' in sec.cols %}<td><b>{{ r.last }}</b></td>{% endif %}
+                {% if '1w' in sec.cols %}<td>{{ r.chg_1w }}</td>{% endif %}
+                {% if 'z' in sec.cols %}<td>{{ r.z_1w }}</td>{% endif %}
+                {% if '1m' in sec.cols %}<td>{{ r.chg_1m }}</td>{% endif %}
+                {% if '3m' in sec.cols %}<td>{{ r.chg_3m }}</td>{% endif %}
+                {% if 'ytd' in sec.cols %}<td>{{ r.chg_ytd }}</td>{% endif %}
+                {% if 'v200' in sec.cols %}<td>{{ r.vs_200d }}</td>{% endif %}
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% elif sec.kind == 'matrix' %}
+        <div class="scroll">
+          <table>
+            <thead><tr>{% for h in sec.headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+            <tbody>
+              {% for r in sec.rows %}<tr><td><b>{{ r.tenor }}</b></td>{% for v in r.vals %}<td>{{ v }}</td>{% endfor %}</tr>{% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% elif sec.kind == 'grid' %}
+        <div class="scroll">
+          <table>
+            <thead><tr>{% for h in sec.headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+            <tbody>
+              {% for r in sec.rows %}<tr>{% for cell in r %}<td>{% if loop.first %}<b>{{ cell }}</b>{% else %}{{ cell }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% elif sec.kind == 'pos' %}
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Contract</th><th>Net % OI</th><th>Δ1W</th><th>Δ4W</th><th>3y Pctile</th><th>Px 4W</th><th>Quadrant</th><th>Date</th></tr></thead>
+            <tbody>
+              {% for p in sec.rows %}
+              <tr><td><b>{{ p.label }}</b>{% if p.note %}<div class="why">{{ p.note }}</div>{% endif %}</td><td>{{ p.net }}</td><td>{{ p.d1w }}</td><td>{{ p.d4w }}</td><td>{{ p.pctile }}</td><td>{{ p.px4 }}</td><td>{{ p.quadrant }}</td><td class="muted">{{ p.date }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+      {% endfor %}
       {% endif %}
     </details>
+    {% endif %}
 
     {% if desk_sources %}
     <section class="sources-section" aria-label="Sources">
@@ -738,7 +809,10 @@ footer {
     return;
   }
   function draw(el) {
-    if (el.dataset.drawn) return;
+    if (el.dataset.drawn) {
+      if (el.clientWidth && Plotly.Plots && Plotly.Plots.resize) Plotly.Plots.resize(el);
+      return;
+    }
     var scriptEl = document.getElementById("fig-" + el.dataset.fig);
     if (!scriptEl) return;
     var fig = JSON.parse(scriptEl.textContent);

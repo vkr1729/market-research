@@ -28,7 +28,7 @@ export const ShiftBars: React.FC<{
 
   const labelRight = 216;
   const plotL = 236;
-  const plotR = SCENE_W - 116;
+  const plotR = SCENE_W - 138;
   const plotW = plotR - plotL;
   const topY = 104;
   const botY = 368;

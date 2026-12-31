@@ -25,10 +25,11 @@ PALETTE = [BLUE, ORANGE, GREEN, PURPLE, RED, TEAL]
 def _base(fig: go.Figure, height: int = 300, **overrides) -> go.Figure:
     layout = dict(
         height=height,
-        margin=dict(l=48, r=48, t=30, b=36),
+        margin=dict(l=48, r=48, t=26, b=72),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        legend=dict(orientation="h", y=1.13, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=11)),
+        legend=dict(orientation="h", y=-0.20, yanchor="top", x=0, xanchor="left",
+                    bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
         hovermode="x unified",
         hoverlabel=dict(namelength=-1),
         font=dict(family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif", size=12),
@@ -46,6 +47,9 @@ def _finite(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+_LINE_DASHES = ("solid", "dash", "dot", "dashdot", "longdash", "longdashdot")
+
+
 def rebased(weekly: pd.DataFrame, cols: list[str], labels: dict[str, str], weeks: int = 53) -> go.Figure:
     df = _window(weekly, cols, weeks).ffill()
     fig = go.Figure()
@@ -54,8 +58,8 @@ def rebased(weekly: pd.DataFrame, cols: list[str], labels: dict[str, str], weeks
         if s.empty or not s.iloc[0]:
             continue
         fig.add_scatter(x=s.index, y=s / s.iloc[0] * 100, name=labels.get(col, col),
-                        line=dict(color=PALETTE[i % 6], width=2))
-    return _base(fig, yaxis=dict(title="Rebased = 100"))
+                        line=dict(color=PALETTE[i % 6], width=2, dash=_LINE_DASHES[i % len(_LINE_DASHES)]))
+    return _base(fig, height=340, margin=dict(l=48, r=24, t=24, b=88), yaxis=dict(title="Rebased = 100"))
 
 
 def bar_1w(rows: list[dict], group: str) -> go.Figure:
@@ -157,9 +161,9 @@ def rotation(rows: list[dict], keys: list[str], trails: dict | None = None) -> g
         ))
 
     return _base(
-        fig, height=470, hovermode="closest", annotations=annotations,
-        legend=dict(orientation="h", y=-0.17, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=11)),
-        margin=dict(l=48, r=20, t=22, b=92),
+        fig, height=490, hovermode="closest", annotations=annotations,
+        legend=dict(orientation="h", y=-0.20, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
+        margin=dict(l=48, r=20, t=22, b=112),
         xaxis=dict(title="RS 13w vs S&P 500, % pts", zeroline=True),
         yaxis=dict(title="RS 4w vs S&P 500, % pts", zeroline=True),
     )
@@ -227,9 +231,9 @@ def curve(snapshot_curve: dict) -> go.Figure:
     fig.update_yaxes(title_text="Yield, %", row=1, col=1)
     fig.update_yaxes(title_text="Δ bp", zeroline=True, row=2, col=1)
     fig.update_xaxes(type="category", row=2, col=1)
-    return _base(fig, height=370, barmode="group", hovermode="x unified",
-                 margin=dict(l=48, r=24, t=46, b=32),
-                 legend=dict(orientation="h", y=1.12, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=11)))
+    return _base(fig, height=410, barmode="group", hovermode="x unified",
+                 margin=dict(l=48, r=24, t=28, b=92),
+                 legend=dict(orientation="h", y=-0.20, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)))
 
 
 def decomp_10y(decomp: dict) -> go.Figure:
@@ -442,7 +446,7 @@ def z_dist(z_data: dict | None, rows: list[dict] | None = None, limit: int = 12)
             xref="paper", yref="paper", x=0, y=1.07, text=meta_txt, showarrow=False,
             xanchor="left", font=dict(size=10),
         ))
-    max_abs = max(2.6, max(abs(z) for z in zs) * 1.24)
+    max_abs = max(3.4, max(abs(z) for z in zs) * 1.52)
     return _base(
         fig, height=max(250, 24 * len(chosen) + 64), hovermode="closest", showlegend=False,
         margin=dict(l=148, r=46, t=34, b=34), annotations=annotations,
@@ -565,21 +569,31 @@ def _recent_3row(rd: dict, labels: dict[str, str], events: list[dict]) -> go.Fig
                         line=dict(color=RED, width=1.5, dash="dot"), connectgaps=True,
                         row=3, col=1, secondary_y=True)
 
-    # Event markers spanning all 3 rows; right-anchor events near the right edge so labels stay unclipped.
+    # Event markers spanning all 3 rows: compact numbered badges on vertical lines + non-overlapping key above plot.
     idx_map = {dt: i for i, dt in enumerate(x)}
+    matched_events = [e for e in events if e.get("date") in idx_map]
     shapes = []
     annotations = []
-    for j, ev in enumerate(e for e in events if e.get("date") in idx_map):
+    n_ev = len(matched_events)
+    for j, ev in enumerate(matched_events):
         dt = ev["date"]
-        anchor = "right" if idx_map[dt] >= 0.65 * max(1, len(x)) else "left"
         shapes.append(dict(
             type="line", xref="x", yref="paper", x0=dt, x1=dt, y0=0, y1=1,
             line=dict(color="rgba(148,163,184,0.55)", width=1, dash="dot"),
         ))
         annotations.append(dict(
-            x=dt, xref="x", yref="paper", y=1.015 - 0.048 * (j % 3),
-            text=ev["short"][:26], showarrow=False, xanchor=anchor,
-            font=dict(size=9.5), bgcolor="rgba(148,163,184,0.14)", borderpad=2,
+            x=dt, xref="x", yref="paper", y=0.99, yanchor="top", yshift=-14 * (j % 3),
+            text=str(j + 1), showarrow=False, xanchor="center",
+            font=dict(size=8.5), bgcolor="rgba(248,249,250,0.92)", borderpad=1.5,
+        ))
+        label_txt = str(ev.get("short", "")).strip()
+        if len(label_txt) > 44:
+            label_txt = label_txt[:43].rsplit(" ", 1)[0].rstrip(";,:") + "…"
+        annotations.append(dict(
+            x=0, xref="paper", y=1.0, yref="paper", yanchor="bottom",
+            yshift=6 + 13 * (n_ev - 1 - j),
+            text=f"{j + 1}. {dt[5:]} — {label_txt}", showarrow=False, xanchor="left",
+            font=dict(size=9.5),
         ))
 
     fig.update_yaxes(title_text="Eq (=100)", row=1, col=1)
@@ -587,10 +601,11 @@ def _recent_3row(rd: dict, labels: dict[str, str], events: list[dict]) -> go.Fig
     fig.update_yaxes(title_text="DXY", showgrid=False, row=2, col=1, secondary_y=True)
     fig.update_yaxes(title_text="Metals", row=3, col=1, secondary_y=False)
     fig.update_yaxes(title_text="VIX" if stress_k == "vix" else "HY bp", showgrid=False, row=3, col=1, secondary_y=True)
+    top_m = 28 + 13 * n_ev if n_ev else 34
     return _base(
-        fig, height=490, shapes=shapes, annotations=annotations,
-        margin=dict(l=52, r=46, t=42, b=66),
-        legend=dict(orientation="h", y=-0.13, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
+        fig, height=535 + (13 * n_ev if n_ev else 0), shapes=shapes, annotations=annotations,
+        margin=dict(l=52, r=46, t=top_m, b=108),
+        legend=dict(orientation="h", y=-0.14, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
     )
 
 
@@ -622,7 +637,8 @@ def line_keys(weekly: pd.DataFrame, keys: list[str], labels: dict[str, str], wee
     df = _window(weekly, keys, weeks) * scale
     fig = go.Figure()
     for i, k in enumerate(df):
-        fig.add_scatter(x=df.index, y=df[k], name=labels.get(k, k), line=dict(color=PALETTE[i % 6], width=2))
+        fig.add_scatter(x=df.index, y=df[k], name=labels.get(k, k),
+                        line=dict(color=PALETTE[i % 6], width=2, dash=_LINE_DASHES[i % len(_LINE_DASHES)]))
     return _base(fig, yaxis=dict(title=title), showlegend=len(df.columns) > 1)
 
 
@@ -651,13 +667,13 @@ def _srf_split_bars(fig: go.Figure, srf: dict, *, row: int | None = None, col: i
     fig.add_annotation(
         x=0.01, y=1.0, xref=xref, yref=yref, text="$1B ex-turn trigger",
         showarrow=False, xanchor="left", yanchor="bottom", yshift=2,
-        font=dict(size=9.5), bgcolor="rgba(250,250,248,0.92)", borderpad=1.5,
+        font=dict(size=9.5), bgcolor="rgba(248,249,250,0.92)", borderpad=1.5,
     )
     fig.add_hline(y=10.0, line=dict(color="rgba(148,163,184,0.55)", dash="dot", width=1.0), **kw)
     fig.add_annotation(
         x=0.99, y=10.0, xref=xref, yref=yref, text="$10B turn watch",
         showarrow=False, xanchor="right", yanchor="bottom", yshift=2,
-        font=dict(size=9.5), bgcolor="rgba(250,250,248,0.92)", borderpad=1.5,
+        font=dict(size=9.5), bgcolor="rgba(248,249,250,0.92)", borderpad=1.5,
     )
 
 
@@ -892,8 +908,8 @@ def gold_fv(gfv: dict) -> go.Figure | None:
     if end_dt > "2021-12-31":
         fig.add_vrect(x0="2022-01-01", x1=end_dt, fillcolor="rgba(148,163,184,0.12)", line_width=0,
                       annotation_text="OOS (2022+)", annotation_position="top left")
-    return _base(fig, height=320, margin=dict(l=54, r=24, t=52, b=34),
-                 legend=dict(orientation="h", y=1.15, x=0, bgcolor="rgba(0,0,0,0)"),
+    return _base(fig, height=360, margin=dict(l=54, r=24, t=28, b=78),
+                 legend=dict(orientation="h", y=-0.22, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
                  yaxis=dict(title="6-month real-gold move, %"))
 
 
@@ -935,8 +951,8 @@ def gold_fv_level(gfv: dict) -> go.Figure | None:
     if end_dt > "2021-12-31":
         fig.add_vrect(x0="2022-01-01", x1=end_dt, fillcolor="rgba(148,163,184,0.12)", line_width=0,
                       annotation_text="OOS (2022+)", annotation_position="top left")
-    return _base(fig, height=340, margin=dict(l=54, r=24, t=56, b=36),
-                 legend=dict(orientation="h", y=1.15, x=0, bgcolor="rgba(0,0,0,0)"),
+    return _base(fig, height=375, margin=dict(l=54, r=24, t=28, b=78),
+                 legend=dict(orientation="h", y=-0.22, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
                  yaxis=dict(title="Constant latest-$ per oz"))
 
 
@@ -1010,9 +1026,9 @@ def vol_panel(vc: dict | None) -> go.Figure | None:
         if has_top:
             fig.update_yaxes(title_text="Ratio", row=2, col=1)
 
-    return _base(fig, height=350 if (has_top and has_bot) else 270,
-                 margin=dict(l=48, r=46, t=46, b=32),
-                 legend=dict(orientation="h", y=1.13, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=11)),
+    return _base(fig, height=395 if (has_top and has_bot) else 315,
+                 margin=dict(l=48, r=46, t=28, b=88),
+                 legend=dict(orientation="h", y=-0.20, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
                  **extra_layout)
 
 
@@ -1062,9 +1078,13 @@ def corr_regimes(cb: dict | None) -> go.Figure | None:
         if has_corr:
             fig.update_yaxes(title_text="β (52w)", row=2, col=1)
 
-    return _base(fig, height=340 if (has_corr and has_beta) else 260,
-                 margin=dict(l=48, r=24, t=46, b=32),
-                 legend=dict(orientation="h", y=1.13, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=11)))
+    if has_corr and has_beta:
+        fig.update_xaxes(tickformat="%b '%y", nticks=4, row=2, col=1)
+    else:
+        fig.update_xaxes(tickformat="%b '%y", nticks=4)
+    return _base(fig, height=385 if (has_corr and has_beta) else 305,
+                 margin=dict(l=48, r=24, t=28, b=84),
+                 legend=dict(orientation="h", y=-0.20, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)))
 
 
 def breadth_internals(bi: dict | None) -> go.Figure | None:
@@ -1096,8 +1116,8 @@ def breadth_internals(bi: dict | None) -> go.Figure | None:
         fig.add_bar(x=x_b, y=[_bv(buckets[k], "pct_50d", "pct_above_50d") for k, _ in bar_items], name="> 50d", marker_color=TEAL, row=1, col=2)
         fig.add_bar(x=x_b, y=[_bv(buckets[k], "pct_200d", "pct_above_200d") for k, _ in bar_items], name="> 200d", marker_color=BLUE, row=1, col=2)
         fig.update_yaxes(range=[0, 105], row=1, col=2)
-        return _base(fig, height=290, barmode="group", margin=dict(l=46, r=20, t=46, b=34),
-                     legend=dict(orientation="h", y=1.16, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)))
+        return _base(fig, height=335, barmode="group", margin=dict(l=46, r=20, t=28, b=88),
+                     legend=dict(orientation="h", y=-0.24, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)))
 
     fig = go.Figure()
     if has_hist:
@@ -1201,36 +1221,43 @@ def dynamic(spec: str, snapshot: dict, weekly: pd.DataFrame) -> go.Figure | None
 
 
 EDITORIAL_PALETTE = {
-    "paper": "#FAFAF8",
-    "surface": "#F3F2EF",
+    "paper": "#F8F9FA",
+    "surface": "#F1F3F5",
+    "stone": "#E5E7EB",
     "card": "#FFFFFF",
-    "rule": "#E2E0DB",
-    "ink": "#1E2022",
-    "muted": "#5C6166",
-    "accent": "#3D4F44",
-    "deviation": "#8C3B2B",
-    # Legacy keys aliased strictly to v3.1 calm tokens (no teal/amber/terracotta leaks).
-    "teal": "#3D4F44",
-    "terracotta": "#8C3B2B",
-    "amber": "#5C6166",
+    "rule": "#E5E7EB",
+    "ink": "#111827",
+    "muted": "#5B6270",
+    "accent": "#2F5D50",
+    "deviation": "#A64632",
+    # Calm neutral 6-color archival series palette (distinct light tones; lifted in dark mode).
+    "sage": "#2F5D50",
+    "steel": "#355C7D",
+    "terracotta": "#A64632",
+    "ochre": "#8B5E26",
+    "plum": "#6B4C6E",
+    "slate": "#5B6270",
+    # Legacy aliases.
+    "teal": "#2F5D50",
+    "amber": "#8B5E26",
 }
 
 _EDITORIAL_COLOR_MAP = {
-    BLUE.lower(): EDITORIAL_PALETTE["accent"],
-    TEAL.lower(): EDITORIAL_PALETTE["accent"],
-    GREEN.lower(): EDITORIAL_PALETTE["accent"],
-    "#059669": EDITORIAL_PALETTE["accent"],
-    "#34d399": EDITORIAL_PALETTE["accent"],
-    "#60a5fa": EDITORIAL_PALETTE["accent"],
-    ORANGE.lower(): EDITORIAL_PALETTE["muted"],
-    RED.lower(): EDITORIAL_PALETTE["deviation"],
-    "#dc2626": EDITORIAL_PALETTE["deviation"],
-    "#f87171": EDITORIAL_PALETTE["deviation"],
-    "#9f1239": EDITORIAL_PALETTE["deviation"],
-    PURPLE.lower(): EDITORIAL_PALETTE["muted"],
-    SLATE.lower(): EDITORIAL_PALETTE["muted"],
-    "#9ca3af": EDITORIAL_PALETTE["muted"],
-    "#94a3b8": EDITORIAL_PALETTE["muted"],
+    BLUE.lower(): EDITORIAL_PALETTE["steel"],
+    "#60a5fa": EDITORIAL_PALETTE["steel"],
+    TEAL.lower(): EDITORIAL_PALETTE["sage"],
+    GREEN.lower(): EDITORIAL_PALETTE["sage"],
+    "#059669": EDITORIAL_PALETTE["sage"],
+    "#34d399": "#4A8070",
+    ORANGE.lower(): EDITORIAL_PALETTE["ochre"],
+    RED.lower(): EDITORIAL_PALETTE["terracotta"],
+    "#dc2626": EDITORIAL_PALETTE["terracotta"],
+    "#f87171": "#C46B57",
+    "#9f1239": "#7D2E22",
+    PURPLE.lower(): EDITORIAL_PALETTE["plum"],
+    SLATE.lower(): EDITORIAL_PALETTE["slate"],
+    "#9ca3af": "#808488",
+    "#94a3b8": "#808488",
 }
 
 _RGB_RE = re.compile(
@@ -1239,22 +1266,22 @@ _RGB_RE = re.compile(
 )
 
 _EDITORIAL_RGB_MAP: dict[tuple[int, int, int], tuple[int, int, int]] = {
-    (59, 130, 246): (61, 79, 68),    # BLUE -> #3D4F44
-    (13, 148, 136): (61, 79, 68),    # TEAL -> #3D4F44
-    (16, 185, 129): (61, 79, 68),    # GREEN -> #3D4F44
-    (5, 150, 105): (61, 79, 68),     # #059669 -> #3D4F44
-    (52, 211, 153): (61, 79, 68),    # #34d399 -> #3D4F44
-    (96, 165, 250): (61, 79, 68),    # #60a5fa -> #3D4F44
-    (239, 68, 68): (140, 59, 43),    # RED -> #8C3B2B
-    (220, 38, 38): (140, 59, 43),    # #dc2626 -> #8C3B2B
-    (248, 113, 113): (140, 59, 43),  # #f87171 -> #8C3B2B
-    (159, 18, 57): (140, 59, 43),    # #9f1239 -> #8C3B2B
-    (217, 119, 6): (92, 97, 102),    # ORANGE -> #5C6166
-    (139, 92, 246): (92, 97, 102),   # PURPLE -> #5C6166
-    (100, 116, 139): (92, 97, 102),  # SLATE -> #5C6166
-    (148, 163, 184): (92, 97, 102),  # #94a3b8 -> #5C6166
-    (156, 163, 175): (92, 97, 102),  # #9ca3af -> #5C6166
-    (127, 127, 127): (92, 97, 102),
+    (59, 130, 246): (53, 92, 125),   # BLUE -> #355C7D (Steel)
+    (96, 165, 250): (53, 92, 125),   # #60a5fa -> #355C7D (Steel)
+    (13, 148, 136): (47, 93, 80),    # TEAL -> #2F5D50 (Sage)
+    (16, 185, 129): (47, 93, 80),    # GREEN -> #2F5D50 (Sage)
+    (5, 150, 105): (47, 93, 80),     # #059669 -> #2F5D50 (Sage)
+    (52, 211, 153): (74, 128, 112),  # #34d399 -> #4A8070
+    (239, 68, 68): (166, 70, 50),    # RED -> #A64632 (Terracotta)
+    (220, 38, 38): (166, 70, 50),    # #dc2626 -> #A64632
+    (248, 113, 113): (196, 107, 87), # #f87171 -> #C46B57
+    (159, 18, 57): (125, 46, 34),    # #9f1239 -> #7D2E22
+    (217, 119, 6): (139, 94, 38),    # ORANGE -> #8B5E26 (Ochre)
+    (139, 92, 246): (107, 76, 110),  # PURPLE -> #6B4C6E (Plum)
+    (100, 116, 139): (91, 98, 112),  # SLATE -> #5B6270
+    (148, 163, 184): (128, 132, 136),# #94a3b8 -> #808488
+    (156, 163, 175): (128, 132, 136),# #9ca3af -> #808488
+    (127, 127, 127): (91, 98, 112),
 }
 
 
@@ -1310,11 +1337,22 @@ def apply_editorial_theme(fig: go.Figure) -> go.Figure:
             if "color" in trace["connector"]["line"]:
                 trace["connector"]["line"]["color"] = _map_editorial_color(trace["connector"]["line"]["color"])
         if trace.get("type") == "heatmap":
-            trace["colorscale"] = [
-                [0.0, EDITORIAL_PALETTE["accent"]],
-                [0.5, EDITORIAL_PALETTE["surface"]],
-                [1.0, EDITORIAL_PALETTE["deviation"]],
-            ]
+            raw_cs = trace.get("colorscale") or []
+            low_col = str(raw_cs[0][1]).lower() if raw_cs and len(raw_cs[0]) >= 2 else ""
+            if low_col in ("#60a5fa", BLUE.lower()):
+                # Diverging correlation heatmap: negative = Steel, zero = Stone, positive = Terracotta.
+                trace["colorscale"] = [
+                    [0.0, EDITORIAL_PALETTE["steel"]],
+                    [0.5, EDITORIAL_PALETTE["stone"]],
+                    [1.0, EDITORIAL_PALETTE["terracotta"]],
+                ]
+            else:
+                # Signal heatmap (-1 caution -> Terracotta, 0 neutral -> Stone, +1 supportive -> Sage).
+                trace["colorscale"] = [
+                    [0.0, EDITORIAL_PALETTE["terracotta"]],
+                    [0.5, EDITORIAL_PALETTE["stone"]],
+                    [1.0, EDITORIAL_PALETTE["sage"]],
+                ]
             tf = trace.get("textfont") if isinstance(trace.get("textfont"), dict) else {}
             tf["color"] = EDITORIAL_PALETTE["ink"]
             trace["textfont"] = tf
@@ -1350,6 +1388,8 @@ def apply_editorial_theme(fig: go.Figure) -> go.Figure:
             ann["font"] = {**(ann.get("font") or {}), "color": EDITORIAL_PALETTE["ink"]}
             if "bgcolor" in ann and isinstance(ann["bgcolor"], str):
                 ann["bgcolor"] = _map_editorial_color(ann["bgcolor"])
+            if "arrowcolor" in ann and isinstance(ann["arrowcolor"], str):
+                ann["arrowcolor"] = _map_editorial_color(ann["arrowcolor"])
     return go.Figure(data=data.get("data"), layout=layout)
 
 

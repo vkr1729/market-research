@@ -28,7 +28,23 @@ VEO_PROMPTS: dict[str, tuple[str, int]] = {
         6,
     ),
     "gold_vault": (
-        "Ultra-subtle slow camera glide past brushed dark basalt columns catching warm muted gold edge light in deep shadow, minimalist luxury editorial look, zero text, zero coins with markings, zero logos.",
+        "Slow serene camera glide past warm sunlit architectural limestone walls and softly brushed muted brass panels in gentle daylight shadows, calm editorial documentary atmosphere, zero text, zero numbers, zero coins with markings, zero logos, zero charts, zero people.",
+        6,
+    ),
+    "equities_hall": (
+        "Warm daylight neoclassical exchange atrium with grand pale travertine hall, tall quiet arched windows casting soft diagonal light, subtle slow dolly glide forward, calm institutional documentary mood, zero text, zero numbers, zero logos, zero charts, zero screens, zero people.",
+        6,
+    ),
+    "rates_treasury": (
+        "Stately pale limestone treasury portico columns catching crisp late-afternoon sunlight, gentle architectural shadow play, subtle slow lateral pan, calm editorial documentary look, zero text, zero numbers, zero logos, zero charts, zero flags with text, zero people.",
+        6,
+    ),
+    "credit_bridge": (
+        "Calm architectural limestone-and-steel suspension bridge spanning a quiet misty river at soft golden dawn, subtle slow aerial drift, warm muted documentary tone, zero text, zero numbers, zero logos, zero charts, zero people.",
+        6,
+    ),
+    "global_globe": (
+        "Serene sunlit library gallery with warm oak tables and a soft brushed-brass architectural globe in shallow depth of field, calm slow lateral glide, warm editorial documentary photography, zero text, zero country labels, zero numbers, zero logos, zero charts, zero people.",
         6,
     ),
     "atrium_dawn": (

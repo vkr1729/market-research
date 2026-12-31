@@ -254,6 +254,222 @@ def _liquidity_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _slim_instrument(row: dict[str, Any], *, add_spread_bp: bool = False) -> dict[str, Any]:
+    out = {
+        k: row.get(k)
+        for k in (
+            "key",
+            "label",
+            "group",
+            "unit",
+            "last",
+            "last_date",
+            "chg_1w",
+            "chg_1m",
+            "chg_3m",
+            "chg_ytd",
+            "z_1w",
+            "pctile_1y",
+            "pctile_52w",
+            "vs_50d",
+            "vs_200d",
+            "ma50",
+            "ma200",
+            "rsi14",
+            "vol_ann",
+            "prelim",
+        )
+        if k in row
+    }
+    if add_spread_bp and row.get("unit") == "spread":
+        last = row.get("last")
+        if isinstance(last, (int, float)) and not isinstance(last, bool):
+            out["oas_bp"] = round(float(last) * 100.0, 1)
+            out["oas_unit_note"] = "converted from % in instrument.last to bp (chg_1w is already bp)"
+    return out
+
+
+def _select_instruments(
+    snapshot: dict[str, Any],
+    groups: tuple[str, ...],
+    *,
+    add_spread_bp: bool = False,
+) -> list[dict[str, Any]]:
+    wanted = set(groups)
+    return [
+        _slim_instrument(r, add_spread_bp=add_spread_bp)
+        for r in (snapshot.get("instruments") or [])
+        if isinstance(r, dict) and r.get("group") in wanted
+    ]
+
+
+def _select_positioning(snapshot: dict[str, Any], keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    wanted = set(keys)
+    out: list[dict[str, Any]] = []
+    for r in snapshot.get("positioning") or []:
+        if not isinstance(r, dict) or r.get("key") not in wanted:
+            continue
+        item = {k: v for k, v in r.items() if k != "series"}
+        if r.get("inverse_price"):
+            item["inverse_price"] = True
+        out.append(item)
+    return out
+
+
+def _select_macro(snapshot: dict[str, Any], keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    wanted = set(keys)
+    out: list[dict[str, Any]] = []
+    for r in snapshot.get("macro") or []:
+        if isinstance(r, dict) and r.get("key") in wanted:
+            out.append({k: v for k, v in r.items() if k != "series"})
+    return out
+
+
+def _filter_warnings(snapshot: dict[str, Any], tokens: tuple[str, ...]) -> list[str]:
+    low_tokens = tuple(t.lower() for t in tokens)
+    return [
+        str(w)
+        for w in (snapshot.get("warnings") or [])
+        if any(tok in str(w).lower() for tok in low_tokens)
+    ]
+
+
+def _equities_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
+    reg_hist = snapshot.get("regime_history") or []
+    z_dist = snapshot.get("z_dist") or {}
+    return {
+        "regime_flips": snapshot.get("regime_flips") or [],
+        "regime_history_12w": reg_hist[-12:],
+        "breadth": snapshot.get("breadth"),
+        "breadth_internals": snapshot.get("breadth_internals"),
+        "rotation_trails": snapshot.get("rotation_trails"),
+        "z_dist": {k: v for k, v in z_dist.items() if k != "values"},
+        "instruments": _select_instruments(
+            snapshot, ("equities_us", "sectors", "industries", "megacap_tech", "breadth")
+        ),
+        "positioning": _select_positioning(snapshot, ("es_lev", "es_am", "ndx_lev")),
+        "contradictions": snapshot.get("contradictions") or [],
+        "caveats": [
+            "Cite 10Y Treasury yields (5.04%) in <=1 clause as an input; rates desk owns PCE and auction mechanics.",
+            "Note thin holiday volume when interpreting 1W megacap vs industry breadth moves.",
+        ],
+    }
+
+
+def _rates_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
+    liq = snapshot.get("liquidity") or {}
+    cr = liq.get("curve_regime") or {}
+    cr_slim = {k: v for k, v in cr.items() if k != "history"}
+    return {
+        "curve": snapshot.get("curve"),
+        "curve_regime": cr_slim,
+        "decomp_10y": snapshot.get("decomp_10y"),
+        "fed_path": snapshot.get("fed_path"),
+        "instruments": _select_instruments(snapshot, ("rates",)),
+        "prelim": snapshot.get("prelim"),
+        "warnings": _filter_warnings(snapshot, ("THREEFYTP10", "term premium", "ust", "treasury")),
+        "macro": _select_macro(snapshot, ("cpi", "core_cpi", "core_pce", "payrolls", "unrate", "claims")),
+        "positioning": _select_positioning(snapshot, ("ust2_lev", "ust10_lev", "ust30_lev")),
+        "caveats": [
+            "Flag preliminary UST yields (P-prelim) on Dec 23–24 and matched-close vs prelim offset on decomp_10y.",
+            "Note THREEFYTP10 term-premium staleness when present in warnings[].",
+        ],
+    }
+
+
+def _credit_vol_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
+    vol = snapshot.get("vol") or {}
+    gauges = vol.get("gauges") or {}
+    return {
+        "instruments": _select_instruments(snapshot, ("credit", "bond_etfs", "regime_inputs"), add_spread_bp=True),
+        "vol": {
+            "asof": vol.get("asof"),
+            "rv20": vol.get("rv20"),
+            "vix": vol.get("vix"),
+            "vix_vix3m_last": vol.get("vix_vix3m_last"),
+            "vrp": vol.get("vrp"),
+            "gauges": gauges,
+        },
+        "macro": _select_macro(snapshot, ("nfci", "stlfsi")),
+        "positioning": _select_positioning(snapshot, ("vix_lev",)),
+        "contradictions": snapshot.get("contradictions") or [],
+        "caveats": [
+            "Credit OAS `instruments[].last` is stored in % (e.g., 3.55 = 355 bp); use `oas_bp` for bp parity while `chg_1w` is already in bp.",
+        ],
+    }
+
+
+def _gold_metals_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
+    gfv = snapshot.get("gold_fv") or {}
+    level_fit = gfv.get("level_fit") or {}
+    chg26_fit = gfv.get("chg26w_fit") or {}
+    return {
+        "instruments": _select_instruments(snapshot, ("precious", "gold_miners", "industrial")),
+        "miners_beta": snapshot.get("miners_beta"),
+        "gold_fv": {
+            "model": gfv.get("model"),
+            "asof": gfv.get("asof"),
+            "cpi_date": gfv.get("cpi_date"),
+            "train_start": gfv.get("train_start"),
+            "train_end": gfv.get("train_end"),
+            "n_train": gfv.get("n_train"),
+            "caveat": gfv.get("caveat"),
+            "level_fit": level_fit,
+            "chg26w_fit": {k: v for k, v in chg26_fit.items() if k != "series"},
+            "gold_inr": gfv.get("gold_inr"),
+        },
+        "positioning": _select_positioning(snapshot, ("gold_mm", "silver_mm", "copper_mm")),
+        "caveats": [
+            "level_fit is out_of_domain=true; never describe its residual as 'overvalued' — focus on chg26w_fit attribution.",
+            "Keep gold_inr strictly impersonal (macro FX-translated benchmark only, zero personal holder framing).",
+        ],
+    }
+
+
+def _global_macro_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
+    cb = snapshot.get("corr_breaks") or {}
+    breaks = [b for b in (cb.get("breaks") or []) if isinstance(b, dict)]
+    strong_breaks = [b for b in breaks if abs(float(b.get("fisher_z") or 0.0)) >= 2.8]
+    nominal_ust10_breaks = [
+        b for b in breaks if b.get("b") == "ust10" or b.get("a") == "ust10"
+    ]
+    strong_ust10_breaks = [
+        b for b in strong_breaks if b.get("b") == "ust10" or b.get("a") == "ust10"
+    ]
+    strong_real10_breaks = [
+        b for b in strong_breaks if b.get("b") == "real10" or b.get("a") == "real10"
+    ]
+    return {
+        "instruments": _select_instruments(snapshot, ("equities_global", "context")),
+        "corr_breaks": {
+            "recent_weeks": cb.get("recent_weeks"),
+            "prior_weeks": cb.get("prior_weeks"),
+            "pairs_count": len(cb.get("pairs") or []),
+            "total_breaks": len(breaks),
+            "strong_breaks_z28_count": len(strong_breaks),
+            "strong_ust10_breaks_count": len(strong_ust10_breaks),
+            "strong_real10_breaks_count": len(strong_real10_breaks),
+            "nominal_ust10_breaks_count": len(nominal_ust10_breaks),
+            "reconciliation_note": (
+                f"{len(breaks)} total flagged breaks in snapshot; "
+                f"{len(strong_breaks)} strong ({len(strong_ust10_breaks)} UST10 + {len(strong_real10_breaks)} real10), "
+                f"{len(nominal_ust10_breaks)} nominal UST10 pairs overall."
+            ),
+            "top_breaks": breaks[:10],
+            "all_breaks": breaks,
+        },
+        "diversification": snapshot.get("diversification"),
+        "warnings": _filter_warnings(snapshot, ("DTWEXBGS", "usd", "trade-weighted")),
+        "macro": _select_macro(snapshot, ("cpi", "core_cpi", "core_pce", "payrolls", "unrate", "claims", "nfci", "stlfsi")),
+        "positioning": _select_positioning(snapshot, ("jpy_lev", "dxy_lev", "wti_mm")),
+        "caveats": [
+            "jpy_lev carries inverse_price=true — clarify quote polarity (USD/JPY vs JPY futures).",
+            "Reconcile total_breaks vs strong_breaks_z28_count explicitly; do not mix 5 vs 8 vs 18 counts.",
+            "Tag external news (e.g., Tokyo CPI, BoJ Ueda, PBOC LPR) outside snapshot.json.",
+        ],
+    }
+
+
 def _generic_desk_pack(snapshot: dict[str, Any], desk_id: str) -> dict[str, Any]:
     instruments = [r for r in (snapshot.get("instruments") or []) if isinstance(r, dict)]
     positioning = [r for r in (snapshot.get("positioning") or []) if isinstance(r, dict)]
@@ -284,10 +500,15 @@ def build_context_pack(snapshot: dict[str, Any], desk_id: str) -> dict[str, Any]
         "regime": snapshot.get("regime"),
         "upcoming_turns": upcoming_turn_dates(asof_str, business_days=10),
     }
-    if desk_id == "liquidity":
-        base.update(_liquidity_pack(snapshot))
-    else:
-        base.update(_generic_desk_pack(snapshot, desk_id))
+    extractors = {
+        "liquidity": _liquidity_pack,
+        "equities": _equities_pack,
+        "rates": _rates_pack,
+        "credit-vol": _credit_vol_pack,
+        "gold-metals": _gold_metals_pack,
+        "global-macro": _global_macro_pack,
+    }
+    base.update(extractors.get(desk_id, lambda s: _generic_desk_pack(s, desk_id))(snapshot))
     return base
 
 

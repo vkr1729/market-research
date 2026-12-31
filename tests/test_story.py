@@ -161,13 +161,14 @@ def test_facts_text_has_key_sections(sample_w48):
 def test_render_week_and_index(week_copy):
     out = render.render_week(week_copy, TEMPLATES, ROOT / "content" / "playbook.md")
     names = {p.name for p in out}
-    assert names == {"dashboard.html", "artifact.html", "artifact_week.html"}
+    assert names == {"dashboard.html", "artifact.html", "artifact_week.html", "regime.html"}
     dash = (week_copy / "dashboard.html").read_text()
     art = (week_copy / "artifact.html").read_text()
+    reg = (week_copy / "regime.html").read_text()
     assert dash.startswith("<!doctype html>") and not art.lstrip().startswith("<!doctype")
     assert "Equities advanced on semiconductor strength" in dash and 'href="../index.html"' in dash
     assert 'href="archive.html"' in art and "<body" not in art
-    assert "Capital-deployment playbook" in dash and "window.MR_LOCAL" in dash
+    assert "Capital-deployment playbook" in reg and "window.MR_LOCAL" in dash
     idx = render.render_index(week_copy.parent, TEMPLATES)
     assert (week_copy.parent / "index.html").read_text().count("2026-W48") >= 1
     assert {p.name for p in idx} == {"index.html", "archive_artifact.html"}

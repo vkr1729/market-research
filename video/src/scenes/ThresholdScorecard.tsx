@@ -33,13 +33,13 @@ export const ThresholdScorecard: React.FC<{
   const colTrigger = padL + 448;
   const colState = SCENE_W - padR - 14;
 
-  const hasBanner = Boolean(props.banner?.trim());
+  const bannerText = props.banner?.trim() ? wrapText(props.banner, 80, 1)[0] ?? "" : "";
+  const hasBanner = Boolean(bannerText);
+  const verdictLines = props.verdict ? wrapText(props.verdict, 82, 2) : [];
   const headerY = hasBanner ? 116 : 94;
   const rowStartY = headerY + 26;
-  const rowH = rows.length <= 3 ? 66 : 58;
+  const rowH = hasBanner && verdictLines.length > 0 ? 50 : rows.length <= 3 ? 66 : 58;
   const tableBot = rowStartY + rows.length * rowH;
-
-  const verdictLines = props.verdict ? wrapText(props.verdict, 82, 2) : [];
 
   return (
     <svg
@@ -80,7 +80,7 @@ export const ThresholdScorecard: React.FC<{
         <g>
           <rect x={padL} y={62} width={tableW} height={30} rx={5} fill={SCENE_COLORS.deviationTint} stroke="#CFAEA7" strokeWidth={1} />
           <text x={padL + 14} y={82} fill={SCENE_COLORS.deviation} fontSize={12.5} fontWeight={700}>
-            {`▲  ${props.banner}`}
+            {`▲  ${bannerText}`}
           </text>
         </g>
       ) : null}
@@ -205,25 +205,31 @@ export const ThresholdScorecard: React.FC<{
       })}
 
       {/* Closing 1-line verdict */}
-      {verdictLines.length > 0 ? (
-        <g opacity={segProgress(prog, 0.55, 0.95)}>
-          <line x1={padL} y1={Math.max(tableBot + 24, 376)} x2={SCENE_W - padR} y2={Math.max(tableBot + 24, 376)} stroke={SCENE_COLORS.rule} strokeWidth={1} />
-          <text
-            x={padL}
-            y={Math.max(tableBot + 50, 404)}
-            fill={SCENE_COLORS.ink}
-            fontFamily={SCENE_FONTS.serif}
-            fontSize={15.5}
-            fontWeight={400}
-          >
-            {verdictLines.map((ln, i) => (
-              <tspan key={i} x={padL} dy={i === 0 ? 0 : 21}>
-                {ln}
-              </tspan>
-            ))}
-          </text>
-        </g>
-      ) : null}
+      {verdictLines.length > 0
+        ? (() => {
+            const ruleY = hasBanner ? tableBot + 18 : Math.max(tableBot + 24, 376);
+            const textY = hasBanner ? ruleY + 26 : Math.max(tableBot + 50, 404);
+            return (
+              <g opacity={segProgress(prog, 0.55, 0.95)}>
+                <line x1={padL} y1={ruleY} x2={SCENE_W - padR} y2={ruleY} stroke={SCENE_COLORS.rule} strokeWidth={1} />
+                <text
+                  x={padL}
+                  y={textY}
+                  fill={SCENE_COLORS.ink}
+                  fontFamily={SCENE_FONTS.serif}
+                  fontSize={15.5}
+                  fontWeight={400}
+                >
+                  {verdictLines.map((ln, i) => (
+                    <tspan key={i} x={padL} dy={i === 0 ? 0 : 21}>
+                      {ln}
+                    </tspan>
+                  ))}
+                </text>
+              </g>
+            );
+          })()
+        : null}
     </svg>
   );
 };

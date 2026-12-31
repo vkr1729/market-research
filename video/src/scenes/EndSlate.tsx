@@ -96,35 +96,42 @@ export const EndSlate: React.FC<{
         </text>
 
         {/* Balanced 2-col (3×2) Sources grid */}
-        {sources.map((src, idx) => {
-          const col = idx % 2;
-          const row = Math.floor(idx / 2);
-          const x = col === 0 ? 60 : 416;
-          const y = 298 + row * 38;
-          const nameLines = wrapText(src.name, 46, 2);
-          return (
-            <g key={`${src.name}_${idx}`}>
-              <text x={x} y={y} fill={SCENE_COLORS.ink} fontSize={13} fontWeight={700}>
-                {nameLines.map((ln, li) => (
-                  <tspan key={li} x={x} dy={li === 0 ? 0 : 15}>
-                    {ln}
-                  </tspan>
-                ))}
-              </text>
-              {src.as_of ? (
-                <text
-                  x={x}
-                  y={y + nameLines.length * 15 + 1}
-                  fill={SCENE_COLORS.muted}
-                  fontSize={11.5}
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
-                  {src.as_of}
+        {(() => {
+          const wrapped = sources.map((src) => ({
+            src,
+            lines: wrapText(src.name, 50, 2),
+          }));
+          const hasTwoLine = wrapped.some((w) => w.lines.length >= 2);
+          const rowH = hasTwoLine ? 48 : 38;
+          return wrapped.map(({ src, lines: nameLines }, idx) => {
+            const col = idx % 2;
+            const row = Math.floor(idx / 2);
+            const x = col === 0 ? 60 : 416;
+            const y = 298 + row * rowH;
+            return (
+              <g key={`${src.name}_${idx}`}>
+                <text x={x} y={y} fill={SCENE_COLORS.ink} fontSize={13} fontWeight={700}>
+                  {nameLines.map((ln, li) => (
+                    <tspan key={li} x={x} dy={li === 0 ? 0 : 15}>
+                      {ln}
+                    </tspan>
+                  ))}
                 </text>
-              ) : null}
-            </g>
-          );
-        })}
+                {src.as_of ? (
+                  <text
+                    x={x}
+                    y={y + nameLines.length * 15 + 1}
+                    fill={SCENE_COLORS.muted}
+                    fontSize={11.5}
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {src.as_of}
+                  </text>
+                ) : null}
+              </g>
+            );
+          });
+        })()}
       </g>
     </svg>
   );

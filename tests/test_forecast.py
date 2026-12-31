@@ -137,8 +137,8 @@ def test_weekly_page_shows_issued_forecasts(tmp_path, monkeypatch, wk, sample_w4
     for f in ("narrative.md", "watch.json", "threads.json", "map.json"):
         shutil.copyfile(sample_bench / f, week / f)
     render.render_week(week, TEMPLATES)
-    dash = (week / "dashboard.html").read_text()
-    assert 'id="forecasts"' in dash and "Forecasts (experimental)" in dash and "▲ 60%" in dash
+    reg = (week / "regime.html").read_text()
+    assert 'id="forecasts"' in reg and "Forecasts (experimental" in reg and "▲ 60%" in reg
     sc = forecast.render_scorecard({"summary": {"n": 0}, "pending": 8}, _inputs(), TEMPLATES, tmp_path / "f.html")
     assert "Forecast scorecard" in sc.read_text()
 

@@ -43,19 +43,19 @@ LIMITS = {
     "pulse": {"nodes": (4, 11), "edges": (3, 16), "events": 2, "assets": 2, "watch_assets": 1},
 }
 
-# Fixed pastel fills with dark text stay legible on both light and dark pages.
+# Neutral editorial fills with crisp dark text (safe on light pages; remapped cleanly for dark mode).
 CLASSDEFS = [
-    "classDef event fill:#e0e7ff,stroke:#4f46e5,color:#1e1b4b",
-    "classDef channel fill:#fef3c7,stroke:#d97706,color:#451a03",
-    "classDef up fill:#d1fae5,stroke:#059669,color:#064e3b",
-    "classDef down fill:#fee2e2,stroke:#dc2626,color:#450a0a",
-    "classDef flat fill:#e5e7eb,stroke:#6b7280,color:#111827",
+    "classDef event fill:#F1F3F5,stroke:#5B6270,color:#111827",
+    "classDef channel fill:#F6F1E8,stroke:#8B5E26,color:#111827",
+    "classDef up fill:#EBF1EF,stroke:#2F5D50,color:#111827",
+    "classDef down fill:#F8ECE9,stroke:#A64632,color:#111827",
+    "classDef flat fill:#F1F3F5,stroke:#5B6270,color:#111827",
 ]
 MECH_CLASSDEFS = {
-    "fundamental": "classDef mech_fundamental stroke:#1e40af,stroke-width:2.5px",
-    "positioning": "classDef mech_positioning stroke:#b45309,stroke-width:2.5px,stroke-dasharray:4 2",
-    "policy": "classDef mech_policy stroke:#6d28d9,stroke-width:3px",
-    "geopolitical": "classDef mech_geopolitical stroke:#be123c,stroke-width:2.5px,stroke-dasharray:2 2",
+    "fundamental": "classDef mech_fundamental stroke:#355C7D,stroke-width:2.5px",
+    "positioning": "classDef mech_positioning stroke:#8B5E26,stroke-width:2.5px,stroke-dasharray:4 2",
+    "policy": "classDef mech_policy stroke:#6B4C6E,stroke-width:3px",
+    "geopolitical": "classDef mech_geopolitical stroke:#A64632,stroke-width:2.5px,stroke-dasharray:2 2",
 }
 
 

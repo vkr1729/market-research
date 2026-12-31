@@ -1,0 +1,593 @@
+{#- Dedicated Regime & Signals Page — v5 Neutral Light/Dark -#}
+{%- from "_macros.html.j2" import gloss -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Regime &amp; Signals — {{ s.week }}</title>
+<style>
+@font-face {
+  font-family: "Noto Serif Display";
+  src: url("../fonts/NotoSerifDisplay-Regular.woff2") format("woff2");
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif Display";
+  src: url("../fonts/NotoSerifDisplay-Bold.woff2") format("woff2");
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("../fonts/NotoSerif-Regular.woff2") format("woff2");
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("../fonts/NotoSerif-Bold.woff2") format("woff2");
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Lato";
+  src: url("../fonts/Lato-Regular.woff2") format("woff2");
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Lato";
+  src: url("../fonts/Lato-Bold.woff2") format("woff2");
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+:root {
+  --bg: #F8F9FA; --card: #FFFFFF; --tile: #F1F3F5; --fg: #111827; --muted: #5B6270;
+  --border: #E5E7EB; --border-strong: #CBD2DB; --grid: rgba(17, 24, 39, 0.08);
+  --accent: #2F5D50; --accent-soft: #EBF1EF; --accent-fg: #FFFFFF;
+  --up: #2F5D50; --dn: #A64632; --steel: #355C7D; --ochre: #8B5E26;
+  --ok-bg: #EBF1EF; --ok-bd: #BDD0C9; --bad-bg: #F8ECE9; --bad-bd: #E2BEB6;
+  --warn-bg: #F6F1E8; --warn-fg: #8B5E26; --warn-bd: #DFCEB4;
+  --chip: #EDF2F6; --chip-fg: #355C7D;
+  --heat-md: rgba(91, 98, 112, 0.07); --heat-hi: rgba(166, 70, 50, 0.09);
+  --shadow: 0 1px 2px rgba(17, 24, 39, 0.04);
+  --font-display: "Noto Serif Display", Georgia, "Iowan Old Style", serif;
+  --font-serif: "Noto Serif", Georgia, "Iowan Old Style", serif;
+  --font-sans: "Lato", system-ui, -apple-system, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0F1115; --card: #161920; --tile: #1E222B; --fg: #E6E8EC; --muted: #9AA2B1;
+    --border: #2A2F3A; --border-strong: #3D4454; --grid: rgba(230, 232, 236, 0.09);
+    --accent: #6DA896; --accent-soft: #1B2A26; --accent-fg: #0F1115;
+    --up: #6DA896; --dn: #D97A64; --steel: #6FA0C7; --ochre: #D2A25E;
+    --ok-bg: #1B2A26; --ok-bd: #355249; --bad-bg: #2B1F1C; --bad-bd: #5D3C34;
+    --warn-bg: #272219; --warn-fg: #D2A25E; --warn-bd: #57482E;
+    --chip: #1C2530; --chip-fg: #6FA0C7;
+    --heat-md: rgba(154, 162, 177, 0.08); --heat-hi: rgba(217, 122, 100, 0.13);
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0F1115; --card: #161920; --tile: #1E222B; --fg: #E6E8EC; --muted: #9AA2B1;
+  --border: #2A2F3A; --border-strong: #3D4454; --grid: rgba(230, 232, 236, 0.09);
+  --accent: #6DA896; --accent-soft: #1B2A26; --accent-fg: #0F1115;
+  --up: #6DA896; --dn: #D97A64; --steel: #6FA0C7; --ochre: #D2A25E;
+  --ok-bg: #1B2A26; --ok-bd: #355249; --bad-bg: #2B1F1C; --bad-bd: #5D3C34;
+  --warn-bg: #272219; --warn-fg: #D2A25E; --warn-bd: #57482E;
+  --chip: #1C2530; --chip-fg: #6FA0C7;
+  --heat-md: rgba(154, 162, 177, 0.08); --heat-hi: rgba(217, 122, 100, 0.13);
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.56 var(--font-sans); -webkit-font-smoothing: antialiased; }
+a { color: var(--accent); text-underline-offset: 2px; }
+abbr.g { text-decoration: none; border-bottom: 1px dotted var(--border-strong); cursor: help; }
+.wrap {
+  max-width: 1180px; margin: 0 auto;
+  padding-block: 0 56px;
+  padding-left: max(18px, env(safe-area-inset-left, 0px));
+  padding-right: max(18px, env(safe-area-inset-right, 0px));
+}
+.topbar { border-bottom: 1px solid var(--border); padding: 13px 0 11px; margin-bottom: 24px; }
+.nav-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.desk-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; }
+.desk-nav a { text-decoration: none; color: var(--muted); font-weight: 400; padding: 3px 0; border-bottom: 2px solid transparent; white-space: nowrap; }
+.desk-nav a:hover { color: var(--accent); }
+.desk-nav a[aria-current="page"] { color: var(--fg); font-weight: 700; border-bottom-color: var(--accent); }
+.desk-nav .brand-link { color: var(--fg); font-weight: 700; margin-right: 4px; }
+.theme-btn { border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 7px; padding: 4px 9px; font-size: 13px; cursor: pointer; }
+.theme-btn:hover { border-color: var(--accent); }
+.util-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.util-row a { color: var(--muted); text-decoration: none; }
+.util-row a:hover { color: var(--accent); text-decoration: underline; }
+
+.masthead { margin: 0 0 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.kicker { font-size: 11.5px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--accent); margin-bottom: 8px; }
+h1 { font-family: var(--font-display); font-size: clamp(1.75rem, 3.2vw, 2.4rem); font-weight: 700; line-height: 1.15; margin: 0 0 8px; }
+.sub { color: var(--muted); margin: 4px 0 0; font-size: 0.92rem; }
+.panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin: 0 0 18px; box-shadow: var(--shadow); }
+.panel h2 { margin: 0 0 10px; font-family: var(--font-serif); font-size: 1.18rem; font-weight: 700; }
+.regime-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 9px 12px; border-radius: 9px; background: var(--tile); border: 1px solid var(--border); margin: 0 0 14px; font-size: 0.84rem; }
+.contra-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin: 0 0 16px; }
+.contra { display: flex; gap: 8px; align-items: flex-start; padding: 9px 12px; border-radius: 9px; background: var(--warn-bg); border: 1px solid var(--warn-bd); color: var(--warn-fg); font-size: 0.82rem; line-height: 1.38; }
+.contra.sev-high { background: var(--bad-bg); border-color: var(--bad-bd); color: var(--dn); }
+.contra b { display: block; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 0 0 18px; }
+.grid2 > * { min-width: 0; }
+.grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 12px; }
+.chart-card { margin: 0; min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px 8px; background: var(--card); box-shadow: var(--shadow); }
+.chart-card figcaption { font-weight: 700; margin: 0 0 4px; font-size: 0.85rem; }
+.chart { width: 100%; min-height: 220px; }
+.scroll { overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 0.86rem; }
+th, td { padding: 7px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 700; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.03em; }
+th.name, td.name, th.l, td.l { text-align: left; }
+td.name { white-space: normal; min-width: 140px; }
+.textcells td, .textcells th { white-space: normal; text-align: left; vertical-align: top; }
+.textcells td.why { color: var(--muted); font-size: 0.82rem; min-width: 180px; }
+.up { color: var(--up); } .dn { color: var(--dn); } .flat, .muted { color: var(--muted); } .strong { font-weight: 700; }
+.badge { background: var(--tile); color: var(--fg); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; font-weight: 700; font-size: 0.8rem; }
+.st { border-radius: 5px; padding: 1px 7px; font-weight: 700; font-size: 0.76em; white-space: nowrap; display: inline-block; }
+.st-supportive, .st-hit, .st-fading, .st-resolved { background: var(--ok-bg); color: var(--up); }
+.st-neutral, .st-na, .st-stable { background: var(--tile); color: var(--muted); border: 1px solid var(--border); }
+.st-caution, .st-miss, .st-escalating { background: var(--bad-bg); color: var(--dn); }
+.st-building { background: var(--warn-bg); color: var(--warn-fg); }
+.table-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.toggle-btn { font: inherit; font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--tile); color: var(--fg); cursor: pointer; }
+.toggle-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.hidden-row { display: none !important; }
+.story { max-width: 82ch; font-size: 0.94rem; line-height: 1.56; }
+.story p { margin: 0 0 10px; }
+.story ul { margin: 0 0 10px; padding-left: 1.25em; }
+.story table { display: block; overflow-x: auto; max-width: 100%; margin: 6px 0 12px; }
+.story th, .story td { white-space: normal; text-align: left; }
+details.drawer { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin: 0 0 12px; box-shadow: var(--shadow); }
+details.drawer > summary { cursor: pointer; font-weight: 700; font-size: 0.92rem; color: var(--fg); list-style-position: inside; }
+details.drawer[open] > summary { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.days { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; margin: 6px 0 10px; }
+.day { background: var(--tile); border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px; min-width: 0; font-size: 0.82rem; }
+.day .dh { font-weight: 700; display: flex; justify-content: space-between; margin-bottom: 4px; }
+.day .mv { display: grid; grid-template-columns: auto auto; gap: 1px 8px; font-variant-numeric: tabular-nums; }
+.day .mv span:nth-child(odd) { color: var(--muted); }
+.day .ev { border-top: 1px dashed var(--border-strong); padding-top: 5px; margin-top: 6px; font-size: 0.78rem; line-height: 1.35; }
+.day.closed { opacity: 0.55; }
+.thread { background: var(--tile); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 0.85rem; }
+.thread.t-esc { border-top: 3px solid var(--dn); }
+.thread.t-bld { border-top: 3px solid var(--ochre); }
+.thread.t-stb { border-top: 3px solid var(--border-strong); }
+.thread.t-fad { border-top: 3px solid var(--up); }
+.thread .th { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; margin-bottom: 4px; }
+.thread .tt { font-weight: 700; }
+.ribbon { display: flex; align-items: center; gap: 4px; margin: 4px 0; font-size: 0.7rem; color: var(--muted); }
+.rdot { width: 9px; height: 9px; border-radius: 50%; background: var(--border); display: inline-block; }
+.rdot.r-escalating { background: var(--dn); } .rdot.r-building { background: var(--ochre); }
+.rdot.r-stable { background: var(--border-strong); } .rdot.r-fading { background: var(--accent); opacity: 0.7; }
+.rdot.r-resolved { background: var(--accent); }
+.matrix-bar { position: relative; height: 7px; width: 72px; border-radius: 999px; background: var(--border); display: inline-block; vertical-align: middle; }
+.matrix-bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--accent); opacity: 0.35; }
+.matrix-bar .dot { position: absolute; top: -2px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); border: 2px solid var(--card); transform: translateX(-50%); }
+.matrix-bar.lo .dot { background: var(--dn); } .matrix-bar.hi .dot { background: var(--up); }
+tr.heat-md td { background: var(--heat-md); } tr.heat-hi td { background: var(--heat-hi); }
+.ood-badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 0.78em; background: var(--warn-bg); border: 1px solid var(--warn-bd); color: var(--warn-fg); font-weight: 700; }
+.methods { color: var(--muted); font-size: 0.85rem; }
+.methods li { margin-bottom: 4px; }
+footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px 16px; }
+@media (max-width: 960px) {
+  .grid2 { grid-template-columns: minmax(0, 1fr); }
+  .days { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+}
+@media print {
+  :root, :root[data-theme="dark"] {
+    --bg: #F8F9FA; --card: #FFFFFF; --tile: #F1F3F5; --fg: #111827; --muted: #5B6270;
+    --border: #E5E7EB; --accent: #2F5D50; --up: #2F5D50; --dn: #A64632; color-scheme: light !important;
+  }
+  body { background: #F8F9FA !important; color: #111827 !important; font-size: 9.5pt; }
+  .topbar, .theme-btn, .table-tools { display: none !important; }
+  .scroll { overflow: visible; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="nav-row">
+      <nav class="desk-nav" aria-label="Primary navigation">
+        <a class="brand-link" href="dashboard.html">Overview</a>
+        <a href="regime.html" aria-current="page">Regime</a>
+        {% for did in desk_ids %}
+        <a href="{% if did in available_desks %}{{ did }}.html{% else %}regime.html{% endif %}">{{ desk_meta[did].title }}</a>
+        {% endfor %}
+      </nav>
+      <button type="button" class="theme-btn" id="theme-toggle" title="Toggle light/dark theme" aria-label="Toggle theme">◐</button>
+    </div>
+    <div class="util-row">
+      <span>{{ s.week }} · Week ending {{ s.asof }}</span>
+      {% if prev_week %}<a href="{{ week_href.format(w=prev_week) }}">← {{ prev_week }}</a>{% endif %}
+      <a href="{{ archive_href }}">Archive</a>
+      {% if mode == 'local' and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
+      {% if next_week %}<a href="{{ week_href.format(w=next_week) }}">{{ next_week }} →</a>{% endif %}
+    </div>
+  </header>
+
+  <main>
+    <div class="masthead">
+      <div class="kicker">Market Regime &amp; Signals · {{ s.week }}</div>
+      {% if regime and regime.score is defined and regime.score is not none %}
+      <h1>{{ '%+d'|format(regime.score|int) }}/{{ regime.max }} {{ regime.label }}</h1>
+      <p class="sub">{% if prev_regime and prev_regime.score is defined and prev_regime.score is not none %}Prior week {{ '%+d'|format(prev_regime.score|int) }}/{{ regime.max }} (Δ {{ '%+d'|format((regime.score - prev_regime.score)|int) }}) · {% endif %}{{ regime.signals|selectattr('status', 'equalto', 'supportive')|list|length }} supportive · {{ regime.signals|selectattr('status', 'equalto', 'neutral')|list|length }} neutral · {{ regime.signals|selectattr('status', 'equalto', 'caution')|list|length }} caution</p>
+      {% else %}
+      <h1>Market Regime &amp; Signals</h1>
+      {% endif %}
+    </div>
+
+    {% if flips %}
+    <div class="regime-strip">
+      <span class="strong">Flipped this week:</span>
+      {% for n, f in flips.items() %}<span><b>{{ n }}</b> {{ f['from'] }} → <span class="st st-{{ f['to'] }}">{{ f['to'] }}</span>{{ ' ·' if not loop.last }}</span>{% endfor %}
+    </div>
+    {% endif %}
+
+    {% if contradictions %}
+    <div class="contra-strip">
+      {% for c in contradictions %}
+      <div class="contra{% if c.severity == 'high' %} sev-high{% endif %}">
+        <div><b>{{ c.label }}</b>{{ c.detail }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if regime %}
+    <section class="panel" aria-label="Eight regime signals">
+      <h2>Eight-Signal Scorecard</h2>
+      <div class="table-tools">
+        <button type="button" class="toggle-btn" data-toggle-changed="regime-table" aria-pressed="false">Only changed vs prior week</button>
+      </div>
+      <div class="scroll">
+        <table class="textcells" id="regime-table">
+          <thead><tr><th>Signal</th><th>Reading</th><th>Status</th><th>vs last week</th><th>Flip threshold</th><th>Mechanism</th></tr></thead>
+          <tbody>
+          {% for g in regime.signals %}
+            <tr data-changed="{{ '1' if g.name in flips else '0' }}">
+              <td><b>{{ g.name }}</b></td><td>{{ g.reading }}</td>
+              <td><span class="st st-{{ g.status }}">{{ g.status|capitalize }}</span></td>
+              <td>{% if g.name in flips %}<span class="muted">was</span> <b>{{ flips[g.name]['from'] }}</b>{% else %}<span class="muted">unchanged</span>{% endif %}</td>
+              <td>{{ g.flip }}</td><td class="why">{{ g.why }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+
+    {% if regime_charts %}
+    <div class="grid2" id="regime-charts">
+      {% for cid in regime_charts %}{{ figure(cid, titles.get(cid, cid), false)|safe }}{% endfor %}
+    </div>
+    {% endif %}
+
+    {% if story['regime'] %}
+    <section class="panel"><h2>Regime Commentary</h2><div class="story">{{ story['regime']|safe }}</div></section>
+    {% endif %}
+
+    {% if wow_ledger %}
+    <section class="panel">
+      <h2>WoW State-Change Ledger</h2>
+      <div class="scroll">
+        <table class="textcells">
+          <thead><tr><th>Metric</th><th>W(t−1)</th><th>W(t)</th><th>Δ</th><th>Context</th></tr></thead>
+          <tbody>
+          {% for w in wow_ledger %}
+            <tr><td><b>{{ w.metric }}</b></td><td class="muted">{{ w.prev }}</td><td><b>{{ w.cur }}</b></td>
+              <td class="{{ w.tone|default('flat') }} strong">{{ w.delta }}</td><td class="why">{{ w.note }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+
+    {% if story['deepdive'] %}
+    <details class="drawer">
+      <summary>Deep Dive{% if deep_title %}: {{ deep_title }}{% endif %}</summary>
+      <div class="story">{{ story['deepdive']|safe }}</div>
+    </details>
+    {% endif %}
+
+    {% if scorecard_matrix %}
+    <details class="drawer">
+      <summary>Cross-Asset State Matrix ({{ scorecard_matrix|length }} markets)</summary>
+      <div class="scroll">
+        <table>
+          <thead><tr><th class="name">Asset</th><th>Level</th><th>1W</th><th>1M</th><th>z</th><th>52w pctile</th><th>vs 200d</th><th>12w</th></tr></thead>
+          <tbody>
+          {% for m in scorecard_matrix %}{% set r = m.row %}
+            <tr class="{{ m.heat }}">
+              <td class="name"><b>{{ r.label.split(' (')[0] }}</b></td>
+              <td><b>{{ r|level }}</b></td>
+              <td class="{{ r.chg_1w|cls(r.unit) }} strong">{{ r.chg_1w|chg(r.unit) }}</td>
+              <td class="{{ r.chg_1m|cls(r.unit) }}">{{ r.chg_1m|chg(r.unit) }}</td>
+              <td>{% if r.notable %}<span class="badge">{{ r.z_1w|z }}</span>{% else %}{{ r.z_1w|z }}{% endif %}</td>
+              <td>{% if m.pct_52w is not none %}<span class="matrix-bar {{ 'hi' if m.pct_52w >= 80 else ('lo' if m.pct_52w <= 20 else '') }}"><span class="fill" style="width:{{ m.pct_52w|round|int }}%"></span><span class="dot" style="left:{{ m.pct_52w|round|int }}%"></span></span> {{ m.pct_52w|round|int }}{% else %}–{% endif %}</td>
+              <td class="{{ r.vs_200d|cls('price') }}">{{ r.vs_200d|pct }}</td>
+              <td>{{ m.spark_12w|safe }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% endif %}
+
+    {% if s.week_days %}
+    <details class="drawer">
+      <summary>Day by Day</summary>
+      <div class="days">
+      {% for d in s.week_days %}
+        <div class="day{% if not d.open %} closed{% endif %}">
+          <div class="dh"><span>{{ d.dow }}</span><span class="muted">{{ d.date[5:] }}</span></div>
+          {% if d.open %}
+          <div class="mv">
+            <span>SPX</span><span class="{{ d.spx|cls('price') }}">{{ d.spx|pct(2) }}</span>
+            <span>NDX</span><span class="{{ d.ndx|cls('price') }}">{{ d.ndx|pct(2) }}</span>
+            <span>10y</span><span class="{{ d.ust10|cls('yield') }}">{{ d.ust10|chg('yield') }}</span>
+            <span>Gold</span><span class="{{ d.gold|cls('price') }}">{{ d.gold|pct(2) }}</span>
+            <span>VIX</span><span>{{ d.vix|num(1) }}</span>
+          </div>
+          {% else %}<div class="muted">US markets closed</div>{% endif %}
+          {% for e in events if e.date == d.date %}<div class="ev">{{ e.html|safe }}</div>{% endfor %}
+        </div>
+      {% endfor %}
+      </div>
+    </details>
+    {% endif %}
+
+    {% if threads %}
+    <details class="drawer">
+      <summary>Running Threads ({{ threads|length }})</summary>
+      <div class="grid3">
+      {% for t in threads %}{% set ups = t.updates or [] %}{% set last = ups[-1] if ups else {} %}
+      {% set tcls = 't-esc' if t.status == 'escalating' else ('t-bld' if t.status == 'building' else ('t-fad' if t.status in ('fading','resolved') else 't-stb')) %}
+        <div class="thread {{ tcls }}">
+          <div class="th"><span class="tt">{{ t.title }}</span><span class="st st-{{ t.status }}">{{ t.status }}</span></div>
+          {% if t.ribbon %}<div class="ribbon">{% for d in t.ribbon %}<span class="rdot{% if d.status %} r-{{ d.status }}{% endif %}" title="{{ d.week }}: {{ d.status or 'inactive' }}"></span>{% endfor %}</div>{% endif %}
+          <p style="margin:4px 0 0">{{ last.text|default('') }}</p>
+        </div>
+      {% endfor %}
+      </div>
+    </details>
+    {% endif %}
+
+    {% if story['calendar'] or watch_next %}
+    <details class="drawer">
+      <summary>Next Week Calendar &amp; Levels on Watch</summary>
+      {% if story['calendar'] %}<div class="story">{{ story['calendar']|safe }}</div>{% endif %}
+      {% if watch_next %}
+      <div class="scroll"><table class="textcells">
+        <thead><tr><th>Watch</th><th>Trigger</th><th>Now</th><th>Distance</th><th>Why it matters</th></tr></thead>
+        <tbody>{% for w in watch_next %}
+          <tr><td><b>{{ w.label }}</b></td><td>{{ w.op|replace('_', ' ') }} {{ w.level|wlevel(w.unit) }}</td>
+            <td>{{ w.current|wlevel(w.unit) }}</td><td>{{ w.distance|dist(w.unit) }}</td><td class="why">{{ w.why }}</td></tr>
+        {% endfor %}</tbody></table></div>
+      {% endif %}
+    </details>
+    {% endif %}
+
+    {% if scorecard_prev and scorecard_prev['items'] %}
+    <details class="drawer">
+      <summary>Prior Watch Scorecard ({{ scorecard_prev.week }})</summary>
+      <div class="scroll"><table class="textcells">
+        <thead><tr><th>Level watched</th><th>Trigger</th><th>Result</th><th>Close</th><th>Extreme</th></tr></thead>
+        <tbody>{% for w in scorecard_prev['items'] %}
+          <tr><td>{{ w.label }}</td><td>{{ w.level|wlevel(w.unit or units.get(w.key, 'price')) }}</td>
+            <td><span class="st st-{{ w.result|replace('/', '') }}">{{ w.result }}</span></td>
+            <td>{{ w.close|wlevel(w.unit or 'price') }}</td><td>{{ w.extreme|wlevel(w.unit or 'price') }}</td></tr>
+        {% endfor %}</tbody></table></div>
+    </details>
+    {% endif %}
+
+    {% if playbook and mode == 'local' %}
+    <details class="drawer">
+      <summary>Capital-deployment playbook (reference, unchanged week to week)</summary>
+      <div class="story">{{ playbook|safe }}</div>
+    </details>
+    {% endif %}
+
+    {% if fc and mode == 'local' %}
+    <details class="drawer" id="forecasts">
+      <summary>Forecasts (experimental — local only)</summary>
+      <p class="muted" style="font-size:0.84rem">Frozen at {{ fc.asof }} close and scored against base rate and momentum baselines at horizon maturity.</p>
+      <div class="scroll"><table>
+        <thead><tr><th class="name">Asset</th>{% for h in fc_horizons %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for key, row in fc_grid %}<tr><td class="name">{{ row.label }}</td>
+          {% for h in fc_horizons %}{% set c = row.calls.get(h) %}<td>{% if c %}<span class="{{ 'up' if c.direction == 'up' else 'dn' }} strong">{{ '▲' if c.direction == 'up' else '▼' }} {{ (c.p * 100)|round|int }}%</span> <span class="muted">{{ c.magnitude }} · {{ fc_conf(c.p) }}</span>{% else %}–{% endif %}</td>{% endfor %}
+        </tr>{% endfor %}</tbody></table></div>
+      {% if mode == 'local' and fc_scores %}<p style="margin:10px 0 0"><a href="../forecasts.html">Full scorecard →</a></p>{% endif %}
+    </details>
+    {% endif %}
+
+    <details class="drawer" id="liquidity-status">
+      <summary>Method, Liquidity Feeds &amp; Exceptions</summary>
+      <div class="methods"><ul>
+        <li>Prices: Yahoo Finance daily closes (ETFs dividend-adjusted; metals/oil front-month continuous futures). Rates &amp; credit: FRED (H.15, TIPS, breakevens, ICE BofA OAS), Treasury.gov same-day top-up.</li>
+        <li>Regime: 8 fixed-threshold rules (+1/0/−1; ≥+3 Risk-on, ≤−3 Risk-off). Liquidity plumbing scored separately (−4…+4).</li>
+        {% if liquidity and liquidity.unavailable == 4 %}<li>No liquidity feeds available for this week.</li>{% elif liquidity and liquidity.missing %}<li>Missing liquidity feeds: {{ liquidity.missing|join(', ') }}.</li>{% endif %}
+        {% if gold_fv and gold_fv.level_fit and gold_fv.level_fit.out_of_domain %}<li>Pre-2022 gold level fit: <span class="ood-badge">out of domain</span> (real 10Y {{ gold_fv.level_fit.current_real10|num(2) }}% outside {{ gold_fv.level_fit.train_real10_min|num(2) }}%..{{ gold_fv.level_fit.train_real10_max|num(2) }}%).</li>{% endif %}
+        {% if exceptions %}<li>Series whose last print ≠ {{ s.asof }}: {% for r in exceptions %}{{ r.label }} ({{ r.last_date }}){{ ', ' if not loop.last }}{% endfor %}.</li>{% endif %}
+      </ul>{% if story['sources'] %}<div class="story">{{ story['sources']|safe }}</div>{% endif %}</div>
+    </details>
+
+    <footer>
+      <span>Generated {{ s.generated_at }}</span>
+      <a href="dashboard.html">Overview</a>
+      <a href="{{ archive_href }}">Archive</a>
+      {% if mode == 'local' and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
+    </footer>
+  </main>
+</div>
+
+{% for id, f in figs.items() %}<script type="application/json" id="fig-{{ id }}">{{ f|safe }}</script>
+{% endfor %}
+{% if figs %}
+<script src="{{ plotly_url }}" integrity="{{ plotly_sri }}" crossorigin="anonymous"></script>
+<script>
+(function () {
+  var nodes = document.querySelectorAll("[data-fig]");
+  if (!window.Plotly) {
+    nodes.forEach(function (el) { el.textContent = "Charts need an internet connection to load plotly.js."; el.className += " placeholder"; });
+    return;
+  }
+  function isDarkMode() {
+    var t = document.documentElement.getAttribute("data-theme");
+    return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+  function currentTheme() { return isDarkMode() ? "dark" : "light"; }
+  var LIGHT_TO_DARK_HEX = {
+    "#2f5d50": "#6DA896", "#4a8070": "#84BAAB", "#355c7d": "#6FA0C7",
+    "#a64632": "#D97A64", "#c46b57": "#E09582", "#7d2e22": "#B85C4D",
+    "#8b5e26": "#D2A25E", "#9a6b2f": "#D2A25E", "#6b4c6e": "#A984AD",
+    "#5b6270": "#9AA2B1", "#111827": "#E6E8EC", "#e5e7eb": "#2A2F3A",
+    "#f1f3f5": "#1E222B", "#f8f9fa": "#0F1115", "#ffffff": "#161920",
+    "#3d4f44": "#6DA896", "#8c3b2b": "#D97A64", "#5c6166": "#9AA2B1",
+    "#808488": "#9AA2B1", "#eceae4": "#2A2F3A", "#e2e0db": "#2A2F3A",
+    "#1e2022": "#E6E8EC", "#f3f2ef": "#1E222B", "#fafaf8": "#0F1115"
+  };
+  var LIGHT_TO_DARK_RGB = {
+    "47,93,80": "109,168,150", "53,92,125": "111,160,199", "166,70,50": "217,122,100",
+    "91,98,112": "154,162,177", "248,249,250": "22,25,32", "250,250,248": "22,25,32"
+  };
+  function remapColor(val, dark) {
+    if (!dark || typeof val !== "string") return val;
+    var low = val.trim().toLowerCase();
+    if (LIGHT_TO_DARK_HEX[low]) return LIGHT_TO_DARK_HEX[low];
+    var m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(low);
+    if (m) {
+      var key = m[1] + "," + m[2] + "," + m[3];
+      if (LIGHT_TO_DARK_RGB[key]) {
+        return m[4] !== undefined ? "rgba(" + LIGHT_TO_DARK_RGB[key] + "," + m[4] + ")" : "rgb(" + LIGHT_TO_DARK_RGB[key] + ")";
+      }
+    }
+    return val;
+  }
+  function remapTree(node, dark) {
+    if (!dark || node == null) return node;
+    if (typeof node === "string") return remapColor(node, dark);
+    if (Array.isArray(node)) { for (var i = 0; i < node.length; i++) node[i] = remapTree(node[i], dark); return node; }
+    if (typeof node === "object") {
+      Object.keys(node).forEach(function (k) {
+        if (k === "color" || k === "fillcolor" || k === "bgcolor" || k === "arrowcolor" || k === "gridcolor" || k === "linecolor" || k === "zerolinecolor" || k === "colorscale") {
+          node[k] = remapTree(node[k], dark);
+        } else if (node[k] && typeof node[k] === "object") { remapTree(node[k], dark); }
+      });
+    }
+    return node;
+  }
+  function tok(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  function themed(layout, width, fid, dark) {
+    var fg = tok("--fg"), grid = tok("--grid"), muted = tok("--muted");
+    layout.font = Object.assign({}, layout.font, { color: fg, family: "Lato, system-ui, -apple-system, sans-serif" });
+    Object.keys(layout).forEach(function (k) {
+      if (/^[xy]axis\d*$/.test(k)) {
+        Object.assign(layout[k], { gridcolor: grid, zerolinecolor: muted, linecolor: grid, automargin: true });
+        if (layout[k].title) {
+          var titleObj = typeof layout[k].title === "string" ? { text: layout[k].title } : layout[k].title;
+          layout[k].title = Object.assign({}, titleObj, { font: { color: muted, size: 11 } });
+        }
+      }
+    });
+    (layout.annotations || []).forEach(function (a) {
+      a.font = Object.assign({}, a.font, { color: fg });
+      if (a.bgcolor) a.bgcolor = remapColor(a.bgcolor, dark);
+      if (a.arrowcolor) a.arrowcolor = remapColor(a.arrowcolor, dark);
+    });
+    (layout.shapes || []).forEach(function (s) {
+      if (s.line && s.line.color) s.line.color = remapColor(s.line.color, dark);
+      if (s.fillcolor) s.fillcolor = remapColor(s.fillcolor, dark);
+    });
+    if (width < 520 && layout.margin) {
+      layout.margin.l = Math.min(layout.margin.l, fid === "regime_heatmap" ? 110 : 46);
+      layout.margin.r = Math.max(layout.margin.r || 58, 58);
+    }
+    return layout;
+  }
+  var drawn = [];
+  function buildFig(fid, width) {
+    var scriptEl = document.getElementById("fig-" + fid);
+    if (!scriptEl) return null;
+    var fig = JSON.parse(scriptEl.textContent);
+    var dark = isDarkMode();
+    remapTree(fig.data, dark);
+    fig.layout = themed(fig.layout || {}, width, fid, dark);
+    return fig;
+  }
+  function draw(el) {
+    var theme = currentTheme();
+    if (el.dataset.drawn === "1") {
+      if (el.clientWidth) {
+        if (el.dataset.theme !== theme) {
+          var rfig = buildFig(el.dataset.fig, el.clientWidth);
+          if (rfig) { el.style.height = ((rfig.layout && rfig.layout.height) || 300) + "px"; Plotly.react(el, rfig.data, rfig.layout); el.dataset.theme = theme; }
+        }
+        if (Plotly.Plots && Plotly.Plots.resize) Plotly.Plots.resize(el);
+      }
+      return;
+    }
+    var width = el.clientWidth;
+    if (!width) return;
+    var fig = buildFig(el.dataset.fig, width);
+    if (!fig) return;
+    el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
+    Plotly.newPlot(el, fig.data, fig.layout, { responsive: true, displayModeBar: false });
+    el.dataset.drawn = "1"; el.dataset.theme = theme; drawn.push(el);
+  }
+  nodes.forEach(draw);
+  document.querySelectorAll("details").forEach(function (d) {
+    d.addEventListener("toggle", function () { if (d.open) d.querySelectorAll("[data-fig]").forEach(draw); });
+  });
+  var savedOpen = [];
+  window.addEventListener("beforeprint", function () {
+    savedOpen = [];
+    document.querySelectorAll("details").forEach(function (d) { if (d.querySelector("[data-fig]")) { savedOpen.push([d, d.open]); d.open = true; } });
+    document.querySelectorAll("[data-fig]").forEach(draw);
+  });
+  window.addEventListener("afterprint", function () { savedOpen.forEach(function (pair) { pair[0].open = pair[1]; }); savedOpen = []; });
+  function retheme() {
+    var theme = currentTheme();
+    drawn.forEach(function (el) {
+      var width = el.clientWidth; if (!width) return;
+      var fig = buildFig(el.dataset.fig, width);
+      if (fig) { Plotly.react(el, fig.data, fig.layout); el.dataset.theme = theme; }
+    });
+  }
+  if (window.matchMedia) { var mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", retheme); }
+  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+})();
+</script>
+{% endif %}
+<script>
+(function () {
+  var root = document.documentElement, tbtn = document.getElementById("theme-toggle");
+  try { var saved = localStorage.getItem("mr-theme"); if (saved === "dark" || saved === "light") root.setAttribute("data-theme", saved); } catch (e) {}
+  if (tbtn) tbtn.addEventListener("click", function () {
+    var cur = root.getAttribute("data-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    var nxt = cur === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", nxt);
+    try { localStorage.setItem("mr-theme", nxt); } catch (e) {}
+  });
+  document.querySelectorAll("[data-toggle-changed]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var on = btn.getAttribute("aria-pressed") !== "true";
+      btn.setAttribute("aria-pressed", String(on));
+      var tbl = document.getElementById(btn.dataset.toggleChanged);
+      if (!tbl || !tbl.tBodies[0]) return;
+      Array.prototype.forEach.call(tbl.tBodies[0].rows, function (tr) {
+        tr.classList.toggle("hidden-row", on && tr.dataset.changed !== "1");
+      });
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -192,12 +193,45 @@ def ensure_playlist(
     return playlist_id
 
 
+PLAYLIST_NOT_FOUND_BACKOFFS_S: tuple[float, ...] = (3.0, 6.0, 10.0)
+
+
+def _is_playlist_not_found_404(exc: Exception) -> bool:
+    """Return True strictly for YouTube HTTP 404 `playlistNotFound` replication-lag errors."""
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    if status != 404:
+        return False
+    msg = str(exc)
+    if "playlistNotFound" in msg:
+        return True
+    content = getattr(exc, "content", b"")
+    if isinstance(content, (bytes, bytearray)):
+        return b"playlistNotFound" in content
+    return "playlistNotFound" in str(content)
+
+
+def _execute_with_playlist_retry(
+    call: Any,
+    *,
+    backoffs_s: tuple[float, ...] = PLAYLIST_NOT_FOUND_BACKOFFS_S,
+) -> Any:
+    """Retry a playlistItems call up to `len(backoffs_s)` times ONLY on 404 `playlistNotFound`."""
+    for attempt in range(len(backoffs_s) + 1):
+        try:
+            return call()
+        except Exception as exc:
+            if attempt >= len(backoffs_s) or not _is_playlist_not_found_404(exc):
+                raise
+            time.sleep(backoffs_s[attempt])
+
+
 def add_to_playlist(
     yt: Any,
     *,
     playlist_id: str,
     video_id: str,
     position: int | None = None,
+    backoffs_s: tuple[float, ...] = PLAYLIST_NOT_FOUND_BACKOFFS_S,
 ) -> bool:
     """Insert `video_id` into `playlist_id` only if absent (1-unit `playlistItems.list` dedup)."""
     existing_ids: list[str] = []
@@ -210,7 +244,10 @@ def add_to_playlist(
         }
         if page_token:
             kwargs["pageToken"] = page_token
-        resp = yt.playlistItems().list(**kwargs).execute()
+        resp = _execute_with_playlist_retry(
+            lambda kw=kwargs: yt.playlistItems().list(**kw).execute(),
+            backoffs_s=backoffs_s,
+        )
         for item in resp.get("items") or []:
             if not isinstance(item, dict):
                 continue
@@ -232,7 +269,10 @@ def add_to_playlist(
     }
     if position is not None:
         snippet["position"] = max(0, min(int(position), len(existing_ids)))
-    yt.playlistItems().insert(part="snippet", body={"snippet": snippet}).execute()
+    _execute_with_playlist_retry(
+        lambda: yt.playlistItems().insert(part="snippet", body={"snippet": snippet}).execute(),
+        backoffs_s=backoffs_s,
+    )
     return True
 
 

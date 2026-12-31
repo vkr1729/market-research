@@ -23,8 +23,8 @@ DESK_IDS = ("equities", "rates", "credit-vol", "liquidity", "gold-metals", "glob
 _DESK_ALT = "|".join(re.escape(d) for d in DESK_IDS)
 DESK_HTML_FILES = {f"{d}.html" for d in DESK_IDS}
 WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json", "forecast.json", "overview.json", ".agent_notes.md"}
-WEEK_GENERATED = {"snapshot.json", "weekly_closes.csv", "forecast_inputs.json", "dashboard.html", "artifact.html",
-                  "artifact_week.html"} | DESK_HTML_FILES
+WEEK_GENERATED = {"snapshot.json", "weekly_closes.csv", "forecast_inputs.json", "dashboard.html", "regime.html",
+                  "artifact.html", "artifact_week.html"} | DESK_HTML_FILES
 PULSE_FILES = {"pulse.md", "map.json", "snapshot.json", "pulse.html"}
 REPORT_PAGES = {"reports/index.html", "reports/archive_artifact.html", "reports/forecasts.html"}
 WEEK_RE = re.compile(r"^reports/(\d{4}-W\d{2})/([^/]+)$")

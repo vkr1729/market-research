@@ -57,6 +57,18 @@ DESK_CHART_ALIASES: dict[str, str] = {
     "srf": "funding",
     "curve_2s10s": "curve_2s10s",
 }
+FLAGSHIP_CHART_IDS: tuple[str, ...] = ("regime_heatmap", "week_context", "z_dist", "corr_regimes")
+PACK_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("Rates & Macro", "rates", ("fed_path", "curve", "curve_2s10s", "cot_phase")),
+    ("Credit & Vol", "credit-vol", ("credit", "vol_panel")),
+    ("Liquidity & Funding", "liquidity", ("funding", "reserves_gdp", "net_liquidity")),
+    ("Equities", "equities", ("equities", "breadth", "breadth_internals", "tech_1w", "tech_1y", "rotation")),
+    ("Gold, Metals & FX", "gold-metals", (
+        "gold_real", "miners", "gdx_gold", "cot_gold_mm",
+        "gold_fv", "gold_waterfall", "gold_fv_level", "gold_dxy", "gold_silver", "copper_gold",
+    )),
+    ("Regime & Cross-Asset", "regime", ("regime_history", "corr")),
+)
 FONTS_DIR_NAME = "fonts"
 FONT_EXTS = frozenset({".woff2", ".ttf"})
 logger = logging.getLogger(__name__)
@@ -428,8 +440,10 @@ def parse_timeline(raw: str) -> list[dict]:
                 continue
             body = LIST_ITEM.sub("", line, count=1)
             body = re.sub(r"\*{0,2}" + m.group(1) + r"\*{0,2}\s*[—–:\-·]*\s*", "", body, count=1).strip()
-            short = body.split(":", 1)[0] if ":" in body[:60] else body[:40]
-            short = re.sub(r"<[^>]+>", "", re.sub(r"[*_`]", "", short)).strip()[:40]
+            short = body.split(":", 1)[0] if ":" in body[:60] else body[:48]
+            short = re.sub(r"<[^>]+>", "", re.sub(r"[*_`]", "", short)).strip()
+            if len(short) > 48:
+                short = short[:47].rsplit(" ", 1)[0].rstrip(";,:") + "…"
             cur = {"date": m.group(1), "text": body, "short": short}
             events.append(cur)
         elif indented and cur is not None:
@@ -910,12 +924,71 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
     weekly_playlist = _load_weekly_playlist(week_dir)
     desk_editions = load_desk_editions(week_dir)
     available_desks = [d for d in DESK_IDS if d in desk_editions]
+    desk_video_ready = [
+        did for did in DESK_IDS
+        if load_published_video(week_dir, desk_id=did, embed_unlisted=False) is not None
+    ]
     overview = load_overview(week_dir)
+
+    liq_pill_summary = ""
+    if isinstance(liq, dict):
+        parts_lp: list[str] = []
+        srf_latest = ((liq.get("meta") or {}).get("srf_latest") or {})
+        if srf_latest.get("accepted_b") is not None:
+            sb = float(srf_latest["accepted_b"])
+            parts_lp.append("SRF $0" if sb == 0 else f"SRF ${sb:.1f}B")
+        sr_latest = (sofr_rates.get("latest") if isinstance(sofr_rates, dict) else None) or {}
+        if sr_latest.get("sofr_disp_bp") is not None:
+            disp_bp = float(sr_latest["sofr_disp_bp"])
+            dpct = sr_latest.get("disp_pctile_1y")
+            if isinstance(dpct, (int, float)) and not isinstance(dpct, bool):
+                d_tag = "mild drift" if 60 <= float(dpct) <= 90 else ("deviation" if float(dpct) > 90 else "normal")
+                parts_lp.append(f"{disp_bp:.0f} bp {d_tag}")
+            else:
+                parts_lp.append(f"disp {disp_bp:.0f} bp")
+        if not parts_lp:
+            rg_latest = ((liq.get("meta") or {}).get("reserves_gdp_latest") or {})
+            if rg_latest.get("pct") is not None:
+                parts_lp.append(f"Reserves {float(rg_latest['pct']):.2f}%")
+        liq_pill_summary = " · ".join(parts_lp)
+
+    pack_groups: list[dict] = []
+    pack_seen: set[str] = set(FLAGSHIP_CHART_IDS)
+    for title, did, cids in PACK_GROUPS:
+        present = [cid for cid in cids if cid in figs and cid not in pack_seen]
+        if present:
+            pack_groups.append({"title": title, "desk_id": did, "charts": present})
+            pack_seen.update(present)
+    pack_charts_count = sum(len(g["charts"]) for g in pack_groups)
+    flagship_present = [cid for cid in FLAGSHIP_CHART_IDS if cid in figs]
+
+    # Replace inline story shortcodes for charts already mounted in flagship/chart-pack to prevent duplicate IDs.
+    dedup_story_html = dict(story.html)
+    _sc_fig_re = re.compile(
+        r'<figure class="chart-card"><figcaption>([^<]*)</figcaption>'
+        r'(?:<div class="scroll">)?<div class="chart[^"]*" data-fig="([^"]+)"></div>(?:</div>)?</figure>'
+    )
+    flagship_set = set(flagship_present)
+    for sid_k, raw_h in dedup_story_html.items():
+        if "data-fig=" in raw_h:
+            dedup_story_html[sid_k] = _sc_fig_re.sub(
+                lambda m: (
+                    f'<p class="muted" style="font-size:0.82rem"><em>Chart: <a href="#{"charts" if m.group(2) in flagship_set else "chart-pack"}">{m.group(1)}</a></em></p>'
+                    if m.group(2) in pack_seen else m.group(0)
+                ),
+                raw_h,
+            )
 
     ctx = dict(
         s=snapshot, groups=groups, group_labels=snapshot["groups"]["labels"], group_order=snapshot["groups"]["order"],
         published_video=published_video, weekly_playlist=weekly_playlist,
-        available_desks=available_desks, desk_ids=DESK_IDS, desk_meta=DESK_META, overview=overview,
+        available_desks=available_desks, desk_video_ready=desk_video_ready,
+        desk_ids=DESK_IDS, desk_meta=DESK_META, overview=overview,
+        liq_pill_summary=liq_pill_summary,
+        flagship_charts=flagship_present,
+        pack_groups=pack_groups,
+        pack_charts_count=pack_charts_count,
+        pack_chart_ids=sorted(pack_seen),
         by_key=by_key, units=units,
         scorecard=[by_key[k] for k in SCORECARD if k in by_key],
         scorecard_matrix=_scorecard_matrix(SCORECARD, by_key, weekly),
@@ -925,7 +998,7 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
         prev_regime=(snapshot.get("regime_history") or [{}, {}])[-2] if len(snapshot.get("regime_history") or []) > 1 else {},
         miners_beta=snapshot.get("miners_beta", {}),
         exceptions=[r for r in rows if r["last_date"] != snapshot["asof"]],
-        story=story.html, thesis=md_inline(sections["thesis"]["raw"]) if "thesis" in sections else "",
+        story=dedup_story_html, thesis=md_inline(sections["thesis"]["raw"]) if "thesis" in sections else "",
         events=events, chains=parse_chains(sections.get("transmission", {}).get("raw", "")),
         deep_title=deep_title, used=story.used,
         watchlist_featured=[by_key[k] for k in wl.get("featured", []) if k in by_key],
@@ -951,8 +1024,12 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
         fc=fc, fc_grid=fc_grid, fc_scores=fc_scores, fc_last=fc_last, fc_acct=fc_acct,
         fc_horizons=list(forecast.HORIZONS), fc_conf=forecast.confidence,
     )
-    serialize_ids = builtin_rendered | story.used
-    fig_json = {k: charts.to_json(f) for k, f in figs.items() if k in serialize_ids}
+    dash_ids = set(flagship_present) | set(pack_seen)
+    regime_chart_ids = [cid for cid in ("regime_heatmap", "regime_history") if cid in figs]
+    fig_json = {k: charts.to_json(charts.apply_editorial_theme(f)) for k, f in figs.items() if k in dash_ids}
+    regime_fig_json = {k: charts.to_json(charts.apply_editorial_theme(f)) for k, f in figs.items() if k in regime_chart_ids}
+    ctx["regime_charts"] = regime_chart_ids
+    ctx["regime_fig_json"] = regime_fig_json
     return tpl, fig_json, ctx, snapshot, figs, desk_editions
 
 
@@ -968,6 +1045,352 @@ def _sibling_desk_href(reports: Path, week: str | None, desk_id: str) -> str | N
     if (reports / week / "desks" / f"{desk_id}.json").is_file():
         return f"../{week}/{desk_id}.html"
     return f"../{week}/dashboard.html#{DESK_META[desk_id]['anchor']}"
+
+
+def _fmt_num_val(val, digits: int = 1, suffix: str = "", signed: bool = False) -> str:
+    if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)):
+        return "–"
+    fmt = f"{{:{'+' if signed else ''},.{digits}f}}{suffix}"
+    return fmt.format(float(val))
+
+
+def _pos_ref_rows(positioning: dict, keys: tuple[str, ...]) -> list[dict]:
+    rows: list[dict] = []
+    for k in keys:
+        p = positioning.get(k)
+        if not isinstance(p, dict) or p.get("net_pct_oi") is None:
+            continue
+        p_unit = p.get("price_unit")
+        px4 = p.get("price_chg_4w")
+        if isinstance(px4, (int, float)) and not isinstance(px4, bool) and math.isfinite(float(px4)):
+            px_str = f"{float(px4):+.0f} bp" if p_unit in ("yield", "spread") else f"{float(px4):+.1f}%"
+        else:
+            px_str = "–"
+        note = "Inverse price: spot ↑ = weaker currency" if p.get("inverse_price") else (
+            "Inverse price: futures ↑ = lower yield" if k in ("ust2_lev", "ust10_lev", "ust30_lev") else ""
+        )
+        rows.append({
+            "label": str(p.get("label") or k),
+            "net": _fmt_num_val(p.get("net_pct_oi"), 1, "% OI", signed=True),
+            "d1w": _fmt_num_val(p.get("chg_1w_pct_oi"), 1, " pts", signed=True),
+            "d4w": _fmt_num_val(p.get("chg_4w_pct_oi"), 1, " pts", signed=True),
+            "pctile": f"p{round(float(p['pctile_3y']))}" if isinstance(p.get("pctile_3y"), (int, float)) and not isinstance(p.get("pctile_3y"), bool) else "–",
+            "px4": px_str,
+            "quadrant": str(p.get("quadrant") or ""),
+            "date": str(p.get("date") or ""),
+            "note": note,
+        })
+    return rows
+
+
+def _inst_ref_rows(items: list[dict], *, spread_to_bp: bool = False) -> list[dict]:
+    out: list[dict] = []
+    for r in items:
+        if not isinstance(r, dict):
+            continue
+        unit = r.get("unit", "price")
+        last_v = r.get("last")
+        if spread_to_bp and unit == "spread" and isinstance(last_v, (int, float)) and not isinstance(last_v, bool):
+            last_str = f"{float(last_v) * 100:,.0f} bp"
+        elif r.get("key") == "hy_ig_ratio" and isinstance(last_v, (int, float)) and not isinstance(last_v, bool):
+            last_str = f"{float(last_v):.2f}x"
+        else:
+            last_str = fmt_level(r)
+        out.append({
+            "label": str(r.get("label") or r.get("key") or ""),
+            "prelim": bool(r.get("prelim")),
+            "stale": bool(r.get("stale")),
+            "last_date": str(r.get("last_date") or ""),
+            "last": last_str,
+            "chg_1w": fmt_chg(r.get("chg_1w"), unit),
+            "chg_1m": fmt_chg(r.get("chg_1m"), unit),
+            "chg_3m": fmt_chg(r.get("chg_3m"), unit),
+            "chg_ytd": fmt_chg(r.get("chg_ytd"), unit),
+            "z_1w": fmt_z(r.get("z_1w")),
+            "vs_200d": fmt_pct(r.get("vs_200d")) if unit == "price" else "–",
+        })
+    return out
+
+
+def _build_desk_reference(
+    desk_id: str,
+    snapshot: dict,
+    desk: dict,
+    by_key: dict,
+    groups: dict,
+    positioning: dict,
+) -> dict | None:
+    """Build null-safe reference tables + internal score metadata for a desk page's collapsed <details>."""
+    if desk_id == "liquidity":
+        return None
+    sections: list[dict] = []
+    score_label = ""
+    score_value = ""
+    score_meta = ""
+    delta_note = str(desk.get("score_delta_note") or "") if isinstance(desk, dict) else ""
+
+    if desk_id == "equities":
+        reg = snapshot.get("regime") if isinstance(snapshot.get("regime"), dict) else None
+        if reg and reg.get("score") is not None:
+            sc = int(reg["score"])
+            score_label = "Regime Score:"
+            score_value = f"{sc:+d}/{reg.get('max', 8)}" if sc != 0 else f"0/{reg.get('max', 8)}"
+            score_meta = str(reg.get("label") or "")
+        bi = snapshot.get("breadth_internals") if isinstance(snapshot.get("breadth_internals"), dict) else None
+        if bi:
+            bk = (bi.get("buckets") or bi.get("groups") or {}) if isinstance(bi.get("buckets") or bi.get("groups"), dict) else {}
+            kpis: list[dict] = []
+            for key, lbl in (("sectors", "Sectors"), ("industries", "Industries"), ("megacaps", "Mega-caps"), ("megacap_tech", "Mega-caps")):
+                b = bk.get(key)
+                if not isinstance(b, dict):
+                    continue
+                v50 = b.get("pct_50d") if b.get("pct_50d") is not None else b.get("pct_above_50d")
+                v200 = b.get("pct_200d") if b.get("pct_200d") is not None else b.get("pct_above_200d")
+                if v50 is not None:
+                    kpis.append({"label": f"{lbl} >50d", "value": _fmt_num_val(v50, 0, "%")})
+                if v200 is not None:
+                    kpis.append({"label": f"{lbl} >200d", "value": _fmt_num_val(v200, 0, "%")})
+            if bi.get("sector_disp_sd") is not None:
+                kpis.append({"label": "1W disp. SD", "value": _fmt_num_val(bi.get("sector_disp_sd"), 2, "%")})
+            if bi.get("avg_sector_corr_13w") is not None:
+                kpis.append({"label": "Avg 13w sector ρ", "value": _fmt_num_val(bi.get("avg_sector_corr_13w"), 2)})
+            if bi.get("etf_hi_52w") is not None and bi.get("etf_lo_52w") is not None:
+                kpis.append({"label": "52w Hi − Lo", "value": f"{int(bi['etf_hi_52w']) - int(bi['etf_lo_52w'])}"})
+            if kpis:
+                sections.append({"kind": "kpis", "title": "Breadth Internals", "items": kpis})
+        eq_rows = [by_key[k] for k in ("spx", "ndx", "dji", "rut", "vix") if k in by_key]
+        for gk in ("sectors", "industries", "megacap_tech"):
+            eq_rows.extend(groups.get(gk) or [])
+        if eq_rows:
+            sections.append({
+                "kind": "inst", "title": "US Indices, Sectors, Industries & Mega-Caps",
+                "rows": _inst_ref_rows(eq_rows), "cols": ("last", "1w", "z", "1m", "ytd", "v200"),
+            })
+        pos = _pos_ref_rows(positioning, ("es_am", "es_lev", "ndx_lev"))
+        if pos:
+            sections.append({"kind": "pos", "title": "Equity Futures Positioning (CFTC)", "rows": pos})
+
+    elif desk_id == "rates":
+        decomp = snapshot.get("decomp_10y") if isinstance(snapshot.get("decomp_10y"), dict) else None
+        liq = snapshot.get("liquidity") if isinstance(snapshot.get("liquidity"), dict) else None
+        cr = liq.get("curve_regime") if isinstance(liq, dict) and isinstance(liq.get("curve_regime"), dict) else None
+        rkpis: list[dict] = []
+        if decomp:
+            rkpis.extend([
+                {"label": "10Y 1W Δ", "value": fmt_chg(decomp.get("nominal_bp"), "yield")},
+                {"label": "Real 1W Δ", "value": fmt_chg(decomp.get("real_bp"), "yield")},
+                {"label": "Breakeven 1W Δ", "value": fmt_chg(decomp.get("breakeven_bp"), "yield")},
+            ])
+        if cr:
+            if cr.get("spread_bp") is not None:
+                rkpis.append({"label": "2s10s Spread", "value": _fmt_num_val(cr.get("spread_bp"), 0, " bp")})
+            if cr.get("d3m_bp") is not None:
+                rkpis.append({"label": "2s10s Δ3M", "value": _fmt_num_val(cr.get("d3m_bp"), 0, " bp", signed=True)})
+            if cr.get("shape"):
+                rkpis.append({"label": "Curve Shape", "value": str(cr["shape"])})
+        if rkpis:
+            sections.append({"kind": "kpis", "title": "10Y Decomposition & Curve Regime", "items": rkpis})
+        curve = snapshot.get("curve") if isinstance(snapshot.get("curve"), dict) else None
+        if curve and isinstance(curve.get("series"), dict) and curve.get("labels"):
+            ser_names = [sn for sn in ("Now", "1W ago", "1M ago", "1Y ago") if isinstance(curve["series"].get(sn), list)]
+            if ser_names:
+                crows = []
+                for idx_t, lbl in enumerate(curve["labels"]):
+                    vals = [
+                        _fmt_num_val(curve["series"][sn][idx_t], 2, "%")
+                        if idx_t < len(curve["series"][sn]) else "–"
+                        for sn in ser_names
+                    ]
+                    crows.append({"tenor": str(lbl), "vals": vals})
+                sections.append({"kind": "matrix", "title": "US Treasury Curve Snapshots", "headers": ["Tenor", *ser_names], "rows": crows})
+        rate_rows = groups.get("rates") or []
+        if rate_rows:
+            sections.append({
+                "kind": "inst", "title": "Rates, Real Yields & Breakevens",
+                "rows": _inst_ref_rows(rate_rows), "cols": ("last", "1w", "1m", "ytd"),
+            })
+        fed = snapshot.get("fed_path") if isinstance(snapshot.get("fed_path"), dict) else None
+        if fed and fed.get("labels") and isinstance(fed.get("series"), dict) and isinstance(fed["series"].get("now"), list):
+            frows = []
+            hp = fed.get("hikes_priced") or []
+            cb = fed.get("chg_1w_bp") or []
+            for i, lbl in enumerate(fed["labels"]):
+                frows.append([
+                    str(lbl),
+                    _fmt_num_val(fed["series"]["now"][i], 3, "%") if i < len(fed["series"]["now"]) else "–",
+                    _fmt_num_val(hp[i], 2, signed=True) if i < len(hp) else "–",
+                    fmt_chg(cb[i], "yield") if i < len(cb) else "–",
+                ])
+            sections.append({
+                "kind": "grid", "title": "Implied Policy Path (CBOT FF Futures)",
+                "headers": ["Month", "Implied Avg", "Hikes vs EFFR", "Δ1W"], "rows": frows,
+            })
+        macro = snapshot.get("macro") if isinstance(snapshot.get("macro"), list) else []
+        if macro:
+            mrows = []
+            for m in macro:
+                if not isinstance(m, dict):
+                    continue
+                dig = int(m.get("digits") or 1)
+                mrows.append([
+                    str(m.get("label") or m.get("key") or ""),
+                    _fmt_num_val(m.get("last"), dig),
+                    str(m.get("period") or ""),
+                    _fmt_num_val(m.get("prev"), dig),
+                    _fmt_num_val(m.get("chg"), dig, signed=True),
+                    _fmt_num_val(m.get("avg_12"), dig),
+                ])
+            if mrows:
+                sections.append({
+                    "kind": "grid", "title": "Macro Pulse",
+                    "headers": ["Indicator", "Latest", "Period", "Prior", "Δ", "12-pt avg"], "rows": mrows,
+                })
+        pos = _pos_ref_rows(positioning, ("ust2_lev", "ust10_lev", "ust30_lev"))
+        if pos:
+            sections.append({"kind": "pos", "title": "Treasury Futures Positioning (CFTC)", "rows": pos})
+
+    elif desk_id == "credit-vol":
+        vol = (snapshot.get("vol") or snapshot.get("vol_context")) if isinstance(snapshot.get("vol") or snapshot.get("vol_context"), dict) else None
+        if vol:
+            vg = vol.get("gauges") if isinstance(vol.get("gauges"), dict) else {}
+            vkpis: list[dict] = []
+            for k, lbl, dg, sgn in (("vix", "VIX", 2, False), ("rv20", "RV20", 1, False), ("vrp", "VRP", 1, True), ("vix_vix3m_last", "VIX/VIX3M", 2, False)):
+                if vol.get(k) is not None:
+                    vkpis.append({"label": lbl, "value": _fmt_num_val(vol.get(k), dg, signed=sgn)})
+            for gk, gl in (("move", "MOVE"), ("vvix", "VVIX"), ("vix9d", "VIX9D"), ("vix6m", "VIX6M")):
+                gv = vg.get(gk)
+                if isinstance(gv, dict) and gv.get("last") is not None:
+                    pct = f" (p{round(float(gv['pctile_52w']))})" if isinstance(gv.get("pctile_52w"), (int, float)) and not isinstance(gv.get("pctile_52w"), bool) else ""
+                    vkpis.append({"label": gl, "value": f"{_fmt_num_val(gv.get('last'), 2)}{pct}"})
+            if vkpis:
+                sections.append({"kind": "kpis", "title": "Volatility Surface & VRP", "items": vkpis})
+        credit_rows = groups.get("credit") or []
+        if credit_rows:
+            sections.append({
+                "kind": "inst", "title": "Corporate Credit OAS (bp) & Ratios",
+                "rows": _inst_ref_rows(credit_rows, spread_to_bp=True), "cols": ("last", "1w", "1m", "3m", "ytd"),
+            })
+        etf_rows = groups.get("bond_etfs") or []
+        if etf_rows:
+            sections.append({
+                "kind": "inst", "title": "Credit & Duration ETFs",
+                "rows": _inst_ref_rows(etf_rows), "cols": ("last", "1w", "1m", "ytd", "v200"),
+            })
+        stress_macro = [
+            m for m in (snapshot.get("macro") or [])
+            if isinstance(m, dict) and str(m.get("key") or "").lower() in ("nfci", "stlfsi4", "stlfsi")
+        ]
+        if stress_macro:
+            sections.append({
+                "kind": "kpis", "title": "Financial Conditions Indices",
+                "items": [{"label": str(m.get("label") or m.get("key")), "value": f"{_fmt_num_val(m.get('last'), int(m.get('digits') or 2))} ({m.get('period') or ''})"} for m in stress_macro],
+            })
+        pos = _pos_ref_rows(positioning, ("vix_lev",))
+        if pos:
+            sections.append({"kind": "pos", "title": "VIX Futures Positioning (CFTC)", "rows": pos})
+
+    elif desk_id == "gold-metals":
+        mb = snapshot.get("miners_beta") if isinstance(snapshot.get("miners_beta"), dict) else {}
+        gfv = snapshot.get("gold_fv") if isinstance(snapshot.get("gold_fv"), dict) else None
+        gkpis: list[dict] = []
+        if mb.get("gdx") is not None:
+            gkpis.append({"label": "GDX β (52w)", "value": _fmt_num_val(mb.get("gdx"), 2, "x")})
+        if mb.get("gdxj") is not None:
+            gkpis.append({"label": "GDXJ β (52w)", "value": _fmt_num_val(mb.get("gdxj"), 2, "x")})
+        if gfv and isinstance(gfv.get("chg26w_fit"), dict):
+            cf = gfv["chg26w_fit"]
+            if cf.get("actual_26w_pct") is not None:
+                gkpis.append({"label": "Δ26w Actual", "value": _fmt_num_val(cf.get("actual_26w_pct"), 1, "%", signed=True)})
+            if cf.get("pred_26w_pct") is not None:
+                gkpis.append({"label": "Δ26w Model", "value": _fmt_num_val(cf.get("pred_26w_pct"), 1, "%", signed=True)})
+            if cf.get("residual_26w_pct") is not None:
+                gkpis.append({"label": "Δ26w Resid.", "value": _fmt_num_val(cf.get("residual_26w_pct"), 1, "%", signed=True)})
+            if cf.get("r2") is not None:
+                gkpis.append({"label": "Δ26w R²", "value": _fmt_num_val(cf.get("r2"), 2)})
+        if gfv and isinstance(gfv.get("level_fit"), dict):
+            lf = gfv["level_fit"]
+            if lf.get("oos_rmse_pct") is not None:
+                gkpis.append({"label": "Level Fit OOS RMSE", "value": _fmt_num_val(lf.get("oos_rmse_pct"), 1, "%")})
+            if lf.get("out_of_domain"):
+                gkpis.append({"label": "Level Fit Status", "value": f"Out of domain (real 10Y {_fmt_num_val(lf.get('current_real10'), 2, '%')})"})
+        if gkpis:
+            sections.append({"kind": "kpis", "title": "Miners Beta & Pre-2022 Gold Benchmark", "items": gkpis})
+        m_rows: list[dict] = []
+        for gk in ("precious", "gold_miners", "industrial"):
+            m_rows.extend(groups.get(gk) or [])
+        if m_rows:
+            sections.append({
+                "kind": "inst", "title": "Precious Metals, Miners & Industrials",
+                "rows": _inst_ref_rows(m_rows), "cols": ("last", "1w", "z", "1m", "ytd", "v200"),
+            })
+        pos = _pos_ref_rows(positioning, ("gold_mm", "silver_mm", "copper_mm"))
+        if pos:
+            sections.append({"kind": "pos", "title": "Metals Futures Positioning (CFTC)", "rows": pos})
+
+    elif desk_id == "global-macro":
+        gm_rows = list(groups.get("equities_global") or []) + list(groups.get("context") or [])
+        if gm_rows:
+            sections.append({
+                "kind": "inst", "title": "Global Indices, FX & Energy",
+                "rows": _inst_ref_rows(gm_rows), "cols": ("last", "1w", "z", "1m", "ytd", "v200"),
+            })
+        cb = snapshot.get("corr_breaks") if isinstance(snapshot.get("corr_breaks"), dict) else None
+        if cb and isinstance(cb.get("breaks"), list) and cb["breaks"]:
+            crows = []
+            for b in cb["breaks"][:12]:
+                if not isinstance(b, dict):
+                    continue
+                pair_lbl = b.get("pair") or (
+                    f"{by_key.get(b.get('a'), {}).get('label', b.get('a', '')).split(' (')[0]} / "
+                    f"{by_key.get(b.get('b'), {}).get('label', b.get('b', '')).split(' (')[0]}"
+                )
+                fz = b.get("fisher_z") if b.get("fisher_z") is not None else b.get("z")
+                crows.append([
+                    str(pair_lbl),
+                    _fmt_num_val(b.get("corr_13w"), 2, signed=True),
+                    _fmt_num_val(b.get("corr_52w"), 2, signed=True),
+                    _fmt_num_val(b.get("delta"), 2, signed=True),
+                    _fmt_num_val(fz, 1, "σ", signed=True),
+                ])
+            if crows:
+                sections.append({
+                    "kind": "grid", "title": "Top Correlation Breaks (13w vs Prior 52w)",
+                    "headers": ["Pair", "13w ρ", "52w ρ", "Δρ", "Fisher z"], "rows": crows,
+                })
+        div = snapshot.get("diversification") if isinstance(snapshot.get("diversification"), dict) else None
+        if div and isinstance(div.get("rows"), list) and div["rows"] and isinstance(div.get("base"), list):
+            bl = div.get("base_labels") or div["base"]
+            headers = ["Market", *[f"ρ vs {str(lbl).split(' (')[0]}" for lbl in bl], "Vol ann.", "Max DD 2y", "1Y"]
+            drows = []
+            for r in div["rows"]:
+                if not isinstance(r, dict):
+                    continue
+                corr_m = r.get("corr") if isinstance(r.get("corr"), dict) else {}
+                drows.append([
+                    str(r.get("label") or r.get("key") or ""),
+                    *[_fmt_num_val(corr_m.get(bk), 2) for bk in div["base"]],
+                    _fmt_num_val(r.get("vol_ann"), 1, "%"),
+                    _fmt_num_val(r.get("max_dd_2y"), 1, "%"),
+                    _fmt_num_val(r.get("ret_1y"), 1, "%", signed=True),
+                ])
+            if drows:
+                sections.append({
+                    "kind": "grid", "title": f"Diversification Lens ({div.get('weeks', 52)}w Weekly Returns)",
+                    "headers": headers, "rows": drows,
+                })
+        pos = _pos_ref_rows(positioning, ("jpy_lev", "dxy_lev", "wti_mm"))
+        if pos:
+            sections.append({"kind": "pos", "title": "FX & Energy Futures Positioning (CFTC)", "rows": pos})
+
+    if not sections and not score_label:
+        return None
+    return {
+        "score_label": score_label,
+        "score_value": score_value,
+        "score_meta": score_meta,
+        "delta_note": delta_note,
+        "sections": sections,
+    }
 
 
 def _build_desk_context(
@@ -1066,6 +1489,7 @@ def _build_desk_context(
         extra_desk_charts=extra_desk_charts,
         desk_figs=desk_figs,
         desk_sources=desk_sources,
+        desk_reference=_build_desk_reference(desk_id, snapshot, desk, ctx["by_key"], ctx["groups"], ctx["positioning"]),
         edition_date=_fmt_short_date(snapshot.get("generated_at")),
         data_through=_fmt_short_date(snapshot.get("asof")),
         desk_video=load_published_video(week_dir, desk_id=desk_id, embed_unlisted=embed_unlisted),
@@ -1098,13 +1522,26 @@ def render_week(week_dir: Path, template_dir: Path, playbook: Path | None = None
                                    week_href="{w}.html"),
     }
     written = []
+    env = _make_template_env(template_dir)
     for name, mode in modes.items():
         path = week_dir / name
         path.write_text(tpl.render(figs=fig_json, **mode, **ctx), encoding="utf-8")
         written.append(path)
 
+    regime_tpl = env.get_template("regime.html.j2")
+    regime_path = week_dir / "regime.html"
+    regime_path.write_text(regime_tpl.render(
+        figs=ctx["regime_fig_json"],
+        standalone=True,
+        mode="local",
+        archive_href="../index.html",
+        week_href="../{w}/regime.html",
+        **ctx,
+    ), encoding="utf-8")
+    written.append(regime_path)
+
     if desk_editions:
-        desk_tpl = _make_template_env(template_dir).get_template("desk.html.j2")
+        desk_tpl = env.get_template("desk.html.j2")
         for did in DESK_IDS:
             if did not in desk_editions:
                 continue
@@ -1171,6 +1608,8 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    env = _make_template_env(template_dir)
+    regime_tpl = env.get_template("regime.html.j2")
     desk_tpl = None
     emitted_desks = 0
     written: list[Path] = []
@@ -1188,6 +1627,16 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
             **ctx,
         ), encoding="utf-8")
         written.append(dest)
+        r_dest = out_dir / w / "regime.html"
+        r_dest.write_text(regime_tpl.render(
+            figs=ctx["regime_fig_json"],
+            standalone=True,
+            mode="public",
+            archive_href="../index.html",
+            week_href="../{w}/regime.html",
+            **ctx,
+        ), encoding="utf-8")
+        written.append(r_dest)
         thumb_src = week_dir / "video" / "video_thumb.jpg"
         if ctx["published_video"] and thumb_src.exists() and thumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES:
             thumb_dst = out_dir / w / "video_thumb.jpg"

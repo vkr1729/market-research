@@ -43,7 +43,7 @@ export const AnnotatedSeries: React.FC<{
 
   const padL = 62;
   const hasRightEndLabels = props.kind === "line" && props.series.some((s) => s.end_label);
-  const padR = hasRightEndLabels ? 112 : 46;
+  const padR = hasRightEndLabels ? 124 : 46;
   const plotTop = 86;
   const plotBot = 368;
   const plotW = SCENE_W - padL - padR;
@@ -56,7 +56,49 @@ export const AnnotatedSeries: React.FC<{
   const yOf = (v: number) => plotBot - ((v - yMin) / ySpan) * plotH;
 
   const ticks = niceTicks(yMin, yMax, 4);
-  const xTickStep = Math.max(1, Math.ceil(n / 7));
+  const xTickStep = props.x_mode === "tenor" && n <= 10 ? 1 : Math.max(1, Math.ceil(n / 7));
+
+  // Precompute repulsed right-hand end labels (minGap = 15px) so flat multi-series curves never collide.
+  const endLabels: { id: string; text: string; col: string; x: number; rawY: number; y: number }[] = [];
+  if (props.kind === "line") {
+    for (const s of props.series) {
+      if (!s.end_label) continue;
+      let lastPt: { x: number; y: number } | null = null;
+      for (let i = s.values.length - 1; i >= 0; i--) {
+        const v = s.values[i];
+        if (typeof v === "number" && Number.isFinite(v)) {
+          lastPt = { x: xOf(i), y: yOf(v) };
+          break;
+        }
+      }
+      if (lastPt) {
+        endLabels.push({
+          id: s.id,
+          text: s.end_label,
+          col: toneColor(s.color_role),
+          x: lastPt.x,
+          rawY: lastPt.y + 4.5,
+          y: lastPt.y + 4.5,
+        });
+      }
+    }
+    endLabels.sort((a, b) => a.rawY - b.rawY);
+    const minGap = 15;
+    for (let i = 1; i < endLabels.length; i++) {
+      if (endLabels[i].y - endLabels[i - 1].y < minGap) {
+        endLabels[i].y = endLabels[i - 1].y + minGap;
+      }
+    }
+    const maxY = plotBot + 4;
+    if (endLabels.length > 0 && endLabels[endLabels.length - 1].y > maxY) {
+      endLabels[endLabels.length - 1].y = maxY;
+      for (let i = endLabels.length - 2; i >= 0; i--) {
+        if (endLabels[i].y > endLabels[i + 1].y - minGap) {
+          endLabels[i].y = endLabels[i + 1].y - minGap;
+        }
+      }
+    }
+  }
 
   return (
     <svg
@@ -185,7 +227,6 @@ export const AnnotatedSeries: React.FC<{
             const pathD = pts
               .map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
               .join(" ");
-            const lastPt = pts[pts.length - 1];
             const clipX = padL + plotW * drawT;
             const clipId = `${p}_line_clip_${safePrefix(s.id)}`;
             return (
@@ -221,23 +262,37 @@ export const AnnotatedSeries: React.FC<{
                       />
                     ))
                 ) : null}
-                {s.end_label ? (
-                  <text
-                    x={lastPt.x + 8}
-                    y={lastPt.y + 4.5}
-                    fill={col}
-                    fontSize={12.5}
-                    fontWeight={700}
-                    opacity={annT}
-                    style={{ fontVariantNumeric: "tabular-nums" }}
-                  >
-                    {s.end_label}
-                  </text>
-                ) : null}
               </g>
             );
           })
         : null}
+
+      {/* Vertically repulsed direct end labels */}
+      {endLabels.map((lbl) => (
+        <g key={`endlbl_${lbl.id}`} opacity={annT}>
+          {Math.abs(lbl.y - lbl.rawY) > 4 ? (
+            <line
+              x1={lbl.x + 4}
+              y1={lbl.rawY - 4.5}
+              x2={lbl.x + 9}
+              y2={lbl.y - 4}
+              stroke={lbl.col}
+              strokeWidth={0.9}
+              strokeOpacity={0.55}
+            />
+          ) : null}
+          <text
+            x={lbl.x + 11}
+            y={lbl.y}
+            fill={lbl.col}
+            fontSize={12.5}
+            fontWeight={700}
+            style={{ fontVariantNumeric: "tabular-nums" }}
+          >
+            {lbl.text}
+          </text>
+        </g>
+      ))}
 
       {/* Optional dashed drift projection line */}
       {props.drift_line ? (

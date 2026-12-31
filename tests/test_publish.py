@@ -43,11 +43,12 @@ def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_pat
     out_dir = tmp_path / "site"
     written, latest = render.render_public_site(reports, TEMPLATES, out_dir, ROOT / "content" / "playbook.md")
     assert latest == "2026-W48"
-    assert len(written) == 4
+    assert len(written) == 5
 
     rel_paths = {p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()}
     assert rel_paths == {
         "2026-W48/dashboard.html",
+        "2026-W48/regime.html",
         "index.html",
         "robots.txt",
         "vercel.json",
@@ -56,7 +57,7 @@ def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_pat
     pub_html = (out_dir / "2026-W48" / "dashboard.html").read_text()
     for forbidden in ('id="refresh"', 'id="pulse-banner"', 'id="forecasts"', "Your watchlist", "../forecasts.html", "window.MR_LOCAL", "Refresh with", "Mid-week pulse", "/api/refresh"):
         assert forbidden not in pub_html, forbidden
-    for required in ('href="../index.html"', "Market focus", "Archive"):
+    for required in ('href="../index.html"', 'href="regime.html"', "Archive"):
         assert required in pub_html, required
 
     vcfg = json.loads((out_dir / "vercel.json").read_text())
@@ -1126,14 +1127,16 @@ def test_desk_edition_render_public_fonts_thumbs_and_unlisted_gate(tmp_path, mon
     assert "Edition:" in pub_desk and "Data through" in pub_desk
     assert "Generated " not in pub_desk
     assert "EXPLAINER SCHEMATIC" not in pub_desk
-    for required in ("Video Briefing · Unpublished", "color-scheme", "liq_test_w48", "NY Fed", "#FAFAF8", "#3D4F44", "#8C3B2B"):
+    for required in ("Video Briefing · Unpublished", "color-scheme", "liq_test_w48", "NY Fed", "#F8F9FA", "#2F5D50", "#A64632"):
         assert required in pub_desk, required
     assert "<svg" in pub_desk and "desk-schematic-svg--desktop" in pub_desk and "desk-schematic-svg--mobile" in pub_desk
     assert (out_unlisted / "fonts" / "Lato-Regular.woff2") in written_pub
 
     pub_dash = (out_unlisted / "2026-W48" / "dashboard.html").read_text(encoding="utf-8")
-    for anchor in ('id="rates"', 'id="credit-vol"', 'id="vol-panel"', 'id="global-macro"', "Week in one paragraph", 'href="liquidity.html"'):
-        assert anchor in pub_dash, anchor
+    for nav_tok in ('href="regime.html"', 'href="liquidity.html"', "Six Market Desks", 'id="charts"', 'id="chart-pack"'):
+        assert nav_tok in pub_dash, nav_tok
+    pub_regime = (out_unlisted / "2026-W48" / "regime.html").read_text(encoding="utf-8")
+    assert "Eight-Signal Scorecard" in pub_regime and 'id="regime-charts"' in pub_regime
 
     # Flip desk video to public -> flattened video_thumb_liquidity.jpg copied & embedded.
     (desk_vdir / "published.json").write_text(json.dumps({
@@ -1258,13 +1261,16 @@ def test_desk_v3_minimal_masthead_simple_flow_and_internal_score(tmp_path, sampl
         themed_json = charts.to_json(charts.apply_editorial_theme(raw_fig))
         for leak in ("#2E7A8C", "#B85935", "#0F5C6E", "#9E3E18", "#765410", "239,68,68", "217,119,6", "16,185,129"):
             assert leak not in themed_json, leak
-        assert "#3D4F44" in themed_json
-        assert "140,59,43" in themed_json
+        assert any(c in themed_json for c in ("#2F5D50", "#355C7D", "#3D4F44", "#A64632", "#9A6B2F", "#6B4C6E"))
+        assert "166,70,50" in themed_json
     assert '"dash":"dash"' in charts.to_json(charts.apply_editorial_theme(charts.reserves_gdp(snap["liquidity"])))
     assert '"symbol":"circle-open"' in charts.to_json(charts.apply_editorial_theme(charts.funding(snap["liquidity"])))
     lbl_fig = go.Figure(go.Scatter(x=[1], y=[2], mode="text", text=["A"], textfont=dict(color="#60a5fa")))
     lbl_json = charts.to_json(charts.apply_editorial_theme(lbl_fig))
-    assert "#60a5fa" not in lbl_json and "#3D4F44" in lbl_json
+    assert "#60a5fa" not in lbl_json and "#355C7D" in lbl_json
+    hm_fig = go.Figure(go.Heatmap(z=[[-1, 0, 1]], colorscale=[[0.0, "#dc2626"], [0.5, "#94a3b8"], [1.0, "#059669"]]))
+    hm_json = json.loads(charts.to_json(charts.apply_editorial_theme(hm_fig)))
+    assert hm_json["data"][0]["colorscale"] == [[0.0, "#A64632"], [0.5, "#E5E7EB"], [1.0, "#2F5D50"]]
 
 
 def test_desk_v4_inline_svgs_gdp_quarter_and_sources_outside_details(tmp_path, sample_w48):
@@ -1336,6 +1342,78 @@ def test_desk_v4_inline_svgs_gdp_quarter_and_sources_outside_details(tmp_path, s
     assert "BEA Nominal GDP (Q3 2026)</a></li>" in html_out
     assert 'class="essay-lede"' in html_out and ".video-band { order: 2;" in html_out
     assert "Math.max(layout.margin.r || 58, 58)" in html_out
+
+
+def test_dashboard_v4_editorial_dark_theme_flagship_and_chart_pack(tmp_path, sample_w48):
+    reports = tmp_path / "reports"
+    w48 = reports / "2026-W48"
+    shutil.copytree(sample_w48, w48)
+    snap = json.loads((w48 / "snapshot.json").read_text(encoding="utf-8"))
+    snap["liquidity"] = {
+        "score": 1, "max": 4, "label": "Mixed / transitional", "signals": [], "history_8w": [],
+        "meta": {"srf_latest": {"accepted_b": 0.0}, "reserves_gdp_latest": {"pct": 9.06}},
+        "series": {"net_liquidity": {"dates": ["2026-11-20", "2026-11-27"], "values": [5.59, 5.49]}},
+    }
+    snap["sofr_rates"] = {"latest": {"sofr_disp_bp": 15.0}}
+    (w48 / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+
+    # Add a public liquidity desk video -> desk card gets "▶ Video" badge.
+    desk_vdir = w48 / "video" / "desks" / "liquidity"
+    desk_vdir.mkdir(parents=True)
+    (desk_vdir / "published.json").write_text(json.dumps({
+        "video_id": "lxTIn7mwmQQ", "title": "Liquidity v4.1", "privacy_actual": "public",
+    }), encoding="utf-8")
+    (w48 / "desks").mkdir()
+    (w48 / "desks" / "liquidity.json").write_text(json.dumps(_minimal_desk_json("2026-W48")), encoding="utf-8")
+
+    render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+    dash = (w48 / "dashboard.html").read_text(encoding="utf-8")
+
+    # Neutral light & dark editorial tokens (no old blue/navy leaks).
+    for tok in ("#F8F9FA", "#2F5D50", "#A64632", "#0F1115", "#161920", "#E6E8EC", "#6DA896", "#D97A64"):
+        assert tok in dash, tok
+    for old in ("#1d4ed8", "#1e3a8a", "#2563eb", "#0b0e14", "#f3f4f1"):
+        assert old not in dash.lower(), old
+
+    # Score-free liquidity pill in #onepage + ▶ Video badge on desk card.
+    onepage = dash.split('id="onepage"', 1)[1].split("</section>", 1)[0]
+    assert "SRF $0 · disp 15 bp" in onepage
+    assert "+1/±4" not in onepage
+    assert "▶ Video" in onepage
+
+    # 4 flagship grid + collapsed chart pack with dynamic count & zero duplicate data-fig IDs.
+    assert 'class="flagship-grid" id="charts"' in dash
+    assert 'details class="chart-pack" id="chart-pack"' in dash
+    import re as _re
+    m_pack = _re.search(r"Full Quantitative Chart Pack \((\d+) charts\)", dash)
+    assert m_pack is not None
+    pack_html = dash.split('id="chart-pack"', 1)[1].split("</details>", 1)[0]
+    assert int(m_pack.group(1)) == len(_re.findall(r'data-fig="([^"]+)"', pack_html))
+    assert sum(len(cids) for _, _, cids in render.PACK_GROUPS) == 27
+    fig_ids = _re.findall(r'data-fig="([^"]+)"', dash)
+    assert len(fig_ids) == len(set(fig_ids)), f"Duplicate chart IDs: {fig_ids}"
+
+    # Dark-mode Plotly remap + theme-sync on <details> reopen + mobile r >= 58 + beforeprint.
+    assert "LIGHT_TO_DARK_HEX" in dash and "LIGHT_TO_DARK_RGB" in dash
+    assert "el.dataset.theme" in dash and "currentTheme()" in dash
+    assert "Plotly.Plots.resize(el)" in dash
+    assert "Math.max(layout.margin.r || 58, 58)" in dash
+    assert 'window.addEventListener("beforeprint"' in dash
+    # Serialized base JSON remains light editorial tokens (no legacy #3b82f6 blue).
+    assert '"#3b82f6"' not in dash and '"#355C7D"' in dash and '"#2F5D50"' in dash
+
+    # Flagship + pack charts keep zero duplicate data-fig IDs even when narrative contains shortcodes.
+    nar = w48 / "narrative.md"
+    if nar.exists():
+        raw_nar = nar.read_text(encoding="utf-8")
+        nar.write_text(raw_nar + "\n\n{{chart:z_dist}}\n{{chart:fed_path}}\n", encoding="utf-8")
+        render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+        dash2 = (w48 / "dashboard.html").read_text(encoding="utf-8")
+        fig_ids2 = _re.findall(r'data-fig="([^"]+)"', dash2)
+        assert len(fig_ids2) == len(set(fig_ids2))
+        reg2 = (w48 / "regime.html").read_text(encoding="utf-8")
+        reg_ids2 = _re.findall(r'data-fig="([^"]+)"', reg2)
+        assert len(reg_ids2) == len(set(reg_ids2))
 
 
 def test_desk_prev_week_fallback_and_email_desk_editions(tmp_path, sample_w48):

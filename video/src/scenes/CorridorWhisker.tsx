@@ -104,7 +104,11 @@ export const CorridorWhisker: React.FC<{
         {/* Floor boundary (skip duplicate numeric line when label already includes it) */}
         {(() => {
           const floorNum = fmtTick(props.floor.value, props.unit);
-          const showFloorNum = !props.floor.label.includes(floorNum);
+          const floorRaw = String(props.floor.value);
+          const showFloorNum =
+            !props.floor.label.includes(floorNum) &&
+            !props.floor.label.includes(floorRaw) &&
+            !(Number.isInteger(props.floor.value) && props.floor.label.includes(`${props.floor.value}.0`));
           return (
             <>
               <line x1={xFloor} y1={axisY - 76} x2={xFloor} y2={axisY + 56} stroke={SCENE_COLORS.accent} strokeWidth={2.5} strokeDasharray="5 3" />
@@ -123,7 +127,11 @@ export const CorridorWhisker: React.FC<{
         {/* Ceiling boundary (skip duplicate numeric line when label already includes it) */}
         {(() => {
           const ceilNum = fmtTick(props.ceiling.value, props.unit);
-          const showCeilNum = !props.ceiling.label.includes(ceilNum);
+          const ceilRaw = String(props.ceiling.value);
+          const showCeilNum =
+            !props.ceiling.label.includes(ceilNum) &&
+            !props.ceiling.label.includes(ceilRaw) &&
+            !(Number.isInteger(props.ceiling.value) && props.ceiling.label.includes(`${props.ceiling.value}.0`));
           return (
             <>
               <line x1={xCeil} y1={axisY - 76} x2={xCeil} y2={axisY + 56} stroke={SCENE_COLORS.muted} strokeWidth={2.5} strokeDasharray="5 3" />

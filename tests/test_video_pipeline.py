@@ -6,6 +6,8 @@ import json
 import wave
 from pathlib import Path
 
+import pytest
+
 from market_research.video import align, assets, audio_mix, config as vconfig, tts, youtube
 
 
@@ -1188,3 +1190,104 @@ def test_add_to_playlist_dedup_position_and_weekly_playlist_cli(tmp_path: Path, 
     monkeypatch.setenv("MR_AGENT_RUN", "1")
     with pytest.raises(SystemExit, match="blocked"):
         cli.cmd_video("weekly-playlist", asof, args=argparse.Namespace(approve=True, dry_run=False))
+
+
+def test_add_to_playlist_retries_only_playlist_not_found_404(monkeypatch):
+    class _FakeResp:
+        def __init__(self, status: int):
+            self.status = status
+
+    class _FakeHttpError(Exception):
+        def __init__(self, status: int, content: bytes):
+            super().__init__(f"HttpError {status}: {content.decode('utf-8', 'replace')}")
+            self.resp = _FakeResp(status)
+            self.content = content
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(youtube.time, "sleep", lambda s: sleeps.append(s))
+
+    # Case 1: list() hits 404 playlistNotFound twice, insert() hits it once -> succeeds.
+    list_calls = 0
+    insert_calls = 0
+
+    class _Call:
+        def __init__(self, fn):
+            self._fn = fn
+
+        def execute(self):
+            return self._fn()
+
+    class _FakeItems:
+        def list(self, **kwargs):
+            nonlocal list_calls
+
+            def _run():
+                nonlocal list_calls
+                list_calls += 1
+                if list_calls <= 2:
+                    raise _FakeHttpError(404, b'{"error":{"errors":[{"reason":"playlistNotFound"}]}}')
+                return {"items": []}
+
+            return _Call(_run)
+
+        def insert(self, **kwargs):
+            nonlocal insert_calls
+
+            def _run():
+                nonlocal insert_calls
+                insert_calls += 1
+                if insert_calls == 1:
+                    raise _FakeHttpError(404, b'{"error":{"errors":[{"reason":"playlistNotFound"}]}}')
+                return {"id": "item1"}
+
+            return _Call(_run)
+
+    class _FakeYT:
+        def playlistItems(self):
+            return _FakeItems()
+
+    assert youtube.add_to_playlist(_FakeYT(), playlist_id="PL_NEW", video_id="vid1") is True
+    assert list_calls == 3 and insert_calls == 2
+    assert sleeps == [3.0, 6.0, 3.0]
+
+    # Case 2: 403 quotaExceeded MUST fail immediately with zero retries/sleeps.
+    sleeps.clear()
+    quota_calls = 0
+
+    class _QuotaItems:
+        def list(self, **kwargs):
+            def _run():
+                nonlocal quota_calls
+                quota_calls += 1
+                raise _FakeHttpError(403, b'{"error":{"errors":[{"reason":"quotaExceeded"}]}}')
+
+            return _Call(_run)
+
+    class _QuotaYT:
+        def playlistItems(self):
+            return _QuotaItems()
+
+    with pytest.raises(_FakeHttpError, match="quotaExceeded"):
+        youtube.add_to_playlist(_QuotaYT(), playlist_id="PL_NEW", video_id="vid1")
+    assert quota_calls == 1 and sleeps == []
+
+    # Case 3: unrelated 404 (e.g. videoNotFound) MUST NOT retry.
+    sleeps.clear()
+    other404_calls = 0
+
+    class _Other404Items:
+        def list(self, **kwargs):
+            def _run():
+                nonlocal other404_calls
+                other404_calls += 1
+                raise _FakeHttpError(404, b'{"error":{"errors":[{"reason":"videoNotFound"}]}}')
+
+            return _Call(_run)
+
+    class _Other404YT:
+        def playlistItems(self):
+            return _Other404Items()
+
+    with pytest.raises(_FakeHttpError, match="videoNotFound"):
+        youtube.add_to_playlist(_Other404YT(), playlist_id="PL_NEW", video_id="vid1")
+    assert other404_calls == 1 and sleeps == []

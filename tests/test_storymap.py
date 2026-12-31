@@ -97,8 +97,8 @@ def test_page_embeds_diagrams(tmp_path, sample_w48, sample_bench):
     dash, art = (wk / "dashboard.html").read_text(), (wk / "artifact.html").read_text()
     assert dash.count('<pre class="mermaid">') == 2 and render.MERMAID_URL in dash
     assert art.count('<pre class="mermaid">') == 2 and render.MERMAID_URL not in art  # artifacts render natively
-    assert "flowchart LR" in dash and "mindmap" in dash and "The chains in words" in dash
+    assert "flowchart LR" in dash and "mindmap" in dash
     (wk / "map.json").unlink()  # older weeks: the Transmission chains become the graph
     render.render_week(wk, TEMPLATES)
     dash = (wk / "dashboard.html").read_text()
-    assert dash.count('<pre class="mermaid">') == 1 and "The Transmission chains as a graph" in dash
+    assert dash.count('<pre class="mermaid">') == 1 and "flowchart LR" in dash

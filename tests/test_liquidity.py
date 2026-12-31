@@ -348,11 +348,14 @@ def test_populated_render_all_6_charts_and_public_isolation(tmp_path, sample_w48
     dash_html = outs[0].read_text()
     for cid in ("funding", "reserves_gdp", "net_liquidity", "curve_2s10s", "gold_fv", "gold_fv_level", "gold_dxy"):
         assert f'id="fig-{cid}"' in dash_html
-    assert dash_html.index('data-fig="gold_fv"') < dash_html.index("Level benchmark (2010–2021 fit) &amp; dollar overlay")
-    assert dash_html.index("Level benchmark (2010–2021 fit) &amp; dollar overlay") < dash_html.index('data-fig="gold_fv_level"')
-    assert dash_html.index('data-fig="gold_fv_level"') < dash_html.index('data-fig="gold_dxy"')
-    assert "Liquidity &amp; funding plumbing" in dash_html
-    assert "Pre-2022 Macro Benchmark" in dash_html
+    pack_tag = '<details class="chart-pack" id="chart-pack">'
+    assert pack_tag in dash_html
+    pack_html = dash_html.split(pack_tag, 1)[1].split("</details>", 1)[0]
+    for cid in ("gold_fv", "gold_fv_level", "gold_dxy"):
+        assert f'data-fig="{cid}"' in pack_html
+    assert pack_html.index('data-fig="gold_fv_level"') < pack_html.index('data-fig="gold_dxy"')
+    assert "Liquidity &amp; Funding" in pack_html
+    assert "Pre-2022" in pack_html
     assert "Mid-week pulse" not in outs[1].read_text()
 
 
@@ -514,14 +517,15 @@ def test_single_series_funding_check_dates_none_render_and_public_site(tmp_path,
     tpl_dir = Path(__file__).resolve().parents[1] / "src/market_research/templates"
     outs = render.render_week(wdir, tpl_dir)
     dh = outs[0].read_text()
-    assert 'class="ood-badge"' in dh
-    assert "No liquidity feeds available for this week." in dh
-    assert "8-week score path:" not in dh
+    rh = (wdir / "regime.html").read_text()
+    assert 'class="ood-badge"' in rh
+    assert "No liquidity feeds available for this week." in rh
+    assert "8-week score path:" not in dh and "8-week score path:" not in rh
     assert "Missing: SOFR − IORB, SRF usage, Reserves / GDP, Fed Net Liquidity." in dh
-    assert 'href="#macro">liquidity</a>' in dh
+    assert 'href="regime.html#liquidity-status">liquidity</a>' in dh
     assert "typeof layout[k].title === \"string\"" in dh
 
-    # Turn-badge not duplicated in dashboard.html, preserved in facts.py
+    # Turn-badge not duplicated in dashboard.html/regime.html, preserved in facts.py
     snap["liquidity"].update({
         "label": "Mixed / transitional", "score": 0, "max": 3, "available": 3, "unavailable": 1,
         "missing": ["Fed Net Liquidity"],
@@ -530,7 +534,7 @@ def test_single_series_funding_check_dates_none_render_and_public_site(tmp_path,
     })
     (wdir / "snapshot.json").write_text(json.dumps(snap))
     dh2 = render.render_week(wdir, tpl_dir)[0].read_text()
-    assert dh2.count("year-end turn") == 1
+    assert dh2.count("year-end turn") == 0
     ftxt = facts.facts_text(snap)
     assert "1 unavailable (Fed Net Liquidity)" in ftxt
     assert "latest +8.0 bp on Dec 31 (year-end turn)" in ftxt

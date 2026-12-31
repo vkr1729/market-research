@@ -66,7 +66,8 @@ export const FlowWaterfall: React.FC<{
 
   const padL = 36;
   const padR = 36;
-  const plotTop = props.callout ? 116 : 104;
+  const calloutLines = props.callout ? wrapText(props.callout, 96, 2) : [];
+  const plotTop = calloutLines.length >= 2 ? 128 : calloutLines.length === 1 ? 116 : 104;
   const plotBot = 336;
   const plotH = plotBot - plotTop;
   const plotW = SCENE_W - padL - padR;
@@ -113,7 +114,7 @@ export const FlowWaterfall: React.FC<{
       >
         {headline}
       </text>
-      {props.callout ? (
+      {calloutLines.length > 0 ? (
         <text
           x={padL}
           y={66}
@@ -122,7 +123,11 @@ export const FlowWaterfall: React.FC<{
           fontWeight={400}
           style={{ fontVariantNumeric: "tabular-nums" }}
         >
-          {props.callout}
+          {calloutLines.map((ln, i) => (
+            <tspan key={i} x={padL} dy={i === 0 ? 0 : 17}>
+              {ln}
+            </tspan>
+          ))}
         </text>
       ) : null}
 
@@ -312,21 +317,64 @@ export const FlowWaterfall: React.FC<{
           })()
         : null}
 
-      {/* Minimal inline color key */}
-      <g transform={`translate(${padL}, ${SCENE_H - 18})`}>
-        <rect x={0} y={-9} width={10} height={10} rx={2} fill={SCENE_COLORS.ink} />
-        <text x={15} y={0} fill={SCENE_COLORS.muted} fontSize={12}>Start</text>
-        <rect x={68} y={-9} width={10} height={10} rx={2} fill="#B87A6D" />
-        <text x={83} y={0} fill={SCENE_COLORS.muted} fontSize={12}>Drain</text>
-        <rect x={138} y={-9} width={10} height={10} rx={2} fill={SCENE_COLORS.accent} />
-        <text x={153} y={0} fill={SCENE_COLORS.muted} fontSize={12}>Net / Reserves</text>
-        {bars.some((b) => b.kind === "wedge") ? (
-          <>
-            <rect x={256} y={-9} width={10} height={10} rx={2} fill={`url(#${p}_wedge_pat)`} stroke={SCENE_COLORS.muted} strokeWidth={0.8} />
-            <text x={271} y={0} fill={SCENE_COLORS.muted} fontSize={12}>Other liabilities wedge</text>
-          </>
-        ) : null}
-      </g>
+      {/* Minimal inline color key (strictly reflects step kinds present) */}
+      {(() => {
+        const hasStart = bars.some((b) => b.kind === "start");
+        const hasAdd = bars.some((b) => b.kind === "add");
+        const hasSub = bars.some((b) => b.kind === "subtract");
+        const hasTotal = bars.some((b) => b.kind === "subtotal" || b.kind === "end");
+        const hasWedge = bars.some((b) => b.kind === "wedge");
+        const isLiquidityFlow = bars.some((b) =>
+          /\b(reserves|net liquidity)\b/i.test(b.label),
+        );
+        const totalColor =
+          hasAdd && bars.some((b) => b.kind === "subtotal") && !bars.some((b) => b.kind === "end")
+            ? "#4D5F54"
+            : SCENE_COLORS.accent;
+        const items: { label: string; fill: string; stroke?: string }[] = [];
+        if (hasStart) items.push({ label: "Start", fill: SCENE_COLORS.ink });
+        if (hasAdd) items.push({ label: "Add", fill: SCENE_COLORS.accent });
+        if (hasSub) items.push({ label: "Drain", fill: "#B87A6D" });
+        if (hasTotal) {
+          items.push({
+            label: isLiquidityFlow ? "Net / Reserves" : "Subtotal / Total",
+            fill: totalColor,
+          });
+        }
+        if (hasWedge) {
+          items.push({
+            label: "Other liabilities",
+            fill: `url(#${p}_wedge_pat)`,
+            stroke: SCENE_COLORS.muted,
+          });
+        }
+        let cursorX = 0;
+        return (
+          <g transform={`translate(${padL}, ${SCENE_H - 18})`}>
+            {items.map((item) => {
+              const x = cursorX;
+              cursorX += 15 + Math.ceil(item.label.length * 6.8) + 22;
+              return (
+                <g key={item.label}>
+                  <rect
+                    x={x}
+                    y={-9}
+                    width={10}
+                    height={10}
+                    rx={2}
+                    fill={item.fill}
+                    stroke={item.stroke}
+                    strokeWidth={item.stroke ? 0.8 : 0}
+                  />
+                  <text x={x + 15} y={0} fill={SCENE_COLORS.muted} fontSize={12}>
+                    {item.label}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        );
+      })()}
     </svg>
   );
 };

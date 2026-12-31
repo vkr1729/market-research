@@ -99,3 +99,15 @@ def test_funding_and_reserves_gdp_v4_labels_legends_and_triggers():
     r_ann = {a.get("text") for a in r_payload["layout"].get("annotations", [])}
     assert "9.06%" in r_ann and "26w pace" in r_ann
     assert r_payload["layout"]["margin"]["r"] >= 58
+
+
+def test_multi_series_dash_diversity_and_bottom_legends():
+    idx = pd.date_range("2025-01-03", periods=6, freq="W-FRI")
+    weekly = pd.DataFrame({"a": [100 + i for i in range(6)], "b": [100 + 2 * i for i in range(6)], "c": [100 - i for i in range(6)]}, index=idx)
+    fig = charts.rebased(weekly, ["a", "b", "c"], {"a": "A", "b": "B", "c": "C"})
+    dashes = [t.line.dash for t in fig.data]
+    assert len(set(dashes)) == 3
+    themed = json.loads(charts.to_json(charts.apply_editorial_theme(fig)))
+    assert themed["layout"]["legend"]["yanchor"] == "top"
+    assert themed["layout"]["legend"]["y"] < 0
+    assert [t["line"]["dash"] for t in themed["data"]] == dashes
