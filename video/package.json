@@ -5,8 +5,7 @@
   "description": "Remotion 1080p24 motion-graphics studio for weekly cross-asset market briefings",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "studio": "remotion studio src/index.ts",
-    "render": "remotion render src/index.ts Episode out/episode.mp4 --codec=h264 --crf=19 --pixel-format=yuv420p --color-space=bt709 --muted --concurrency=2"
+    "studio": "remotion studio src/index.ts"
   },
   "dependencies": {
     "@remotion/cli": "4.0.551",

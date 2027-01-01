@@ -125,31 +125,30 @@ category_id = "27"
 default_privacy = "public"
 contains_synthetic_media = true
 dashboard_url = "https://weekly-market-dashboard.vercel.app"
-client_secret_file = "~/.config/market_research/youtube_client_secret.json"
-token_file = "~/.config/market_research/youtube_token.json"
+client_secret_file = ""
+token_file = ""
 
-# Ordered Vertex AI credit failover chain: Account 2 (Singapore SGD) FIRST, Account 1 (India INR) NEXT.
-# Enable account1_in only after its Dec 28 auto-debit clears, billing account reopens, and
-# aiplatform.googleapis.com is enabled (keeping standalone Gemini API disabled).
+# Account IDs, monthly amounts, and credential paths live in gitignored config/video.local.toml
+# (see config/video.local.example.toml). Spending is reported, not capped.
+# Credit continues after 2027-03-27 (no date check).
 [[gcp_profiles]]
 name = "account2_sg"
-project_id = "project-c6e2482b-3462-45d9-960"
-quota_project_id = "project-c6e2482b-3462-45d9-960"
+project_id = ""
+quota_project_id = ""
 currency = "SGD"
-monthly_budget = 12.91
-breaker_limit = 8.00
-adc_file = "~/.config/gcloud/application_default_credentials.json"
+monthly_budget = 0.0
+breaker_limit = 0.0
+adc_file = ""
 enabled = true
-notes = "Primary test & steady-state account (SGD 10 Vertex AI hard Spend Cap; Free Trial ends 2027-03-27)."
+notes = "Primary profile; override project_id, budget, and adc_file in config/video.local.toml. Credit continues after 2027-03-27."
 
 [[gcp_profiles]]
 name = "account1_in"
 project_id = ""
 quota_project_id = ""
 currency = "INR"
-monthly_budget = 925.00
-breaker_limit = 800.00
-earliest_expiry = "2027-05-13"
-adc_file = "~/.config/market_research/gcp_account1_adc.json"
+monthly_budget = 0.0
+breaker_limit = 0.0
+adc_file = ""
 enabled = false
-notes = "Failover reserve (INR 8,539.12 across 9 grants; enable after Dec 28 auto-debit & Reopen)."
+notes = "Optional reserve profile; override project_id, budget, and adc_file in config/video.local.toml."

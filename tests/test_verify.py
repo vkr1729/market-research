@@ -15,10 +15,10 @@ def test_classify_story_code_and_frozen_forecasts():
         ("M", "src/market_research/check.py"), ("M", "prompts/weekly_refresh.md"),
         ("M", "forecasts/2026-11-27.json"), ("??", "reports/2026-W49/notes.txt"),
     ], week="2026-W49", mode="weekly")
-    assert len(res["ok"]) == 6
+    assert len(res["ok"]) == 4
     assert len(res["warnings"]) == 1 and "another week" in res["warnings"][0]
     errs = " | ".join(res["errors"])
-    assert "check.py" in errs and "weekly_refresh.md" in errs and "frozen forecast" in errs and "notes.txt" in errs
+    assert "check.py" in errs and "weekly_refresh.md" in errs and "protected forecasts directory" in errs and "notes.txt" in errs
 
 
 def test_classify_pulse_and_cross_mode_isolation():
@@ -77,7 +77,7 @@ def test_baseline_detects_ignored_tampering_and_symlinks(tmp_path, capsys):
     os.symlink(tmp_path / ".env", tmp_path / "reports" / "2026-W49" / "leak.md")
     assert report("2026-W49", root=tmp_path, mode="weekly") == 1
     out = capsys.readouterr().out
-    assert "frozen forecast changed" in out
+    assert "protected forecasts directory changed" in out
     assert "content/reader_profile.md" in out
     assert "symlink not allowed" in out
     assert ignored_changes("weekly", "2026-W49", tmp_path)
