@@ -51,6 +51,8 @@ def test_git_changes_handles_z_renames_and_quotes(tmp_path):
 
 def test_baseline_detects_ignored_tampering_and_symlinks(tmp_path, capsys):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Tester"], cwd=tmp_path, check=True)
     (tmp_path / ".gitignore").write_text(".env\n.cache/\nreports/\nforecasts/\nbenchmarks/\ncontent/reader_profile.md\n", encoding="utf-8")
     subprocess.run(["git", "add", ".gitignore"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "ignore"], cwd=tmp_path, check=True)
