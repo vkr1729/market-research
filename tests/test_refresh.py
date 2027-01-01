@@ -150,7 +150,7 @@ def fake_runner(reports, monkeypatch, tmp_path, sample_bench):
         calls["mr"].append(args[0])
         return subprocess.CompletedProcess(args, 0, stdout="0 error(s)", stderr="")
 
-    def fake_cmd(agent, prompt, account, model=None):
+    def fake_cmd(agent, prompt, account, model=None, **_kw):
         calls["agents"].append(account or agent)
         mode = "fail" if account == "agy4" and calls.get("fail_first") else "ok"
         if calls.get("fail_all"):
@@ -227,16 +227,41 @@ def test_agent_commands_are_scoped(tmp_path, monkeypatch):
     cmd, env = jobs.agent_command("claude", "PROMPT", None)
     assert env["MR_AGENT_RUN"] == "1"
     assert "--dangerously-skip-permissions" not in cmd
+    assert cmd[cmd.index("--permission-mode") + 1] == "default"
+    assert "Edit(./reports/**)" in cmd
+    for bare in ("Read", "Write", "Edit"):
+        assert bare not in cmd
     assert "Bash(uv run mr facts:*)" in cmd and "Bash(uv run mr:*)" not in cmd
-    assert "Read(./.env)" in cmd and "Bash(uv run mr publish:*)" in cmd
+    assert "Read(./.env)" in cmd and "Read(~/.config/**)" in cmd and "Edit(~/.config/**)" in cmd
+    assert "Bash(uv run mr publish:*)" in cmd
     assert cmd[cmd.index("--effort") + 1] == "max"
-    cmd, env = jobs.agent_command("agy", "PROMPT", "agy1")
+    fake_root = tmp_path / "repo"
+    fake_root.mkdir()
+    (fake_root / ".env").write_text("DUMMY=1\n", encoding="utf-8")
+    (fake_root / ".env.example").write_text("DUMMY=\n", encoding="utf-8")
+    monkeypatch.setattr(jobs, "ROOT", fake_root)
+    writable = fake_root / "reports" / "2026-W53" / "narrative.md"
+    cmd, env = jobs.agent_command("agy", "PROMPT", "agy1", writable=[writable])
     assert env["MR_AGENT_RUN"] == "1" and env["HOME"].endswith(".agy_account_1")
     assert "--dangerously-skip-permissions" not in cmd
     agy_cfg = json.loads(cmd[cmd.index("--settings") + 1])
-    assert "command(uv run mr facts)" in agy_cfg["permissions"]["allow"]
-    assert "command(uv run mr)" not in agy_cfg["permissions"]["allow"]
-    assert "read_file(.env)" in agy_cfg["permissions"]["deny"]
+    assert agy_cfg["allowNonWorkspaceAccess"] is False
+    allow, deny = agy_cfg["permissions"]["allow"], agy_cfg["permissions"]["deny"]
+    assert "command(uv run mr facts)" in allow
+    assert "command(uv run mr)" not in allow
+    assert f"write_file({writable})" in allow
+    assert "read_url(*)" in allow
+    assert f"read_file({jobs.HOME / '.config'})" in deny
+    assert f"write_file({jobs.HOME / '.config'})" in deny
+    assert f"write_file({fake_root / 'src'})" in deny
+    assert f"read_file({fake_root / '.env'})" in deny
+    assert f"read_file({fake_root / '.env.example'})" not in deny
+    assert all("**" not in r for r in (*allow, *deny))
+    for sub in ("weekly", "autopilot", "doctor", "youtube-login"):
+        assert sub in jobs.BLOCKED_MR_SUBCOMMANDS
+        assert sub in cli.AGENT_BLOCKED_COMMANDS
+        assert f"command(uv run mr {sub})" in deny
+        assert f"Bash(uv run mr {sub}:*)" in jobs.CLAUDE_DENIED
     assert jobs.load_settings(cfg)["agy"]["accounts"] == ["agy1"]
     with pytest.raises(ValueError, match="agy account"):
         jobs.agent_command("agy", "PROMPT", None)
@@ -244,7 +269,7 @@ def test_agent_commands_are_scoped(tmp_path, monkeypatch):
 
 def test_agent_run_blocks_privileged_cli_commands(monkeypatch):
     monkeypatch.setenv("MR_AGENT_RUN", "1")
-    for blocked in ("publish", "email", "auto-weekly", "fetch", "serve", "open"):
+    for blocked in ("publish", "email", "auto-weekly", "fetch", "weekly", "serve", "open"):
         with pytest.raises(SystemExit, match="MR_AGENT_RUN=1"):
             cli.main([blocked])
 
@@ -355,7 +380,7 @@ def test_guard_blocks_symlinks_restores_mode_bits_and_covers_data_files(tmp_path
 def test_run_agent_timeout_kills_hanging_process_and_parses_non_dict_result(tmp_path, monkeypatch, reports):
     sleeper = tmp_path / "hang.py"
     sleeper.write_text("import time; time.sleep(30)\n", encoding="utf-8")
-    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None: ([sys.executable, str(sleeper)], {}))
+    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None, **_kw: ([sys.executable, str(sleeper)], {}))
     jid = _new_job("agy")
     t0 = time.monotonic()
     ok, reason = jobs.run_agent(jid, "agy", "PROMPT", "agy1", "hang", timeout_s=1)
@@ -363,7 +388,7 @@ def test_run_agent_timeout_kills_hanging_process_and_parses_non_dict_result(tmp_
 
     bad_res = tmp_path / "bad_res.py"
     bad_res.write_text('import json; print(json.dumps({"event": "result", "result": "string-not-dict"}))\n', encoding="utf-8")
-    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None: ([sys.executable, str(bad_res)], {}))
+    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None, **_kw: ([sys.executable, str(bad_res)], {}))
     ok, _ = jobs.run_agent(jid, "agy", "PROMPT", "agy1", "ok")
     assert ok
 
@@ -380,7 +405,7 @@ def test_initial_weekly_failure_cleans_partial_drafts_and_fallback_restores_back
         f'import pathlib, sys\n(pathlib.Path({str(w48)!r}) / "narrative.md").write_text("half")\nsys.exit(2)\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None: ([sys.executable, str(partial)], {}))
+    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None, **_kw: ([sys.executable, str(partial)], {}))
     jobs.run(jid)
     st = jobs.read_status(jid)
     assert st["state"] == "failed"
@@ -390,6 +415,25 @@ def test_initial_weekly_failure_cleans_partial_drafts_and_fallback_restores_back
 
 def test_pid_alive_rejects_non_runner_pid():
     assert not jobs.pid_alive(os.getpid())  # current pytest process is not market_research.jobs
+
+
+@pytest.mark.parametrize("arg", ["auto-weekly", "autopilot"])
+def test_pid_alive_accepts_scheduled_commands(arg):
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", arg])
+    try:
+        assert jobs.pid_alive(proc.pid)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def test_pid_alive_rejects_partial_command_match():
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "auto-weekly-other"])
+    try:
+        assert not jobs.pid_alive(proc.pid)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
 
 
 def test_fallback_restores_backup_between_accounts(reports, monkeypatch, tmp_path, sample_bench):
@@ -415,7 +459,7 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS"}}}}))
         encoding="utf-8",
     )
     monkeypatch.setattr(jobs, "_mr", lambda jid, *a, check=True: subprocess.CompletedProcess(a, 0, stdout="0 error(s)", stderr=""))
-    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None: (
+    monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None, **_kw: (
         [sys.executable, str(dirty), acct, str(sample_bench), str(w48)], {}))
     jid = _new_job("agy")
     jobs.run(jid)

@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from market_research import cli, jobs, verify
 from market_research.video import bundle, context_pack, storyboard_check
 
 
 def test_context_pack_liquidity_verified_facts_and_generic_fallback():
     snap_path = Path("reports/2026-W52/snapshot.json")
+    if not snap_path.exists():
+        pytest.skip("local reports/2026-W52/snapshot.json is not in git (run locally)")
     snapshot = json.loads(snap_path.read_text(encoding="utf-8"))
 
     pack = context_pack.build_context_pack(snapshot, "liquidity")

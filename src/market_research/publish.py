@@ -616,6 +616,8 @@ def auto_weekly(
             raise RuntimeError(err)
 
         files, latest = build_site(reports=reports, out_dir=site_dir)
+        if latest != week:
+            raise RuntimeError(f"{week} is not ready to publish (see log); the site still shows {latest}")
         pub = deploy_vercel(site_dir=site_dir, project=project, state_path=state_path, latest_week=latest)
         email_info = send_email(target, live_url=pub["url"], reports_dir=reports, state_path=state_path)
         return {

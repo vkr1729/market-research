@@ -674,6 +674,20 @@ def list_weeks(reports: Path) -> list[str]:
                   if p.is_dir() and WEEK_RE.match(p.name) and (p / "snapshot.json").exists())
 
 
+def public_weeks(reports: Path) -> list[str]:
+    from .check import publish_blockers  # check.py imports render.py, so import here
+
+    weeks = list_weeks(reports)
+    out = []
+    for w in weeks:
+        why = publish_blockers(reports / w, strict=(w == weeks[-1]))
+        if why:
+            logger.warning("Not publishing %s: %s", w, "; ".join(why[:5]))
+        else:
+            out.append(w)
+    return out
+
+
 def read_json(path: Path, default=None):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -769,7 +783,8 @@ def _make_template_env(template_dir: Path) -> Environment:
     return env
 
 
-def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None = None):
+def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None = None,
+                       weeks: list[str] | None = None):
     """Build template, serialized charts, context, snapshot, raw figs, and desk editions for a week."""
     snapshot = json.loads((week_dir / "snapshot.json").read_text(encoding="utf-8"))
     weekly = pd.read_csv(week_dir / "weekly_closes.csv", index_col=0, parse_dates=True)
@@ -791,7 +806,7 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
     story = Story(text, snapshot, weekly, figs)
 
     reports = week_dir.parent
-    weeks = list_weeks(reports)
+    weeks = list_weeks(reports) if weeks is None else weeks
     idx = weeks.index(week_dir.name) if week_dir.name in weeks else -1
     prev_week = weeks[idx - 1] if idx > 0 else None
     next_week = weeks[idx + 1] if 0 <= idx < len(weeks) - 1 else None
@@ -1515,8 +1530,8 @@ def render_week(week_dir: Path, template_dir: Path, playbook: Path | None = None
     return written
 
 
-def _index_template_and_weeks(reports: Path, template_dir: Path):
-    weeks = [week_summary(reports / w) for w in reversed(list_weeks(reports))]
+def _index_template_and_weeks(reports: Path, template_dir: Path, names: list[str] | None = None):
+    weeks = [week_summary(reports / w) for w in reversed(list_weeks(reports) if names is None else names)]
     env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "j2"]))
     env.filters.update(pct=fmt_pct, chg=fmt_chg)
     return env.get_template("index.html.j2"), weeks
@@ -1559,7 +1574,7 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
     `index.html`, `robots.txt`, and `vercel.json` redirecting `/` to the latest week.
     Forecasts remain strictly local-only. Returns `(files, latest_week)`.
     """
-    weeks = list_weeks(reports)
+    weeks = public_weeks(reports)
     if not weeks:
         raise FileNotFoundError(f"No weekly reports found in {reports}")
     latest = weeks[-1]
@@ -1575,7 +1590,9 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
     written: list[Path] = []
     for w in weeks:
         week_dir = reports / w
-        tpl, fig_json, ctx, snapshot, figs, desk_editions = _build_week_bundle(week_dir, template_dir, playbook)
+        tpl, fig_json, ctx, snapshot, figs, desk_editions = _build_week_bundle(
+            week_dir, template_dir, playbook, weeks=weeks
+        )
         dest = out_dir / w / "dashboard.html"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(tpl.render(
@@ -1630,7 +1647,7 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
     if emitted_desks > 0:
         written.extend(_copy_public_fonts(reports, out_dir))
 
-    idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir)
+    idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir, weeks)
     idx_dest = out_dir / "index.html"
     idx_dest.write_text(idx_tpl.render(weeks=idx_weeks, href="{w}/dashboard.html"), encoding="utf-8")
     written.append(idx_dest)

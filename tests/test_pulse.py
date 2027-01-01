@@ -203,7 +203,7 @@ def pulse_env(tmp_path, monkeypatch):
         calls["mr"].append(args[0])
         return subprocess.CompletedProcess(args, 0, stdout="0 error(s)", stderr="")
 
-    def fake_cmd(agent, prompt, account, model=None):
+    def fake_cmd(agent, prompt, account, model=None, **_kw):
         calls.setdefault("prompts", []).append(prompt)
         return [sys.executable, str(script), calls["mode"], str(rep / "pulse" / "2026-11-25" / "pulse.md"), str(fake_root)], {}
 

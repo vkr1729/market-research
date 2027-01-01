@@ -379,6 +379,30 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+DESKS_REQUIRED_FROM = "2026-W52"  # first six-desk edition; ISO labels sort correctly across years
+
+
+def publish_blockers(week_dir: Path, *, strict: bool) -> list[str]:
+    """Reasons this week must not be public. `strict` applies today's full checks (newest week only)."""
+    if not (week_dir / "narrative.md").exists():
+        return ["narrative.md missing"]
+    if week_dir.name < DESKS_REQUIRED_FROM:
+        return []
+    from .render import DESK_IDS, load_desk_editions, load_overview
+
+    out = list(check_week(week_dir)[0]) if strict else []
+    if not load_overview(week_dir):
+        out.append("overview.json missing or invalid")
+    desks = load_desk_editions(week_dir)
+    absent = [d for d in DESK_IDS if d not in desks]
+    if absent:
+        out.append("desks missing: " + ", ".join(absent))
+    stale = [d for d, j in desks.items() if j.get("week") and j["week"] != week_dir.name]
+    if stale:
+        out.append("desks from another week: " + ", ".join(stale))
+    return out
+
+
 SIGNAL_ALIASES = {
     "Long-term trend": ("long-term trend", "200-day", "200 day"),
     "Short-term trend": ("short-term trend", "50-day", "50 day"),
