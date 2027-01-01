@@ -56,7 +56,7 @@ uv run ruff check .
 uv run pytest
 ```
 
-See [`CLAUDE.md`](CLAUDE.md) for the runbook and [`.agents/workflows/fix-failed-run.md`](.agents/workflows/fix-failed-run.md) for recovering a failed run.
+See [`.agents/workflows/fix-failed-run.md`](.agents/workflows/fix-failed-run.md) for recovering a failed run.
 
 ## Key paths
 

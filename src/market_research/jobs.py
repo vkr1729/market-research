@@ -47,7 +47,7 @@ DATA_FILES = ("snapshot.json", "weekly_closes.csv")
 GUARDED_DIRS = ("src", "prompts", "config", "content", "scripts", "tests", "benchmarks", "forecasts", ".agents", ".claude",
                 "docs", "video", ".git/hooks", ".cache/verify", ".cache/liquidity")
 GUARD_SKIP_DIRS = {"__pycache__", "node_modules", "out", "public"}
-GUARDED_TOP = ("pyproject.toml", "uv.lock", "CLAUDE.md", "README.md", ".gitignore", ".env.example", ".python-version")
+GUARDED_TOP = ("pyproject.toml", "uv.lock", "README.md", ".gitignore", ".env.example", ".python-version")
 GUARDED_STATE = (".cache/publish.json", ".cache/video_assets/usage_ledger.jsonl",
                  ".cache/video_assets/youtube_playlists.json", ".git/config")
 ROOT_SKIP_ENTRIES = {".git", ".venv", ".cache", ".pytest_cache", ".ruff_cache", "reports", *GUARDED_DIRS}
