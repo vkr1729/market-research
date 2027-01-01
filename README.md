@@ -2,9 +2,11 @@
 
 > **Core design principle:** Code computes every price, return, yield, spread, Z-score, correlation, and regime signal deterministically from primary market feeds. AI agents synthesize the narrative, storyboard, and causal links **only** from that verified facts sheet and primary publisher citations—enforced by automated validation gates and filesystem write locks.
 
-**Live published dashboard:** https://weekly-market-dashboard.vercel.app *(latest edition, weekly desk essays with inline vector diagrams, interactive charts, and per-week YouTube video playlists — stripped of local review controls and experimental forecasts)*
+**Live published dashboard:** https://weekly-market-dashboard.vercel.app *(latest edition, score-free Smart Brevity Overview, dedicated `Regime` tab, 6 desk essays with inline vector diagrams, interactive charts, and per-week YouTube playlists — stripped of local review controls and personal playbook)*
 
-This repository powers a weekly cross-asset market briefing across **6 dedicated desks** (`equities`, `rates`, `credit-vol`, `liquidity`, `gold-metals`, `global-macro`), **companion dual-mode video essays** rendered in Remotion from the exact same pure-SVG scene components embedded in the blog, an optional mid-week trap screen, and an empirically scored forecast calibration ledger.
+**Project motive & design decisions:** See [`docs/architecture-and-choices.md`](docs/architecture-and-choices.md) for the full narrative of why the project is built this way, trade-offs made, and current loose ends.
+
+This repository powers a weekly cross-asset market briefing across **6 dedicated desks** (`equities`, `rates`, `credit-vol`, `liquidity`, `gold-metals`, `global-macro`), **companion dual-mode video essays** rendered in Remotion (`DeskStoryboard`) from the exact same pure-SVG scene components embedded in the blog, and an optional mid-week trap screen (`pulse.py`). *(Experimental `forecasts/` and legacy `Episode`/`DeskEssay` video compositions were retired in `df517c7`.)*
 
 ---
 
@@ -46,7 +48,6 @@ flowchart LR
         DASH["render.py<br/>Interactive HTML (Plotly + Mermaid)<br/>Lazy details for deep plumbing/level charts"]:::out
         LOCAL["mr serve (127.0.0.1:8777)<br/>Token-gated local review"]:::out
         PUB["publish.py (Vercel + SMTP)<br/>Stripped static public site (no local controls)"]:::out
-        FC["forecast.py<br/>40 frozen calls scored vs 2008+ baselines"]:::out
     end
 
     YF --> ING
@@ -63,7 +64,6 @@ flowchart LR
     CHK -.->|"Fail: max 2 fix rounds"| AGENT
     DASH --> LOCAL
     DASH --> PUB
-    FACTS --> FC
 ```
 
 ---
@@ -206,14 +206,9 @@ Risk and governance reviewers should note the following structural data behavior
 
 ---
 
-## 6. Empirical Accountability: Mid-Week Pulse & Forecast Scoring
+## 6. Mid-Week Pulse
 
-Beyond weekly reporting, two secondary modules verify thesis durability and model calibration:
-
-- **Mid-Week Pulse ([`pulse.py`](src/market_research/pulse.py)):** Run Monday–Thursday against the latest completed New York close (`16:30 ET`), checking whether last week's thesis is **Holding**, **Bending**, or **Breaking**. Partial-week moves are normalized via random-walk session scaling (`z_wtd = (wtd - mean * f) / (std * sqrt(f))`, where `f = sessions / 5`), and a rules-based trap engine screens for failed 50-day range breakouts/breakdowns, failed 50/200-day moving-average reclaims, RSI extremes (`>=75` / `<=25`), relief rallies below the 50-day SMA, cross-asset non-confirmations (e.g., S&P 500 up while HY OAS widens `>=8 bp`; merged gold vs. real yields / DXY divergence), **cash-crunch selling** (`gold z_wtd <= -1.5` with `>=2` stress confirmations including optional `IORB` + NY Fed `lastTwoWeeks.json` funding stress — historical `--asof` uses `search.json` and `RPONTTLD` fallback — prioritized into `MUST_DISCUSS`), and 3-year CFTC positioning extremes (`>=90th` / `<=10th` percentile). The pulse template also themes secondary `yaxis2` axes properly in dark mode.
-- **Experimental Forecasts ([`forecast.py`](src/market_research/forecast.py)):** After the weekly story passes validation, the agent issues **40 structured calls** (**10 assets** × **1W / 1M / 3M / 1Y** = 5, 21, 63, and 252 trading days) with direction, probability (`0.50–0.95`), volatility-scaled magnitude (`small < 0.5σ`, `medium 0.5–1.5σ`, `large >= 1.5σ`), driver tag, and invalidation level.
-  - **No Look-Ahead Freezing:** Calls are frozen in `forecasts/<asof>.json` with issue-close prices and refused if issued >3 days after `asof`. Rebuilding a week never overwrites an already-frozen forecast ledger.
-  - **Empirical Scoring:** Matured calls are scored via hit rate, **Brier score**, calibration bins, and **skill score** (`1 - Brier / Brier_baseline`) against two strictly out-of-sample expanding baselines computed from 2008+ daily history: the historical **base rate** and a **momentum rule**.
+Beyond weekly reporting, [`pulse.py`](src/market_research/pulse.py) runs Monday–Thursday against the latest completed New York close (`16:30 ET`), checking whether last week's thesis is **Holding**, **Bending**, or **Breaking**. Partial-week moves are normalized via random-walk session scaling (`z_wtd = (wtd - mean * f) / (std * sqrt(f))`, where `f = sessions / 5`), and a rules-based trap engine screens for failed 50-day range breakouts/breakdowns, failed 50/200-day moving-average reclaims, RSI extremes (`>=75` / `<=25`), relief rallies below the 50-day SMA, cross-asset non-confirmations (e.g., S&P 500 up while HY OAS widens `>=8 bp`; merged gold vs. real yields / DXY divergence), **cash-crunch selling** (`gold z_wtd <= -1.5` with `>=2` stress confirmations including optional `IORB` + NY Fed `lastTwoWeeks.json` funding stress — historical `--asof` uses `search.json` and `RPONTTLD` fallback — prioritized into `MUST_DISCUSS`), and 3-year CFTC positioning extremes (`>=90th` / `<=10th` percentile). *(The experimental `forecast.py` ledger was retired in `df517c7`; historical local `forecasts/` files remain gitignored and guarded by `verify.py`.)*
 
 ---
 
@@ -240,8 +235,8 @@ Every weekly desk pairs a **hook-first narrated video essay** (*uncapped length 
 
 | Path | Role |
 | :--- | :--- |
-| [`config/universe.toml`](config/universe.toml) | Instrument universe (94 series), watchlist views, forecast keys, diversification base/candidates, macro specs, 13 CFTC COT specs |
-| [`config/refresh.toml`](config/refresh.toml) | Headless refresh settings (`agy` / `claude` model, effort floor, editor pass, forecast toggle) |
+| [`config/universe.toml`](config/universe.toml) | Instrument universe (94 series), watchlist views, diversification base/candidates, macro specs, 13 CFTC COT specs |
+| [`config/refresh.toml`](config/refresh.toml) | Headless refresh settings (`agy` / `claude` model, effort floor, editor pass) |
 | [`content/reader_profile.example.md`](content/reader_profile.example.md) | Template reader profile (copy to gitignored `content/reader_profile.md` to customize narrative focus) |
 | [`content/playbook.md`](content/playbook.md) | Educational regime interpretation and deployment framework |
 | [`src/market_research/cli.py`](src/market_research/cli.py) | `mr` CLI entrypoint, agent privilege gate (`MR_AGENT_RUN=1`), and safe grounding-redirect resolver (`mr resolve`) |
@@ -254,9 +249,8 @@ Every weekly desk pairs a **hook-first narrated video essay** (*uncapped length 
 | [`src/market_research/score.py`](src/market_research/score.py) | `mr score` quantitative quality-proxy comparison against benchmark stories |
 | [`src/market_research/storymap.py`](src/market_research/storymap.py) | Validates `map.json` and compiles Mermaid mind maps and data-annotated causal flowcharts |
 | [`src/market_research/charts.py`](src/market_research/charts.py) | Builds interactive Plotly figures (rebased curves, rotation map, correlation heatmap, yield curve, COT) |
-| [`src/market_research/render.py`](src/market_research/render.py) & [`templates/`](src/market_research/templates/) | Renders sanitized local dashboards, artifact fragments, archive index, and stripped static public site |
+| [`src/market_research/render.py`](src/market_research/render.py) & [`templates/`](src/market_research/templates/) | Renders sanitized local dashboards (`dashboard`, `regime`, 6 light-pinned `desk` pages, shared `_partials/`), artifact fragments, archive index, and stripped static public site |
 | [`src/market_research/pulse.py`](src/market_research/pulse.py) | Mid-week pulse data fetch, session-scaled Z-scores, trap/divergence screens, validation, and rendering |
-| [`src/market_research/forecast.py`](src/market_research/forecast.py) | No-look-ahead 2008+ baselines, forecast freezing, Brier/skill scoring, and scorecard page |
 | [`src/market_research/jobs.py`](src/market_research/jobs.py) | Detached job runner, `Guard` snapshot write-lock, and scoped CLI permissions |
 | [`src/market_research/publish.py`](src/market_research/publish.py) | Guarded `auto-weekly` orchestrator, Vercel static deployment, and SMTP weekly email summary |
 | [`src/market_research/server.py`](src/market_research/server.py) | Localhost-only HTTP server (`127.0.0.1:8777`) with Host/Origin/frame checks and per-process token auth |
@@ -265,9 +259,10 @@ Every weekly desk pairs a **hook-first narrated video essay** (*uncapped length 
 | [`scripts/`](scripts/) & [`.claude/launch.json`](.claude/launch.json) | Desktop/app-grid launcher scripts and `mr-serve` IDE launch configuration |
 | [`src/market_research/schematic.py`](src/market_research/schematic.py) | Legacy `plumbing_flow` & `simple_flow` SVG renderer and validator (fallback when no v4 storyboard SVGs exist) |
 | [`src/market_research/video/`](src/market_research/video/) | Video pipeline: `config.py`, `context_pack.py`, `script_check.py`, `storyboard_check.py`, `tts.py`, `audio_mix.py`, `align.py` (`spoken_words.json`), `bundle.py`, `assets.py`, `youtube.py` (dedup + weekly playlist), `gcp.py` |
-| [`video/`](video/) | Remotion studio (`DeskStoryboard`, `DeskEssay`, `Episode`), 7 pure React+SVG scenes (`src/scenes/`), and `scripts/export_blog_svgs.tsx` (`esbuild` + `renderToStaticMarkup` blog exporter) |
-| [`prompts/`](prompts/) & [`.agents/workflows/`](.agents/workflows/) | Canonical prompts (`weekly_refresh.md`, `editor_review.md`, `pulse.md`, `forecast.md`, `desk_narrative.md`, `style_guide.md`, `storyboard_architect.md`, `storyboard_critic.md`) and Antigravity workflows |
-| [`tests/`](tests/) | Offline pytest suite (**255 tests**) covering metrics, ingestion, liquidity/SRF/gold benchmark, storyboards, SVG/chart hygiene, validation, pulse traps, forecasting, video pipeline, publishing, and security |
+| [`video/`](video/) | Remotion studio (`DeskStoryboard` sole composition), 7 pure React+SVG scenes (`src/scenes/`), and `scripts/export_blog_svgs.tsx` (`esbuild` + `renderToStaticMarkup` blog exporter) |
+| [`prompts/`](prompts/) & [`.agents/workflows/`](.agents/workflows/) | Canonical prompts (`weekly_refresh.md`, `editor_review.md`, `pulse.md`, `desk_narrative.md`, `style_guide.md`, `storyboard_architect.md`, `storyboard_critic.md`) and Antigravity workflows |
+| [`tests/`](tests/) | Offline pytest suite (**249 tests**) covering metrics, ingestion, liquidity/SRF/gold benchmark, `2026-W53` holiday FY handling, storyboards, SVG/chart hygiene, validation, pulse traps, video pipeline, publishing, and security |
+| [`docs/architecture-and-choices.md`](docs/architecture-and-choices.md) | Project motive, current architecture diagram, key design choices, and known loose ends |
 
 ---
 
@@ -309,10 +304,6 @@ uv run mr verify
 uv run mr pulse-fetch --asof 2026-11-25
 uv run mr pulse-facts --asof 2026-11-25
 uv run mr pulse-check --asof 2026-11-25 && uv run mr pulse-render --asof 2026-11-25
-
-# Experimental forecasts (fetch inputs, validate draft, freeze ledger, score matured calls)
-uv run mr forecast-fetch && uv run mr forecast-facts
-uv run mr forecast-check && uv run mr forecast-issue && uv run mr forecast-score
 
 # Build & deploy stripped public static bundle to Vercel, send email summary, or run full headless Saturday flow
 uv run mr publish
