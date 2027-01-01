@@ -263,9 +263,12 @@ def test_vertex_pool_sgd_to_inr_cost_conversion_and_ledger_hygiene(tmp_path: Pat
     )
     ledger = tmp_path / "usage_ledger.jsonl"
 
+    class _RateLimitErr(RuntimeError):
+        code = 429
+
     def fail_sg(client, _profile):
         if client == "acct2_sg":
-            raise RuntimeError("429 RESOURCE_EXHAUSTED: please try again later")
+            raise _RateLimitErr("429 RESOURCE_EXHAUSTED: please try again later")
         return "ok-in"
 
     pool = gcp.VertexClientPool(

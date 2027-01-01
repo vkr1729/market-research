@@ -45,7 +45,7 @@ PULSE_PROMPT = ROOT / "prompts" / "pulse.md"
 STORY_FILES = ("narrative.md", "watch.json", "threads.json", "map.json", "overview.json", "desks/*.json")
 DATA_FILES = ("snapshot.json", "weekly_closes.csv")
 GUARDED_DIRS = ("src", "prompts", "config", "content", "scripts", "tests", "benchmarks", "forecasts", ".agents", ".claude",
-                "docs", "video", ".git/hooks", ".cache/verify", ".cache/liquidity")
+                "docs", "video", ".github", "deploy", ".git/hooks", ".cache/verify", ".cache/liquidity")
 GUARD_SKIP_DIRS = {"__pycache__", "node_modules", "out", "public"}
 GUARDED_TOP = ("pyproject.toml", "uv.lock", "README.md", ".gitignore", ".env.example", ".python-version")
 GUARDED_STATE = (".cache/publish.json", ".cache/video_assets/usage_ledger.jsonl",
@@ -114,10 +114,11 @@ CLAUDE_DENIED = [
 
 def agy_settings(writable: Iterable[Path]) -> dict:
     """Absolute paths only: documented rules are paths, folders or '*', never '**' patterns."""
-    secrets = [HOME / d for d in (".config", ".ssh", ".aws", ".gnupg", ".local/state/market_research")]
+    secrets = [HOME / d for d in (".config", ".ssh", ".aws", ".gnupg", ".claude", ".local/state/market_research")]
+    secrets += [p for p in HOME.glob(".agy_account_*")]
     secrets += [p for p in ROOT.glob(".env*") if p.name != ".env.example"]
-    locked = [ROOT / d for d in (".git", ".venv", ".cache", "src", "prompts", "config", "tests", "scripts",
-                                 "video", "docs", ".agents", ".claude", ".github", "deploy")]
+    locked = [ROOT / d for d in (".git", ".venv", ".cache", "src", "prompts", "config", "content", "benchmarks",
+                                 "forecasts", "tests", "scripts", "video", "docs", ".agents", ".claude", ".github", "deploy")]
     return {"allowNonWorkspaceAccess": False, "permissions": {
         "allow": [f"command(uv run mr {s})" for s in _SAFE_MR_SUBCOMMANDS]
                  + [f"write_file({p})" for p in writable] + ["read_url(*)"],
@@ -179,7 +180,8 @@ def pid_alive(pid: int | None) -> bool:
                 return False
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
             parts = cmdline.split(b"\0")
-            if b"market_research.jobs" not in cmdline and b"auto-weekly" not in parts and b"autopilot" not in parts:
+            is_mod = any(a == b"-m" and b == b"market_research.jobs" for a, b in zip(parts, parts[1:]))
+            if not is_mod and b"auto-weekly" not in parts and b"autopilot" not in parts:
                 return False
         except (OSError, IndexError):
             return False
@@ -193,12 +195,7 @@ def list_jobs() -> list[dict]:
     return out
 
 
-def current() -> dict | None:
-    """Most recent job, with a liveness check so a crashed runner doesn't look 'running' forever."""
-    jobs = list_jobs()
-    if not jobs:
-        return None
-    job = jobs[-1]
+def _reconcile_job(job: dict) -> dict:
     if job.get("state") in ("queued", "running") and not pid_alive(job.get("pid")):
         if job.get("kind") == "autopilot" and job.get("state") == "running":
             pass  # autopilot jobs resume on the next timer tick instead of failing
@@ -210,15 +207,26 @@ def current() -> dict | None:
     return job
 
 
+def current() -> dict | None:
+    """Most recent job, with a liveness check so a crashed runner doesn't look 'running' forever."""
+    jobs = list_jobs()
+    if not jobs:
+        return None
+    return _reconcile_job(jobs[-1])
+
+
 def is_busy(kind: str | None = None) -> bool:
-    job = current()
-    if not job:
-        return False
-    state = job.get("state")
-    if state in ("queued", "running"):
-        return True
-    # A waiting weekly/autopilot job blocks another weekly run, but not a mid-week pulse.
-    return state == "waiting" and kind != "pulse"
+    for raw in list_jobs():
+        job = _reconcile_job(raw)
+        if job.get("shadow") or str(job.get("id") or "").endswith("-shadow"):
+            continue
+        state = job.get("state")
+        if state in ("queued", "running"):
+            return True
+        # A waiting weekly/autopilot job blocks another weekly run, but not a mid-week pulse.
+        if state == "waiting" and kind != "pulse":
+            return True
+    return False
 
 
 # ---------------- start ----------------
@@ -390,9 +398,12 @@ class Guard:
 
     def _is_allowed(self, p: Path) -> bool:
         abs_p = os.path.abspath(p)
+        real_p = os.path.realpath(p)
+        if real_p != abs_p:
+            return False
         if p.resolve() in self.allowed or Path(abs_p) in self.allowed_abs:
             return True
-        return any(fnmatch.fnmatch(abs_p, pat) for pat in self.allowed_patterns)
+        return any(fnmatch.fnmatch(real_p, pat) for pat in self.allowed_patterns)
 
     @staticmethod
     def _capture(p: Path) -> tuple[str, bytes | str, int]:
@@ -599,6 +610,24 @@ def run_agent_full(job_id: str, agent: str, prompt: str, account: str | None, la
                             write_status(job_id, phase=f"{label} · {tools} tool calls", tool_calls=tools)
                             last_write = time.monotonic()
                         if proc.poll() is not None:
+                            # Drain any trailing stdout bytes before exiting so result event is never dropped.
+                            while True:
+                                try:
+                                    extra = os.read(fd, 65536)
+                                except BlockingIOError:
+                                    break
+                                if not extra:
+                                    break
+                                buf += extra
+                                while b"\n" in buf:
+                                    raw_line, buf = buf.split(b"\n", 1)
+                                    line = raw_line.decode("utf-8", errors="replace") + "\n"
+                                    log.write(line)
+                                    lines.append(line)
+                                    if _is_tool_event(agent, line):
+                                        tools += 1
+                                    if _is_result(line):
+                                        result_line = line
                             break
                         continue
                     try:

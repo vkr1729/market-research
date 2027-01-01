@@ -99,14 +99,14 @@ def run_full_checks(*, root: Path = ROOT, min_free_gb: float = 20.0, max_commit_
         if check_youtube and token_p.is_file():
             try:
                 from .video import youtube
-                svc = youtube._load_youtube_service(vc.youtube)
+                svc = youtube._load_youtube_service(vc.youtube, interactive=False)
                 resp = svc.channels().list(part="id", mine=True).execute()
                 rec("youtube_login", bool(resp.get("items")), "token refreshed & channels.list ok")
             except Exception as exc:  # noqa: BLE001 — report login failure without crashing doctor
                 rec("youtube_login", False, f"{type(exc).__name__}: {exc}")
         else:
             rec("youtube_login", token_p.is_file(), f"token file exists={token_p.is_file()}", warn=not check_youtube)
-        gcp_ok = [p.name for p in vc.gcp_profiles if p.resolved_adc_path.is_file()]
+        gcp_ok = [p.name for p in vc.gcp_profiles if p.adc_file.strip() and p.resolved_adc_path.is_file()]
         rec("gcp_credentials", bool(gcp_ok), f"{len(gcp_ok)}/{len(vc.gcp_profiles)} credential file(s) present")
     except Exception as exc:  # noqa: BLE001
         rec("video_config", False, f"{type(exc).__name__}: {exc}")

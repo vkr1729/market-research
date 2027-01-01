@@ -25,14 +25,26 @@ def data_traps(s: dict) -> list[str]:
             out.append(f"{name} fell on {d}. Funding rates and reserve balances around it are distorted by reporting dates.")
     rows = s.get("instruments") or []
     if prelim := [r["label"] for r in rows if r.get("prelim")]:
-        out.append(f"Preliminary values, marked P, may be revised: {', '.join(prelim[:8])}.")
+        extra = f" (+{len(prelim) - 8} more)" if len(prelim) > 8 else ""
+        out.append(f"Preliminary values, marked P, may be revised: {', '.join(prelim[:8])}{extra}.")
     for r in rows:
         last = r.get("last_date")
-        if last and (asof - date.fromisoformat(last)).days > 7:
-            out.append(f"{r['label']} was last updated on {last}. Do not describe it as this week's value.")
+        if not last:
+            continue
+        try:
+            if (asof - date.fromisoformat(str(last))).days > 7:
+                out.append(f"{r['label']} was last updated on {last}. Do not describe it as this week's value.")
+        except ValueError:
+            out.append(f"{r.get('label', 'unknown')} has an unreadable last_date ({last!r}).")
     odd = []
     for r in s.get("positioning") or []:
-        days = [date.fromisoformat(x) for x in ((r.get("series") or {}).get("dates") or [])[-5:]]
+        days = []
+        for x in ((r.get("series") or {}).get("dates") or [])[-5:]:
+            try:
+                days.append(date.fromisoformat(str(x)))
+            except ValueError:
+                days = []
+                break
         if any((b - a).days != 7 for a, b in zip(days, days[1:])):
             odd.append(r["label"])
     if odd:

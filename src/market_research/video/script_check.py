@@ -208,7 +208,7 @@ def _unit_tolerance(unit: str, actual: float, value: float | None = None) -> flo
     u = (unit or "").lower()
     if u in ("score", "count", "int"):
         return 0.01
-    if value is not None:
+    if value is not None and not isinstance(value, bool) and math.isfinite(value):
         dp = max(0, -Decimal(repr(value)).as_tuple().exponent)
         return 0.5 * 10**-dp + 1e-9  # half a unit in the last quoted digit
     if u == "bp":
@@ -415,7 +415,7 @@ def _collect_desk_text_fields(desk_json: dict[str, Any]) -> list[tuple[str, str]
         if isinstance(val, str) and val.strip():
             fields.append((path, val))
 
-    for key in ("thesis_headline", "deck", "thesis_pullquote", "prev_week_continuity"):
+    for key in ("thesis_headline", "deck", "desk_implication", "whats_unchanged", "thesis_pullquote", "prev_week_continuity"):
         _add(key, desk_json.get(key))
     for i, badge in enumerate(desk_json.get("meta_badges") or []):
         if isinstance(badge, dict):
@@ -450,12 +450,17 @@ def _collect_desk_text_fields(desk_json: dict[str, Any]) -> list[tuple[str, str]
     video = desk_json.get("video")
     if isinstance(video, dict):
         _add("video.selected_title", video.get("selected_title"))
+        tspec = video.get("thumbnail_spec")
+        if isinstance(tspec, dict):
+            _add("video.thumbnail_spec.hook_words", tspec.get("hook_words"))
+            _add("video.thumbnail_spec.badge_text", tspec.get("badge_text"))
         for i, beat in enumerate(video.get("beats") or []):
             if isinstance(beat, dict):
                 _add(f"video.beats[{i}].chapter", beat.get("chapter"))
                 _add(f"video.beats[{i}].display_text", beat.get("display_text"))
                 _add(f"video.beats[{i}].spoken_text", beat.get("spoken_text"))
                 _add(f"video.beats[{i}].footnote", beat.get("footnote"))
+                _add(f"video.beats[{i}].source_footnote", beat.get("source_footnote"))
                 hf = beat.get("hero_figure")
                 if isinstance(hf, dict):
                     _add(f"video.beats[{i}].hero_figure.value", hf.get("value"))
@@ -502,10 +507,10 @@ def validate_script(
         errors.append(f"asof mismatch: script={script.get('asof')!r} vs snapshot={snapshot.get('asof')!r}.")
     if is_desk:
         for cited in script.get("desk_cited_values") or []:
-            if isinstance(cited, dict) and "ref" in cited and isinstance(cited.get("value"), (int, float)):
+            if isinstance(cited, dict) and "ref" in cited:
                 _check_cited_value(cited, snapshot, ctx="desk cited_values", errors=errors, warnings=warnings)
         for idx, badge in enumerate(script.get("meta_badges") or []):
-            if isinstance(badge, dict) and "ref" in badge and isinstance(badge.get("value"), (int, float)):
+            if isinstance(badge, dict) and "ref" in badge:
                 _check_cited_value(badge, snapshot, ctx=f"meta_badges[{idx}]", errors=errors, warnings=warnings)
 
     title_max = dcfg.desk_title_max_chars if is_desk else 60

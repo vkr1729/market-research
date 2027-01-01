@@ -143,6 +143,10 @@ def alerts(week: str, out: Outcome, desks: tuple[str, ...] = DESKS, videos: bool
         if videos and final and lost:
             found.append((f"{week}:videos", f"{week}: no video for {', '.join(lost)}",
                           "\n".join(f"{d}: {why(f'video:{d}:upload')}" for d in lost) + f"\n{fix}"))
+        for step_id, label in (("email", "weekly email"), ("playlist", "YouTube playlist"), ("republish", "video redeploy")):
+            if step_id in out.gone:
+                found.append((f"{week}:{step_id}", f"{week}: {label} failed",
+                              f"Reason: {why(step_id)}\n{fix}"))
     return found
 
 

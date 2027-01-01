@@ -123,12 +123,19 @@ class QuotaExceeded(RuntimeError):
 
 def _is_yt_quota_error(exc: BaseException) -> bool:
     txt = str(exc)
-    return "quotaExceeded" in txt or "dailyLimitExceeded" in txt
+    content = getattr(exc, "content", b"")
+    raw = content.decode("utf-8", "ignore") if isinstance(content, (bytes, bytearray)) else str(content)
+    blob = txt + " " + raw
+    return "quotaExceeded" in blob or "dailyLimitExceeded" in blob
 
 
 def _yt_retry(fn: Any, *, tries: int = 3) -> Any:
     """Retry transient YouTube API errors (L6). Never swallow QuotaExceeded or LoginExpired."""
     import time
+    try:
+        from google.auth.exceptions import RefreshError
+    except ImportError:
+        RefreshError = ()  # type: ignore[assignment,misc]
     last_exc: Exception | None = None
     for attempt in range(tries):
         try:
@@ -136,9 +143,13 @@ def _yt_retry(fn: Any, *, tries: int = 3) -> Any:
         except (LoginExpired, QuotaExceeded):
             raise
         except Exception as exc:  # noqa: BLE001 — googleapiclient raises HttpError/OSError variants
+            if RefreshError and isinstance(exc, RefreshError):
+                raise LoginExpired("YouTube login refresh failed. Run `uv run mr youtube-login` once.") from exc
             if _is_yt_quota_error(exc):
                 raise QuotaExceeded(str(exc)) from exc
             status = getattr(getattr(exc, "resp", None), "status", None)
+            if status == 401:
+                raise LoginExpired("YouTube returned HTTP 401. Run `uv run mr youtube-login` once.") from exc
             transient = isinstance(exc, OSError) or status in (429, 500, 502, 503, 504)
             if not transient or attempt + 1 >= tries:
                 raise
@@ -156,10 +167,14 @@ def _load_youtube_service(cfg: YouTubeConfig, *, interactive: bool | None = None
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
 
-    secret_path = Path(cfg.client_secret_file).expanduser()
-    token_path = Path(cfg.token_file).expanduser()
+    raw_secret = (cfg.client_secret_file or "").strip()
+    raw_token = (cfg.token_file or "").strip()
+    secret_path = Path(raw_secret).expanduser() if raw_secret else None
+    token_path = Path(raw_token).expanduser() if raw_token else None
+    if token_path is None:
+        raise LoginExpired("YouTube token_file is not configured.")
     creds: Credentials | None = None
-    if token_path.exists():
+    if token_path.is_file():
         creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
@@ -170,7 +185,7 @@ def _load_youtube_service(cfg: YouTubeConfig, *, interactive: bool | None = None
         elif not interactive:
             raise LoginExpired("No usable YouTube login is saved. Run `uv run mr youtube-login` once.")
         else:
-            if not secret_path.exists():
+            if secret_path is None or not secret_path.is_file():
                 raise FileNotFoundError(f"YouTube OAuth client JSON missing: {secret_path}")
             flow = InstalledAppFlow.from_client_secrets_file(str(secret_path), SCOPES)
             creds = flow.run_local_server(port=0)
@@ -203,7 +218,7 @@ def ensure_playlist(
         kwargs: dict[str, Any] = {"part": "snippet", "mine": True, "maxResults": 50}
         if page_token:
             kwargs["pageToken"] = page_token
-        resp = yt.playlists().list(**kwargs).execute()
+        resp = _yt_retry(lambda kw=kwargs: yt.playlists().list(**kw).execute())
         for item in resp.get("items") or []:
             if not isinstance(item, dict):
                 continue
@@ -217,7 +232,7 @@ def ensure_playlist(
         if not page_token:
             break
 
-    created = yt.playlists().insert(
+    created = _yt_retry(lambda: yt.playlists().insert(
         part="snippet,status",
         body={
             "snippet": {
@@ -226,7 +241,7 @@ def ensure_playlist(
             },
             "status": {"privacyStatus": privacy},
         },
-    ).execute()
+    ).execute())
     playlist_id = str((created or {}).get("id", "")).strip()
     if not playlist_id:
         raise RuntimeError(f"YouTube playlists.insert returned unexpected payload: {created!r}")
@@ -287,7 +302,7 @@ def add_to_playlist(
         if page_token:
             kwargs["pageToken"] = page_token
         resp = _execute_with_playlist_retry(
-            lambda kw=kwargs: yt.playlistItems().list(**kw).execute(),
+            lambda kw=kwargs: _yt_retry(lambda k=kw: yt.playlistItems().list(**k).execute()),
             backoffs_s=backoffs_s,
         )
         for item in resp.get("items") or []:
@@ -312,7 +327,7 @@ def add_to_playlist(
     if position is not None:
         snippet["position"] = max(0, min(int(position), len(existing_ids)))
     _execute_with_playlist_retry(
-        lambda: yt.playlistItems().insert(part="snippet", body={"snippet": snippet}).execute(),
+        lambda: _yt_retry(lambda: yt.playlistItems().insert(part="snippet", body={"snippet": snippet}).execute()),
         backoffs_s=backoffs_s,
     )
     return True
@@ -446,7 +461,7 @@ def flip_video_privacy(
         }
 
     service = _load_youtube_service(cfg) if yt is None else yt
-    listed = service.videos().list(part="status", id=vid_id).execute()
+    listed = _yt_retry(lambda: service.videos().list(part="status", id=vid_id).execute())
     items = (listed or {}).get("items") or []
     if not items or not isinstance(items[0], dict):
         raise RuntimeError(f"YouTube videos.list returned no item for video_id={vid_id!r}")
@@ -462,10 +477,10 @@ def flip_video_privacy(
         if keep_key in cur_status:
             new_status[keep_key] = cur_status[keep_key]
 
-    updated = service.videos().update(
+    updated = _yt_retry(lambda: service.videos().update(
         part="status",
         body={"id": vid_id, "status": new_status},
-    ).execute()
+    ).execute())
     actual_privacy = str(((updated or {}).get("status") or {}).get("privacyStatus", target_privacy))
     published["privacy_requested"] = target_privacy
     published["privacy_actual"] = actual_privacy
@@ -659,6 +674,11 @@ def upload_episode(
             ).execute())
             published["thumbnail_uploaded"] = True
         except QuotaExceeded:
+            published["warning"] = " | ".join(warnings)
+            _atomic_write_text(out_manifest, json.dumps(published, indent=2))
+            raise
+        except LoginExpired:
+            published["warning"] = " | ".join(warnings)
             _atomic_write_text(out_manifest, json.dumps(published, indent=2))
             raise
         except Exception as exc:  # noqa: BLE001 — preserve published.json after live video insert
@@ -680,6 +700,11 @@ def upload_episode(
             ).execute())
             published["captions_uploaded"] = True
         except QuotaExceeded:
+            published["warning"] = " | ".join(warnings)
+            _atomic_write_text(out_manifest, json.dumps(published, indent=2))
+            raise
+        except LoginExpired:
+            published["warning"] = " | ".join(warnings)
             _atomic_write_text(out_manifest, json.dumps(published, indent=2))
             raise
         except Exception as exc:  # noqa: BLE001 — preserve published.json after live video insert
@@ -701,6 +726,10 @@ def upload_episode(
             add_to_playlist(yt, playlist_id=str(target_pl), video_id=vid_id)
             published["playlist_id"] = str(target_pl)
             published["playlist_added"] = True
+        except (QuotaExceeded, LoginExpired):
+            published["warning"] = " | ".join(warnings)
+            _atomic_write_text(out_manifest, json.dumps(published, indent=2))
+            raise
         except Exception as exc:  # noqa: BLE001 — preserve published.json after live video insert
             warnings.append(f"playlist add failed: {type(exc).__name__}: {exc}")
 

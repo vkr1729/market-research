@@ -33,7 +33,42 @@ WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,64}$")
 SVG_ID_RE = re.compile(r"^[a-z0-9_]+$")
-_UNSAFE_SVG_RE = re.compile(r"<\s*(?:script|style|foreignobject)\b|javascript:|xlink:href|\bon[a-z]+\s*=", re.IGNORECASE)
+def _is_safe_svg(raw: str) -> bool:
+    """Reject unsafe inline SVG elements/attributes via XML parsing (blocks namespaces, entities, scripts, external refs)."""
+    import xml.etree.ElementTree as ET
+
+    if not (raw.startswith("<svg ") or raw.startswith("<svg>")) or not raw.endswith("</svg>"):
+        return False
+    if "<!doctype" in raw.lower() or "<!entity" in raw.lower():
+        return False
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return False
+    blocked_tags = {"script", "style", "foreignobject", "iframe", "object", "embed", "animate", "animatetransform",
+                    "animatemotion", "set", "handler", "listener", "a", "image"}
+    for elem in root.iter():
+        tag = elem.tag.split("}", 1)[-1].lower() if isinstance(elem.tag, str) else ""
+        if tag in blocked_tags:
+            return False
+        for attr, val in elem.attrib.items():
+            name = attr.split("}", 1)[-1].lower()
+            if name.startswith("on"):
+                return False
+            sval = str(val).strip()
+            low = sval.lower()
+            if name == "style" and "\\" in sval:
+                return False
+            if "javascript:" in low or "vbscript:" in low or "data:" in low:
+                return False
+            if name == "href" and not (sval.startswith("#") or sval == ""):
+                return False
+            if "url(" in low and not re.fullmatch(
+                r"(?:[^u]|u(?!rl\())*(?:url\(\s*['\"]?#[^)'\"]+['\"]?\s*\)(?:[^u]|u(?!rl\())*)+",
+                low,
+            ):
+                return False
+    return True
 _GDP_STAMP_INLINE_RE = re.compile(
     r"(?i)(\bgdp\b[\s:(]{1,3})(\d{4})-(01|04|07|10)-01\b|\b(\d{4})-(01|04|07|10)-01(?=\s+(?:gdp|stamp)\b)"
 )
@@ -223,11 +258,8 @@ def _load_desk_svgs(week_dir: Path, desk_id: str, storyboard: dict | None = None
         except OSError as exc:
             logger.warning("Ignoring unreadable SVG %s: %s", fp, exc)
             continue
-        if not (raw.startswith("<svg ") or raw.startswith("<svg>")) or not raw.endswith("</svg>"):
-            logger.warning("Ignoring non-SVG content in %s", fp)
-            continue
-        if _UNSAFE_SVG_RE.search(raw):
-            logger.warning("Ignoring unsafe SVG content in %s", fp)
+        if not _is_safe_svg(raw):
+            logger.warning("Ignoring unsafe or non-SVG content in %s", fp)
             continue
         out.append({
             "id": sid,
@@ -1459,13 +1491,26 @@ def _history_svg(item: dict) -> str:
     cases = item.get("cases") or []
     if not item.get("enough") or not cases:
         return ""
-    vals = [float(c["move"]) for c in cases if isinstance(c, dict) and isinstance(c.get("move"), (int, float))]
-    if not vals:
+    pairs = [
+        (c, float(c["move"]))
+        for c in cases
+        if isinstance(c, dict)
+        and isinstance(c.get("move"), (int, float))
+        and not isinstance(c.get("move"), bool)
+        and math.isfinite(float(c["move"]))
+    ]
+    if not pairs:
         return ""
-    med = float(item.get("median", 0.0))
+    raw_med = item.get("median", 0.0)
+    if not isinstance(raw_med, (int, float)) or isinstance(raw_med, bool) or not math.isfinite(float(raw_med)):
+        return ""
+    med = float(raw_med)
+    vals = [v for _, v in pairs]
     lo = min(*vals, med, 0.0)
     hi = max(*vals, med, 0.0)
-    span = (hi - lo) or 1.0
+    span = hi - lo
+    if not math.isfinite(span) or span == 0.0:
+        span = 1.0
     pad = span * 0.1
     lo -= pad
     hi += pad
@@ -1478,14 +1523,16 @@ def _history_svg(item: dict) -> str:
     fmt = (lambda v: f"{v:+.1f}%") if is_pct else (lambda v: f"{v * 100:+.0f} bp")
     zero_x = _x(0.0)
     med_x = _x(med)
+    raw_h = item.get("horizon_weeks", 13)
+    horizon_w = int(raw_h) if isinstance(raw_h, (int, float)) and not isinstance(raw_h, bool) and math.isfinite(float(raw_h)) else 13
     dots = "".join(
         f'<circle cx="{_x(v):.1f}" cy="24" r="4" fill="#5B6270" fill-opacity="0.55">'
         f'<title>{escape(str(c.get("week", "")))}: {escape(fmt(v))}</title></circle>'
-        for c, v in zip(cases, vals)
+        for c, v in pairs
     )
     return (
         f'<svg viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" '
-        f'aria-label="Historical {int(item.get("horizon_weeks", 13))}-week moves across {len(vals)} cases; '
+        f'aria-label="Historical {horizon_w}-week moves across {len(vals)} cases; '
         f'median {escape(fmt(med))}">'
         f'<line x1="{left}" y1="24" x2="{w - right}" y2="24" stroke="#CBD2DB" stroke-width="1"/>'
         f'<line x1="{zero_x:.1f}" y1="10" x2="{zero_x:.1f}" y2="38" stroke="#9CA3AF" stroke-dasharray="3,2"/>'
@@ -1714,18 +1761,19 @@ def _copy_public_fonts(reports: Path, out_dir: Path) -> list[Path]:
 
 
 def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
-                       playbook: Path | None = None) -> tuple[list[Path], str]:
+                       playbook: Path | None = None,
+                       *, excluded_desks: set[str] | tuple[str, ...] = ()) -> tuple[list[Path], str]:
     """Build a standalone static site in `out_dir` with local refresh controls stripped.
 
     Includes each week's public `dashboard.html`, any desk essays `{desk}.html` (with `embed_unlisted=False`
-    and flattened `video_thumb_{desk}.jpg`), shared `fonts/` only when >=1 desk page is emitted,
-    `index.html`, `robots.txt`, and `vercel.json` redirecting `/` to the latest week.
-    Forecasts remain strictly local-only. Returns `(files, latest_week)`.
+    and flattened `video_thumb_{desk}.jpg`), shared `fonts/`, `index.html`, `robots.txt`, and `vercel.json`
+    redirecting `/` to the latest week. Forecasts remain strictly local-only. Returns `(files, latest_week)`.
     """
     weeks = public_weeks(reports)
     if not weeks:
         raise FileNotFoundError(f"No weekly reports found in {reports}")
     latest = weeks[-1]
+    excluded = set(excluded_desks)
 
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -1734,7 +1782,6 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
     env = _make_template_env(template_dir)
     regime_tpl = env.get_template("regime.html.j2")
     desk_tpl = None
-    emitted_desks = 0
     written: list[Path] = []
     skipped: list[str] = []
     for w in list(weeks):
@@ -1743,6 +1790,14 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
             tpl, fig_json, ctx, snapshot, figs, desk_editions = _build_week_bundle(
                 week_dir, template_dir, playbook, weeks=weeks, embed_unlisted=False
             )
+            if w == latest and excluded:
+                desk_editions = {k: v for k, v in desk_editions.items() if k not in excluded}
+                ctx["available_desks"] = [d for d in ctx["available_desks"] if d not in excluded]
+                ctx["desk_video_ready"] = [d for d in ctx.get("desk_video_ready", []) if d not in excluded]
+                if isinstance(ctx.get("overview"), dict) and "desk_cards" in ctx["overview"]:
+                    ctx["overview"] = ctx["overview"] | {
+                        "desk_cards": [c for c in ctx["overview"]["desk_cards"] if c.get("desk_id") not in excluded]
+                    }
             dest = out_dir / w / "dashboard.html"
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(tpl.render(
@@ -1783,7 +1838,6 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
                     d_dest = out_dir / w / f"{did}.html"
                     d_dest.write_text(desk_tpl.render(**dctx), encoding="utf-8")
                     written.append(d_dest)
-                    emitted_desks += 1
                     dthumb_src = week_dir / "video" / "desks" / did / "video_thumb.jpg"
                     if (
                         dctx["desk_video"]
@@ -1801,8 +1855,7 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
             written = [p for p in written if (out_dir / w) not in p.parents]
             skipped.append(w)
 
-    if emitted_desks > 0:
-        written.extend(_copy_public_fonts(reports, out_dir))
+    written.extend(_copy_public_fonts(reports, out_dir))
 
     idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir, [w for w in weeks if w not in skipped])
     idx_dest = out_dir / "index.html"
@@ -1835,7 +1888,7 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
     from datetime import datetime, timezone
 
     latest_snap = read_json(reports / latest / "snapshot.json", {}) or {}
-    latest_desks = sorted(load_desk_editions(reports / latest))
+    latest_desks = sorted(d for d in load_desk_editions(reports / latest) if d not in excluded)
     status_file = out_dir / "status.json"
     status_file.write_text(json.dumps({
         "week": latest,

@@ -96,6 +96,37 @@ def _check_verdicts(structured: Any, expected_ids: set[str]) -> list[dict[str, A
     return verdicts
 
 
+def _guarded_agent(
+    ctx: AgentContext,
+    prompt: str,
+    *,
+    label: str,
+    writable: list[Path],
+    model: str | None = None,
+    schema: dict | None = None,
+    conversation: str | None = None,
+) -> AgentResult:
+    """Call `ctx.agent` with quota pre-check, `Waiting` on quota errors, and `Guard.enforce()` in `finally`."""
+    if hasattr(ctx, "quota"):
+        left, reset = ctx.quota()
+        min_q = getattr(ctx, "min_quota_pct", 15)
+        if left is not None and left < min_q:
+            wait_until = reset or (ctx.now() + timedelta(minutes=30))
+            raise Waiting(f"agent quota {left:.1f}% < {min_q}%", wait_until, all_agents=True)
+    guard = ctx.guard(set(writable)) if hasattr(ctx, "guard") else None
+    try:
+        res = ctx.agent(prompt, label=label, writable=writable, model=model, schema=schema, conversation=conversation)
+    finally:
+        if guard is not None:
+            guard.enforce()
+    ctx.note(label, res)
+    if getattr(res, "quota", False):
+        reset = ctx.quota()[1] if hasattr(ctx, "quota") else None
+        wait_until = reset or (ctx.now() + timedelta(minutes=30))
+        raise Waiting(f"{label}: agent quota reached", wait_until, all_agents=True)
+    return res
+
+
 def _review_desk_evidence(
     ctx: AgentContext,
     w: Path,
@@ -110,11 +141,15 @@ def _review_desk_evidence(
 
     desk_path = w / "desks" / f"{desk}.json"
     ev_path = w / "evidence" / f"{desk}.json"
+    links_path = w / "evidence" / f"{desk}.links.json"
     review_path = w / "evidence" / f"{desk}.review.json"
     errs = desks_mod.check_desk(w, desk)[0]
     if errs:
         raise StageError("; ".join(errs[:5]))
     if not ev_path.is_file() or not (PROMPTS / "evidence_review.md").is_file():
+        if not links_path.is_file():
+            atomic_json(links_path, {})
+        atomic_json(review_path, {"desk_id": desk, "verdicts": [], "link_errors": []})
         return {"reviewed": "desk-check", "reviewer_model": reviewer_model}
 
     schema_path = PROMPTS / "evidence_review.schema.json"
@@ -122,10 +157,20 @@ def _review_desk_evidence(
     _, doubts = desks_mod.audit_desk_file(w, desk)
     link_fn = link_checker or desks_mod.check_desk_links
     link_errs, link_warns = link_fn(w, desk)
+    if not links_path.is_file():
+        atomic_json(links_path, {})
 
     def _load_claims() -> list[dict[str, Any]]:
         raw = json.loads(ev_path.read_text(encoding="utf-8"))
         return [c for c in (raw.get("claims") or []) if isinstance(c, dict)] if isinstance(raw, dict) else []
+
+    def _reports_rel(reports_dir: Path) -> str:
+        try:
+            return reports_dir.resolve().relative_to(ROOT.resolve()).as_posix()
+        except ValueError:
+            return str(reports_dir)
+
+    rel_rep = _reports_rel(w.parent)
 
     def _build_prompt(target_ids: list[str] | None, extra_doubts: list[str]) -> str:
         tmpl = (PROMPTS / "evidence_review.md").read_text(encoding="utf-8")
@@ -143,13 +188,16 @@ def _review_desk_evidence(
             .replace("{ASOF}", asof_str)
             .replace("{DOUBTS}", doubt_txt)
         )
+        if rel_rep != "reports":
+            prompt = prompt.replace(f"reports/{w.name}", f"{rel_rep}/{w.name}")
         if target_ids is not None:
             prompt += "\n\nReview ONLY these changed claim ids: " + ", ".join(target_ids)
         return prompt
 
     claims = _load_claims()
     expected_ids = {str(c.get("id")) for c in claims if c.get("id")}
-    res = ctx.agent(
+    res = _guarded_agent(
+        ctx,
         _build_prompt(None, [*doubts, *link_warns]),
         label=f"{desk}:review",
         writable=[],
@@ -157,7 +205,6 @@ def _review_desk_evidence(
         schema=schema,
         conversation=None,
     )
-    ctx.note(f"{desk}:review", res)
     if not res.ok:
         raise StageError(f"evidence reviewer failed: {res.reason}")
     verdicts = _check_verdicts(res.structured, expected_ids)
@@ -191,12 +238,13 @@ def _review_desk_evidence(
             for f in failing
         ]
         repair_prompt = (
-            f"Repair the failing claims in `reports/{w.name}/desks/{desk}.json` and "
-            f"`reports/{w.name}/evidence/{desk}.json`.\n\nFailing items:\n"
+            f"Repair the failing claims in `{rel_rep}/{w.name}/desks/{desk}.json` and "
+            f"`{rel_rep}/{w.name}/evidence/{desk}.json`.\n\nFailing items:\n"
             + "\n".join(repair_lines)
         )
-        rep_res = ctx.agent(repair_prompt, label=f"{desk}:repair", writable=[desk_path, ev_path], model=writer_model)
-        ctx.note(f"{desk}:repair", rep_res)
+        rep_res = _guarded_agent(
+            ctx, repair_prompt, label=f"{desk}:repair", writable=[desk_path, ev_path], model=writer_model
+        )
         if not rep_res.ok:
             raise StageError(f"evidence repair failed: {rep_res.reason}")
         errs = desks_mod.check_desk(w, desk)[0]
@@ -217,9 +265,32 @@ def _review_desk_evidence(
             or before_blocks.get(str(c.get("where") or "")) != after_blocks.get(str(c.get("where") or ""))
         )
         recheck_ids = sorted(set(changed_ids) | (failing_ids & set(after_by_id)))
-        # Only review changed claims; unchanged failing claims remain failing below.
-        if changed_ids:
-            rr_res = ctx.agent(
+        # If round 1 reported missing claims, re-review the full essay so resolved/deleted items are cleared.
+        if missing_items:
+            full_ids = set(after_by_id)
+            rr_res = _guarded_agent(
+                ctx,
+                _build_prompt(None, [*doubts_after, *link_warns]),
+                label=f"{desk}:review2",
+                writable=[],
+                model=reviewer_model,
+                schema=schema,
+                conversation=None,
+            )
+            if not rr_res.ok:
+                raise StageError(f"evidence re-review failed: {rr_res.reason}")
+            rr_verdicts = _check_verdicts(rr_res.structured, full_ids)
+            missing_items = [
+                v for v in rr_verdicts if str(v.get("claim_id")) == "missing" and v["verdict"] != "supported"
+            ]
+            verdict_map = {
+                str(v.get("claim_id")): v
+                for v in rr_verdicts
+                if str(v.get("claim_id") or "") and str(v.get("claim_id")) != "missing"
+            }
+        elif changed_ids:
+            rr_res = _guarded_agent(
+                ctx,
                 _build_prompt(changed_ids, [*doubts_after, *link_warns]),
                 label=f"{desk}:review2",
                 writable=[],
@@ -227,11 +298,12 @@ def _review_desk_evidence(
                 schema=schema,
                 conversation=None,
             )
-            ctx.note(f"{desk}:review2", rr_res)
             if not rr_res.ok:
                 raise StageError(f"evidence re-review failed: {rr_res.reason}")
             rr_verdicts = _check_verdicts(rr_res.structured, set(changed_ids))
-            missing_items = [v for v in rr_verdicts if str(v.get("claim_id")) == "missing" and v["verdict"] != "supported"]
+            missing_items.extend(
+                v for v in rr_verdicts if str(v.get("claim_id")) == "missing" and v["verdict"] != "supported"
+            )
             for v in rr_verdicts:
                 cid = str(v.get("claim_id") or "")
                 if cid and cid != "missing":
@@ -241,7 +313,6 @@ def _review_desk_evidence(
         atomic_json(review_path, {"desk_id": desk, "verdicts": merged_verdicts, "link_errors": link_errs})
 
         still_bad = _bad_list(merged_verdicts, link_errs)
-        # Ensure unchanged claims that failed round 1 are still caught if still present.
         seen_bad = {str(x.get("claim_id")) for x in still_bad}
         for cid in sorted(recheck_ids):
             v = verdict_map.get(cid)
@@ -250,24 +321,25 @@ def _review_desk_evidence(
         if still_bad:
             deleted = True
             del_ids = {str(x.get("claim_id")) for x in still_bad if x.get("claim_id") and x.get("claim_id") != "missing"}
-            del_spans = [
-                (str(before_claims.get(cid, {}).get("where") or ""), str(before_claims.get(cid, {}).get("span") or ""))
-                for cid in del_ids
-            ]
+            del_spans = []
+            for cid in del_ids:
+                src = after_by_id.get(cid) or before_claims.get(cid) or {}
+                del_spans.append((str(src.get("where") or ""), str(src.get("span") or "")))
             del_lines = [f"- {x['claim_id']}: {x.get('reason', '')}" for x in still_bad]
             del_prompt = (
                 f"These claims still failed review after one repair. Delete the offending sentences from "
-                f"`reports/{w.name}/desks/{desk}.json` and remove their entries from "
-                f"`reports/{w.name}/evidence/{desk}.json`:\n" + "\n".join(del_lines)
+                f"`{rel_rep}/{w.name}/desks/{desk}.json` and remove their entries from "
+                f"`{rel_rep}/{w.name}/evidence/{desk}.json`:\n" + "\n".join(del_lines)
             )
-            del_res = ctx.agent(del_prompt, label=f"{desk}:delete", writable=[desk_path, ev_path], model=writer_model)
-            ctx.note(f"{desk}:delete", del_res)
+            del_res = _guarded_agent(
+                ctx, del_prompt, label=f"{desk}:delete", writable=[desk_path, ev_path], model=writer_model
+            )
             if not del_res.ok:
                 raise StageError(f"evidence deletion step failed: {del_res.reason}")
             errs = desks_mod.check_desk(w, desk)[0]
             if errs:
                 raise StageError("after deletion: " + "; ".join(errs[:5]))
-            link_errs_final, _ = link_fn(w, desk)
+            link_errs_final, link_warns_final = link_fn(w, desk)
             if link_errs_final:
                 raise StageError("after deletion link errors: " + "; ".join(link_errs_final[:5]))
             final_desk = json.loads(desk_path.read_text(encoding="utf-8"))
@@ -280,19 +352,19 @@ def _review_desk_evidence(
             if leftover_spans:
                 raise StageError("failing claim text still present after deletion: " + ", ".join(repr(s) for s in leftover_spans))
             if any(x.get("claim_id") == "missing" for x in still_bad):
-                # Re-confirm missing claim is no longer present.
-                chk = ctx.agent(
-                    _build_prompt([], []),
+                _, doubts_final = desks_mod.audit_desk_file(w, desk)
+                chk = _guarded_agent(
+                    ctx,
+                    _build_prompt(None, [*doubts_final, *link_warns_final]),
                     label=f"{desk}:review3",
                     writable=[],
                     model=reviewer_model,
                     schema=schema,
                     conversation=None,
                 )
-                ctx.note(f"{desk}:review3", chk)
                 if not chk.ok:
                     raise StageError(f"post-deletion review failed: {chk.reason}")
-                final_v = _check_verdicts(chk.structured, set())
+                final_v = _check_verdicts(chk.structured, final_ids)
                 if any(v["verdict"] != "supported" for v in final_v):
                     raise StageError("unsourced claim still present after deletion")
     return {
@@ -360,7 +432,7 @@ def _validate_overview(path: Path, week: str, asof: str, snapshot: dict | None =
                 if eid and eid not in known_ids:
                     errs.append(f"overview.json week_ahead[{idx}] unknown event_id {eid!r}")
                 lvl = item.get("level")
-                wkey = str(item.get("key") or item.get("watch_key") or "")
+                wkey = str(item.get("level_key") or item.get("key") or item.get("watch_key") or "")
                 if wkey and isinstance(lvl, (int, float)):
                     allowed = list(watch_levels.get(wkey, []))
                     row = inst_by_key.get(wkey)
@@ -373,9 +445,12 @@ def _validate_overview(path: Path, week: str, asof: str, snapshot: dict | None =
     return errs
 
 
-def _run_mr(args: list[str], *, timeout_s: int = 1800) -> subprocess.CompletedProcess:
+def _run_mr(args: list[str], *, timeout_s: int = 1800, reports_dir: Path | None = None) -> subprocess.CompletedProcess:
+    env = None
+    if reports_dir is not None and reports_dir.resolve() != REPORTS.resolve():
+        env = os.environ | {"MR_REPORTS_DIR": str(reports_dir.resolve())}
     return subprocess.run(
-        ["uv", "run", "mr", *args], cwd=ROOT, capture_output=True, text=True, timeout=timeout_s
+        ["uv", "run", "mr", *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout_s
     )
 
 
@@ -411,6 +486,10 @@ def _restore_public_backup(job_dir: Path, wdir: Path) -> bool:
     bak = job_dir / "public_backup" / wdir.name
     if not bak.is_dir():
         return False
+    backed_rels = {src.relative_to(bak) for src in bak.rglob("*") if src.is_file()}
+    for cur in list(wdir.rglob("*")):
+        if cur.is_file() and cur.suffix not in (".mp4", ".wav") and cur.relative_to(wdir) not in backed_rels:
+            cur.unlink(missing_ok=True)
     for src in bak.rglob("*"):
         if src.is_file():
             dst = wdir / src.relative_to(bak)
@@ -438,15 +517,24 @@ class Work:
         self.shadow = shadow
         self.desks = desks
 
+    def _reports_rel(self) -> str:
+        try:
+            return self.reports_dir.resolve().relative_to(ROOT.resolve()).as_posix()
+        except ValueError:
+            return str(self.reports_dir)
+
     def _fill(self, name: str, **extra: str) -> str:
         text = (PROMPTS / name).read_text(encoding="utf-8")
+        rel_rep = self._reports_rel()
         vals = {"WEEK": self.week, "ASOF": self.asof_str, "PREV_WEEK": self.prev_week,
-                "PREV_NOTE": (f" Last week's report is in `reports/{self.prev_week}/`; continue its threads."
+                "PREV_NOTE": (f" Last week's report is in `{rel_rep}/{self.prev_week}/`; continue its threads."
                               if (self.reports_dir / self.prev_week / "narrative.md").exists()
                               else " There is no previous week's report, so start the threads fresh.")}
         vals.update(extra)
         for k, v in vals.items():
             text = text.replace("{" + k + "}", v)
+        if rel_rep != "reports":
+            text = text.replace(f"reports/{self.week}", f"{rel_rep}/{self.week}")
         return text
 
     def _snap(self) -> dict | None:
@@ -517,6 +605,7 @@ class Work:
             return [self.job_dir / "preflight" / "result.json"]
         if step == "voice" and desk:
             dv = w / "video" / "desks" / desk
+            # Leave takes.json out of writes so Runner retries can seed from prior take selections.
             return [dv / "tts_manifest.json", dv / "timeline.json"]
         if step == "frames" and desk:
             return [w / "video" / "desks" / desk / "frames.json"]
@@ -538,7 +627,7 @@ class Work:
                 lagged = []
             if lagged:
                 raise Waiting(f"late closes: {', '.join(lagged[:6])}", self.ctx.now() + timedelta(minutes=30))
-            res = _run_mr(["fetch", "--asof", self.asof_str])
+            res = _run_mr(["fetch", "--asof", self.asof_str], reports_dir=self.reports_dir)
             if res.returncode != 0:
                 raise StageError((res.stdout + res.stderr)[-1200:])
             snap = self._snap() or {}
@@ -604,18 +693,28 @@ class Work:
             dpath = w / "desks" / f"{desk}.json"
             sb_path = w / "video" / "desks" / desk / "storyboard.json"
             before = json.loads(dpath.read_text(encoding="utf-8"))
+            rel_rep = self._reports_rel()
             prompt = self._fill("storyboard_architect.md", DESK=desk) + (
-                f"\n\nWrite `reports/{self.week}/video/desks/{desk}/storyboard.json` and update only the `video` key "
-                f"in `reports/{self.week}/desks/{desk}.json`."
+                f"\n\nWrite `{rel_rep}/{self.week}/video/desks/{desk}/storyboard.json` and update only the `video` key "
+                f"in `{rel_rep}/{self.week}/desks/{desk}.json`."
             )
             def _val_board(_r: AgentResult) -> list[str]:
-                restored = _restore_non_video_keys(dpath, before)
-                desk_data = json.loads(dpath.read_text(encoding="utf-8"))
+                try:
+                    restored = _restore_non_video_keys(dpath, before)
+                    desk_data = json.loads(dpath.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    return [f"{dpath.name} invalid JSON: {exc}"]
                 try:
                     sb = json.loads(sb_path.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError) as exc:
                     return [f"storyboard.json invalid JSON: {exc}"]
                 errs, _ = storyboard_check.validate_storyboard(sb, desk_json=desk_data, snapshot=self._snap())
+                from .video import config as vcfg, script_check
+                v_cfg = vcfg.load_video_config()
+                sc_errs, _ = script_check.check_script_file(
+                    dpath, w / "snapshot.json", v_cfg.episode, mode="desk", desk_cfg=v_cfg.desk_episode
+                )
+                errs.extend(sc_errs)
                 if restored:
                     self.ctx.notes.append({"label": f"{desk}:board", "restored_keys": restored})
                 return errs
@@ -623,7 +722,7 @@ class Work:
             return None
 
         if step == "diagrams" and desk:
-            res = _run_mr(["video-diagrams", "--asof", self.asof_str, "--desk", desk], timeout_s=600)
+            res = _run_mr(["video-diagrams", "--asof", self.asof_str, "--desk", desk], timeout_s=600, reports_dir=self.reports_dir)
             if res.returncode != 0:
                 raise StageError((res.stdout + res.stderr)[-1200:])
             svg_dir = w / "video" / "desks" / desk / "svgs"
@@ -652,11 +751,14 @@ class Work:
         if step == "publish":
             if self.shadow:
                 return {"shadow": True, "step": step}
-            blockers = check_mod.publish_blockers(w, strict=True)
-            if blockers:
-                raise StageError("publish_blockers: " + "; ".join(blockers[:5]))
             pf_path = self.job_dir / "preflight" / "result.json"
             pf = json.loads(pf_path.read_text(encoding="utf-8")) if pf_path.is_file() else {}
+            dropped = list(pf.get("dropped") or [])
+            blockers = check_mod.publish_blockers(
+                w, strict=True, min_desks=int(self.cfg["autopilot"]["min_desks"]), excluded_desks=dropped
+            )
+            if blockers:
+                raise StageError("publish_blockers: " + "; ".join(blockers[:5]))
             if not pf.get("ok") or pf.get("site_hash") != site_hash(self.site_dir):
                 raise StageError("site files changed after browser preflight")
             pub = publish.deploy_vercel(site_dir=self.site_dir, latest_week=self.week)
@@ -740,7 +842,21 @@ def _check_film(mp4_path: Path, expected_dur_s: float | None = None, *, runner: 
     w, h = int(stream.get("width") or 0), int(stream.get("height") or 0)
     if (w, h) != (1920, 1080):
         errs.append(f"resolution {w}x{h} != 1920x1080")
-    dur = float(stream.get("duration") or 0.0)
+    dur_raw = stream.get("duration")
+    try:
+        dur = float(dur_raw) if dur_raw not in (None, "", "N/A") else 0.0
+    except (TypeError, ValueError):
+        dur = 0.0
+    if dur <= 0:
+        fmt_probe = run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(mp4_path)],
+            capture_output=True, text=True, check=False,
+        )
+        try:
+            fval = (json.loads(fmt_probe.stdout).get("format") or {}).get("duration")
+            dur = float(fval) if fval not in (None, "", "N/A") else 0.0
+        except (ValueError, TypeError, json.JSONDecodeError):
+            dur = 0.0
     if dur <= 0:
         errs.append("duration <= 0")
     elif expected_dur_s is not None and abs(dur - expected_dur_s) > 0.5:
@@ -751,13 +867,18 @@ def _check_film(mp4_path: Path, expected_dur_s: float | None = None, *, runner: 
          "-af", "ebur128=peak=true", "-f", "null", "-"],
         capture_output=True, text=True, check=False,
     )
+    if qa.returncode != 0:
+        errs.append(f"ffmpeg QA failed: {(qa.stderr or qa.stdout)[-300:]}")
+        return errs
     log = (qa.stderr or "") + "\n" + (qa.stdout or "")
     if "black_duration:" in log:
         errs.append("long black stretch detected")
     if "freeze_duration:" in log:
         errs.append("long frozen stretch detected")
     m = re.findall(r"\bI:\s*(-?\d+(?:\.\d+)?)\s*LUFS", log)
-    if m:
+    if not m:
+        errs.append("could not measure integrated loudness (LUFS)")
+    else:
         lufs = float(m[-1])
         if abs(lufs - (-14.0)) > 1.0:
             errs.append(f"loudness {lufs:.1f} LUFS outside -14±1 LU")
@@ -773,17 +894,29 @@ def _run_retakes(work: Work, desk: str, max_takes: int) -> dict[str, Any]:
     takes_path = dv / "takes.json"
     best: dict[str, tuple[tuple[int, float], int]] = {}
     cur_takes: dict[str, int] = {}
+    if takes_path.is_file():
+        try:
+            raw_t = json.loads(takes_path.read_text(encoding="utf-8"))
+            if isinstance(raw_t, dict):
+                cur_takes = {str(k): max(1, min(int(v), max_takes)) for k, v in raw_t.items() if isinstance(v, int)}
+        except (OSError, json.JSONDecodeError):
+            cur_takes = {}
 
     def _score_key(line: dict[str, Any]) -> tuple[int, float]:
         return (0 if voice_check.needs_retake(line) else 1, float(line.get("match") or 0.0))
 
-    for attempt in range(1, max_takes + 1):
-        res = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--audio-only"], timeout_s=1800)
+    last_used: dict[str, int] = {}
+    retake_count = 0
+    for _attempt in range(1, max_takes + 1):
+        res = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--audio-only"], timeout_s=1800, reports_dir=work.reports_dir)
         if res.returncode != 0:
             raise StageError((res.stdout + res.stderr)[-1200:])
+        last_used = dict(cur_takes)
         if not qa_path.is_file():
             break
         qa = json.loads(qa_path.read_text(encoding="utf-8"))
+        if qa.get("whisper_enabled") is False:
+            break
         lines = [ln for ln in (qa.get("lines") or []) if isinstance(ln, dict)]
         need_more: list[str] = []
         for ln in lines:
@@ -792,16 +925,25 @@ def _run_retakes(work: Work, desk: str, max_takes: int) -> dict[str, Any]:
             used_take = cur_takes.get(lk, 1)
             if lk not in best or sk > best[lk][0]:
                 best[lk] = (sk, used_take)
-            if voice_check.needs_retake(ln) and attempt < max_takes:
-                cur_takes[lk] = attempt + 1
+            if voice_check.needs_retake(ln) and used_take < max_takes:
+                cur_takes[lk] = used_take + 1
                 need_more.append(lk)
         if not need_more:
             break
+        retake_count += 1
         atomic_json(takes_path, cur_takes)
 
-    if best:
-        atomic_json(takes_path, {k: v[1] for k, v in sorted(best.items())})
-    return {"checked": len(best), "retakes": max(cur_takes.values(), default=1) - 1}
+    winning = {k: v[1] for k, v in sorted(best.items())}
+    if winning:
+        atomic_json(takes_path, winning)
+        # Re-materialize cached winning audio if the final attempt did not already use the best take per line.
+        if any(winning.get(k, 1) != last_used.get(k, 1) for k in set(winning) | set(last_used)):
+            rebuild = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--audio-only"], timeout_s=1800, reports_dir=work.reports_dir)
+            if rebuild.returncode != 0:
+                raise StageError("rebuilding winning takes failed: " + (rebuild.stdout + rebuild.stderr)[-800:])
+    elif not takes_path.is_file():
+        atomic_json(takes_path, {})
+    return {"checked": len(best), "retakes": retake_count}
 
 
 def _run_media_step(work: Work, step: str, desk: str | None) -> dict[str, Any]:
@@ -862,25 +1004,74 @@ def _run_media_step(work: Work, step: str, desk: str | None) -> dict[str, Any]:
         f_prompt_path = PROMPTS / "frame_review.md"
         if f_prompt_path.is_file():
             tmpl = f_prompt_path.read_text(encoding="utf-8")
-            prompt = tmpl.replace("{DESK}", desk).replace("{WEEK}", work.week).replace("{SHEET}", str(sheet_path))
-            res = work.ctx.agent(prompt, label=f"{desk}:frames", writable=[], model=work.cfg["models"].get("reviewer") or None)
-            work.ctx.note(f"{desk}:frames", res)
+            prompt = tmpl.replace("{DESK}", desk).replace("{WEEK}", work.week).replace("{CONTACT_SHEET}", str(sheet_path))
+            frame_schema = {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["pass", "faults"],
+                "properties": {
+                    "pass": {"type": "boolean"},
+                    "faults": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["scene_id", "problem", "fix"],
+                            "properties": {
+                                "scene_id": {"type": "string"},
+                                "problem": {"type": "string"},
+                                "fix": {"type": "string"},
+                            },
+                        },
+                    },
+                },
+            }
+            res = _guarded_agent(
+                work.ctx, prompt, label=f"{desk}:frames", writable=[],
+                model=work.cfg["models"].get("reviewer") or None, schema=frame_schema,
+            )
             if not res.ok:
+                raise StageError(f"{desk}: frame reviewer failed: {res.reason}")
+            passed = isinstance(res.structured, dict) and bool(res.structured.get("pass"))
+            if not passed:
+                faults = (res.structured.get("faults") or []) if isinstance(res.structured, dict) else []
+                fault_lines = "\n".join(
+                    f"- [{f.get('scene_id', '?')}] {f.get('problem', '')} -> {f.get('fix', '')}"
+                    for f in faults if isinstance(f, dict)
+                ) or "Reviewer did not return pass=true"
+                rel_rep = work._reports_rel()
                 # At most one storyboard-only fix; narration is already paid for and untouched.
-                fix_res = work.ctx.agent(
-                    f"Fix layout issues only in `reports/{work.week}/video/desks/{desk}/storyboard.json`. Do not change narration or desk text.",
+                fix_res = _guarded_agent(
+                    work.ctx,
+                    f"Fix these layout issues only in `{rel_rep}/{work.week}/video/desks/{desk}/storyboard.json`. "
+                    f"Do not change narration or desk text.\n\nFaults:\n{fault_lines}",
                     label=f"{desk}:frames_fix", writable=[sb_path], model=work.cfg["models"].get("writer") or None,
                 )
-                work.ctx.note(f"{desk}:frames_fix", fix_res)
                 if not fix_res.ok:
                     raise StageError(f"{desk}: frame fix failed: {fix_res.reason}")
+                from .video import storyboard_check as sb_chk
+                sb_errs, _ = sb_chk.check_storyboard_file(
+                    sb_path, desk_json_path=work.wdir / "desks" / f"{desk}.json", snapshot_path=work.wdir / "snapshot.json"
+                )
+                if sb_errs:
+                    raise StageError(f"{desk}: storyboard invalid after frame fix: " + "; ".join(sb_errs[:5]))
+                rebuild = _run_mr(
+                    ["video-build", "--asof", work.asof_str, "--desk", desk, "--skip-tts", "--audio-only"],
+                    timeout_s=1800, reports_dir=work.reports_dir,
+                )
+                if rebuild.returncode != 0:
+                    raise StageError(f"{desk}: props rebuild after frame fix failed: " + (rebuild.stdout + rebuild.stderr)[-600:])
+                sb = json.loads(sb_path.read_text(encoding="utf-8"))
+                tl = json.loads(tl_path.read_text(encoding="utf-8"))
+                scenes = [sc for sc in (sb.get("scenes") or []) if isinstance(sc, dict)]
+                total_frames = max(1, int(tl.get("duration_in_frames") or 1))
                 sheet_path, blanks = _render_sheet()
                 if blanks:
                     raise StageError(f"{desk}: blank frames after fix: {', '.join(blanks)}")
         atomic_json(dv / "frames.json", {"ok": True, "sheet": str(sheet_path), "scenes": len(scenes)})
         return {"scenes": len(scenes)}
     if step == "film":
-        res = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--skip-tts"], timeout_s=3600)
+        res = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--skip-tts"], timeout_s=3600, reports_dir=work.reports_dir)
         if res.returncode != 0:
             raise StageError((res.stdout + res.stderr)[-1200:])
         tl = json.loads((dv / "timeline.json").read_text(encoding="utf-8")) if (dv / "timeline.json").is_file() else {}
@@ -888,7 +1079,7 @@ def _run_media_step(work: Work, step: str, desk: str | None) -> dict[str, Any]:
         errs = _check_film(dv / "final.mp4", exp_dur)
         if errs:
             raise StageError(f"{desk}: film check failed: " + "; ".join(errs))
-        th = _run_mr(["video-thumbnail", "--asof", work.asof_str, "--desk", desk], timeout_s=180)
+        th = _run_mr(["video-thumbnail", "--asof", work.asof_str, "--desk", desk], timeout_s=180, reports_dir=work.reports_dir)
         if th.returncode != 0:
             raise StageError((th.stdout + th.stderr)[-600:])
         return {"final": str(dv / "final.mp4")}
@@ -918,7 +1109,7 @@ def _run_publish_step(work: Work, step: str, desk: str | None) -> dict[str, Any]
                 title=title,
                 description=desc,
                 tags=[desk, vcfg.DESK_LABELS[desk].lower(), "macroeconomics", "markets", work.week],
-                privacy="public",
+                privacy=v_cfg.youtube.default_privacy,
                 cfg=v_cfg.youtube,
                 out_manifest=dv / "published.json",
                 week=work.week,
@@ -947,20 +1138,34 @@ def _run_publish_step(work: Work, step: str, desk: str | None) -> dict[str, Any]
         except youtube.QuotaExceeded as exc:
             raise Waiting("YouTube daily quota reached", _midnight_pt_plus_15(work.ctx.now())) from exc
     if step == "republish":
-        files, latest = publish.build_site()
+        pf_path = work.job_dir / "preflight" / "result.json"
+        pf = json.loads(pf_path.read_text(encoding="utf-8")) if pf_path.is_file() else {}
+        dropped = set(pf.get("dropped") or [])
+        if dropped:
+            files, latest = render.render_public_site(
+                work.reports_dir, ROOT / "src" / "market_research" / "templates",
+                publish.SITE_DIR, ROOT / "content" / "playbook.md", excluded_desks=dropped,
+            )
+        else:
+            files, latest = publish.build_site(reports=work.reports_dir, out_dir=publish.SITE_DIR)
         pub = publish.deploy_vercel(publish.SITE_DIR, latest_week=latest)
         import requests
         uploaded_desks = [
-            d for d in work.desks if (work.wdir / "video" / "desks" / d / "published.json").is_file()
+            d for d in work.desks
+            if d not in dropped and (work.wdir / "video" / "desks" / d / "published.json").is_file()
         ]
         for d in uploaded_desks:
             pj = json.loads((work.wdir / "video" / "desks" / d / "published.json").read_text(encoding="utf-8"))
             vid = pj.get("video_id")
-            if vid:
+            if vid and pj.get("privacy_actual") == "public":
                 r = requests.get(f"{pub['url'].rstrip('/')}/{work.week}/{d}.html", timeout=30)
                 if not r.ok or vid not in r.text:
                     raise StageError(f"live embed check failed for {work.week}/{d}.html ({vid})")
-            youtube.prune_desk_intermediates(work.wdir / "video" / "desks" / d, ROOT / "video" / "out" / "desks" / d)
+        for d in uploaded_desks:
+            youtube.prune_desk_intermediates(
+                work.wdir / "video" / "desks" / d,
+                out_dir=ROOT / "video" / "out" / "desks" / d,
+            )
         from .video import tts as vtts
         vtts.prune_tts_cache(ROOT / v_cfg.cache.tts_cache_dir)
         return {"url": pub["url"], "files": len(files), "desks": uploaded_desks}
@@ -1026,7 +1231,7 @@ def _check_browser(job_dir: Path, reports_dir: Path, site_dir: Path, week: str, 
         for page, flist in fault_map.items():
             real = []
             for f in flist:
-                if "outside file failed:" in f:
+                if "outside file failed" in f:
                     outside_warns.append(f"{page}: {f}")
                 else:
                     real.append(f)
@@ -1044,18 +1249,15 @@ def _check_browser(job_dir: Path, reports_dir: Path, site_dir: Path, week: str, 
         kept = [d for d in ap.DESKS if (site_dir / week / f"{d}.html").is_file() and d not in bad_desks]
         if len(kept) < min_desks:
             raise StageError(f"browser check failed on desks {bad_desks}; only {len(kept)} clean desks remain")
-        for d in bad_desks:
-            for src in (reports_dir / week / "desks" / f"{d}.json",):
-                if src.is_file():
-                    dst = job_dir / "left_out" / src.name
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(src), str(dst))
-                    dropped.append(d)
+        dropped = list(bad_desks)
+        # Never move/delete upstream desk JSON files owned by Runner; exclude them during render instead.
         if re_render is not None:
             re_render()
         else:
-            render.render_public_site(reports_dir, ROOT / "src" / "market_research" / "templates",
-                                      site_dir, ROOT / "content" / "playbook.md")
+            render.render_public_site(
+                reports_dir, ROOT / "src" / "market_research" / "templates",
+                site_dir, ROOT / "content" / "playbook.md", excluded_desks=set(dropped),
+            )
         found = check_fn(site_dir, _preflight_pages(site_dir, week), shots)
         core_bad, desk_bad, more_outside = _split_faults(found)
         outside_warns += more_outside
@@ -1073,6 +1275,7 @@ def _send_alert(key: str, subject: str, body: str, *, job_dir: Path, shadow: boo
     state = jobs.JOBS / "alerts_sent.json"
     def _deliver(subj: str, txt: str) -> None:
         if shadow:
+            job_dir.mkdir(parents=True, exist_ok=True)
             with open(job_dir / "alerts.log", "a", encoding="utf-8") as fh:
                 fh.write(f"[{jobs.now()}] {subj}\n{txt}\n---\n")
             return
@@ -1099,13 +1302,14 @@ def tick(*, asof: date | None = None, shadow: bool | None = None,
         job_id = f"autopilot-{week}" + ("-shadow" if use_shadow else "")
         jdir = jobs.job_dir(job_id)
         jdir.mkdir(parents=True, exist_ok=True)
-        wdir = reports_dir / week
+        effective_reports = (jdir / "reports") if (use_shadow and reports_dir == REPORTS and work_override is None) else reports_dir
+        wdir = effective_reports / week
         if (wdir / "narrative.md").exists() and not use_shadow:
             _backup_if_public(jdir, wdir)
         acct = jobs.load_settings()["agy"]["accounts"][0]
         ctx = AgentContext(job_id, acct, min_quota_pct=int(cfg["autopilot"]["min_quota_pct"]),
                            default_model=cfg["models"].get("writer") or None)
-        work = work_override or Work(friday, jdir, ctx, reports_dir=reports_dir, cfg=cfg, shadow=use_shadow)
+        work = work_override or Work(friday, jdir, ctx, reports_dir=effective_reports, cfg=cfg, shadow=use_shadow)
         stages = ap.build_stages(
             work, desks=ap.DESKS, min_desks=int(cfg["autopilot"]["min_desks"]),
             videos=bool(cfg["video"]["enabled"]) or use_shadow,
@@ -1118,7 +1322,7 @@ def tick(*, asof: date | None = None, shadow: bool | None = None,
         if adopt_stage:
             runner.adopt(adopt_stage)
             return {"status": "adopted", "week": week, "stage": adopt_stage}
-        jobs.write_status(job_id, id=job_id, agent="agy", kind="autopilot", week=week,
+        jobs.write_status(job_id, id=job_id, agent="agy", kind="autopilot", shadow=use_shadow, week=week,
                           asof=friday.isoformat(), state="running", phase="ticking", pid=os.getpid(),
                           created_ts=jdir.stat().st_ctime)
         out = runner.run()
@@ -1127,9 +1331,14 @@ def tick(*, asof: date | None = None, shadow: bool | None = None,
             _restore_public_backup(jdir, wdir)
         for key, subj, body in ap.alerts(week, out, videos=bool(cfg["video"]["enabled"]) and not use_shadow):
             _send_alert(key, subj, body, job_dir=jdir, shadow=use_shadow)
-        state = "done" if ("publish" in out.done and (not cfg["video"]["enabled"] or out.finished(stages, "video"))) else (
-            "failed" if "publish" in out.gone else "waiting"
-        )
+        if "publish" in out.gone:
+            state = "failed"
+        elif out.waiting:
+            state = "waiting"
+        elif "publish" in out.done:
+            state = "done"
+        else:
+            state = "waiting" if any(s.id not in out.done and s.id not in out.gone for s in stages) else "failed"
         jobs.write_status(job_id, state=state, phase=state,
                           resume_after=out.resume_after.isoformat() if out.resume_after else None)
         return {"status": state, "week": week, "job_id": job_id, "done": len(out.done),

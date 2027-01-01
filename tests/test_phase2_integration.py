@@ -117,7 +117,15 @@ def test_work_class_with_fake_agent_restores_non_video_keys_and_keeps_receipt(tm
             elif label.startswith("rates:board"):
                 # Deliberately tamper with thesis_headline alongside adding video block.
                 tampered = _desk_doc("2026-W48", "rates", "TAMPERED")
-                tampered["video"] = {"beats": [{"id": "b1", "spoken_text": "Rates held steady."}]}
+                tampered["video"] = {
+                    "selected_title": "Why Rates Held",
+                    "beats": [{
+                        "id": "b1",
+                        "speaker": "narrator",
+                        "display_text": "Rates held steady.",
+                        "spoken_text": "Rates held steady.",
+                    }],
+                }
                 (wdir / "desks" / "rates.json").write_text(json.dumps(tampered), encoding="utf-8")
                 sb = {
                     "schema_version": "4.0", "desk_id": "rates", "week": "2026-W48", "fps": 24,
@@ -131,7 +139,7 @@ def test_work_class_with_fake_agent_restores_non_video_keys_and_keeps_receipt(tm
                 sb_path.write_text(json.dumps(sb), encoding="utf-8")
             return AgentResult(ok=True, reason="ok", conversation_id="c1")
 
-    def fake_run_mr(args, timeout_s=1800):
+    def fake_run_mr(args, timeout_s=1800, **_kw):
         if args[0] == "fetch":
             wdir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(sample_w48 / "snapshot.json", wdir / "snapshot.json")
@@ -154,7 +162,13 @@ def test_work_class_with_fake_agent_restores_non_video_keys_and_keeps_receipt(tm
                  "edition_editor.md", "storyboard_architect.md", "style_guide.md"):
         (pdir / name).write_text("prompt {WEEK} {ASOF} {DESK}", encoding="utf-8")
     monkeypatch.setattr(ar, "PROMPTS", pdir)
-    monkeypatch.setattr(ar.render, "render_public_site", lambda _r, _t, out, _p: (out.mkdir(parents=True, exist_ok=True), (out / "2026-W48").mkdir(exist_ok=True), (out / "2026-W48" / "dashboard.html").write_text("ok")))
+    def _fake_render(_r, _t, out, _p):
+        (out / "2026-W48").mkdir(parents=True, exist_ok=True)
+        (out / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+        (out / "2026-W48" / "dashboard.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+        (out / "2026-W48" / "regime.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+
+    monkeypatch.setattr(ar.render, "render_public_site", _fake_render)
 
     ctx = FakeCtx()
     work = ar.Work(date(2026, 11, 27), jdir, ctx, reports_dir=reports, shadow=True, desks=("rates",))

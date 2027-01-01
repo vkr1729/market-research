@@ -16,18 +16,18 @@ MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|a
 # Digits that are names, dates or lengths of time rather than market figures.
 NOT_FIGURES = tuple(re.compile(p, re.I) for p in (
     r"\b\d{4}-\d{2}(?:-\d{2}|\b)", r"\b\d{4}-W\d{1,2}\b",
-    rf"\b{MONTH}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:\s*(?:[–-]|,|and|to)\s*\d{{1,2}}\b(?!\s*(?:%|bp|[.,]\d)))*(?:,?\s+\d{{4}})?\b",
+    rf"\b{MONTH}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?!\s*(?:%|bp|percent\b|[.,]\d))(?:\s*(?:[–-]|,|and|to)\s*\d{{1,2}}\b(?!\s*(?:%|bp|percent\b|[.,]\d)))*(?:,?\s+\d{{4}})?\b",
     rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{MONTH}\b", r"(?<!\w)['’]\d{2}\b",
     r"\b(?:S&P|Nasdaq|Nifty|Russell|FTSE|Nikkei|Dow|CAC|STOXX|Euro Stoxx|ASX|CSI|DAX)(?:[- ]?(?:50|100|200|225|300|30|40|500|600|1000|2000|3000))\b",
     r"\bQ[1-4](?:\s+\d{4})?\b", r"\bH\.\d+(?:\.\d+)?\b", r"\bG-?(?:7|10|20)\b", r"\bSection\s+\d+\b", r"\bS\.\s*\d{3,5}\b",
-    r"\b\d+s\d+s(?:\d+s)?\b", r"\bp\d{1,2}\b", r"\b\d+[dwmy](?:\d+[dwmy])?\b",
+    r"\b\d+s\d+s(?:\d+s)?\b", r"\bp\d{1,2}\b", r"(?<![$€£₹.\d])\b\d+[dwmy](?:\d+[dwmy])?\b",
     r"\b\d+(?:\s*[–-]\s*\d+)?[\s-]+(?:trading\s+|calendar\s+|business\s+)?(?:days?|weeks?|months?|years?|quarters?|sessions?|hours?|minutes?)\b",
-    r"\b\d{1,2}:\d{2}\b", r"(?<![$€£₹\d,.])\b(?:19|20)\d{2}s?\b(?!\s*(?:%|bp|,\d))",
+    r"\b\d{1,2}:\d{2}\b", r"(?<![$€£₹\d,.])\b(?:19|20)\d{2}s?\b(?!\s*(?:%|bp|percent\b|,\d))",
 ))
 FIGURE = re.compile(
-    r"(?P<sign>[+−-]?)(?P<cur>[$€£₹]?)(?P<num>\d+(?:,\d{3})*(?:\.\d+)?)"
-    r"(?:\s?(?P<unit>%|bps?\b|basis points?\b|percentage points?\b|points?\b|pp\b|x\b|×|σ|tn\b|bn\b|trillion\b|billion\b|million\b|[TBMK]\b|(?:st|nd|rd|th)\b))?", re.I)
-UNITS = {"bps": "bp", "basis point": "bp", "basis points": "bp", "percentage point": "pp", "percentage points": "pp", "point": "pt",
+    r"(?P<sign>[+−-]?)(?P<cur>[$€£₹]?)(?P<num>(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+))"
+    r"(?:\s?(?P<unit>%|percent\b|bps?\b|basis points?\b|percentage points?\b|points?\b|pp\b|x\b|×|σ|tn\b|bn\b|trillion\b|billion\b|million\b|[TBMK]\b|(?:st|nd|rd|th)\b))?", re.I)
+UNITS = {"percent": "%", "bps": "bp", "basis point": "bp", "basis points": "bp", "percentage point": "pp", "percentage points": "pp", "point": "pt",
          "points": "pt", "×": "x", "trillion": "T", "tn": "T", "billion": "B", "bn": "B", "million": "M", "st": "th", "nd": "th", "rd": "th"}
 DOWN = re.compile(r"\b(?:fell|fall(?:s|en|ing)?|down|lower|drop(?:s|ped)?|lost|los(?:es|ing)|declin\w+|slid|slipp?ed|shed|eased|narrow\w*|tighten\w*|"
                   r"below|under|drain\w*|shrank|cut|off|cheaper|weaken\w*|trail\w*|lagg\w*)\b", re.I)
@@ -55,7 +55,7 @@ def figures(text: str) -> list[Figure]:
     for m in FIGURE.finditer(masked):
         start, before = m.start(), masked[m.start() - 1] if m.start() else " "
         sign = m["sign"]
-        if sign and (before.isalnum() or before in "%)"):  # "4.00-4.25%": a range, not a minus
+        if sign and (before.isalnum() or before in "%)\x00"):  # "4.00-4.25%" or masked "April 10-12%"
             sign, start = "", start + 1
         elif not sign and (before.isalpha() or before in ".,"):
             continue
@@ -145,7 +145,9 @@ def compare(fig: Figure, claim: dict, text: str, lookup: Callable[[str], Any]) -
         way = min(near)[1] if near else 0
         if actual < 0 and way == 0:
             doubts.append(f"{fig.text!r}: the data is negative ({actual:+.{fig.decimals}f}) but the text does not say so")
-        elif way and (actual < 0) != (way < 0) and calc.get("op") != "value" or way > 0 > actual:
+        elif way and (actual < 0) != (way < 0) and (
+            calc.get("op") != "value" or any(re.search(r"\.(?:chg_|from_)", r) for r in (calc.get("args") or []))
+        ) or way > 0 > actual:
             doubts.append(f"{fig.text!r}: the wording may point the wrong way, data gives {actual:+.{fig.decimals}f}")
     units = {u for r in calc.get("args") or [] if (u := natural_unit(r, lookup))} if calc.get("op") == "value" else set()
     if units and calc.get("scale", 1) == 1 and fig.unit not in units:
@@ -170,7 +172,11 @@ def audit(desk: dict, evidence: dict, lookup: Callable[[str], Any]) -> tuple[lis
         text, inside = texts[where], [f for f in figures(texts[where]) if at[0] <= f.start and f.end <= at[1]]
         if kind == "cause":
             news = [s for s in c.get("support") or [] if by_id.get(s, {}).get("kind") in ("news", "news_figure")]
-            sentence = next((s for s in re.split(r"(?<=[.!?])\s+", text) if c["span"] in s), text)
+            sentence = next(
+                (m.group(0) for m in re.finditer(r"[^.!?]+(?:[.!?](?!\s)[^.!?]*)*[.!?]?", text)
+                 if m.start() <= at[0] and at[1] <= m.end()),
+                text,
+            )
             if c.get("strength") == "reported" and not news:
                 errors.append(f"{cid}: a reported cause needs a supporting news claim")
             elif c.get("strength") == "inferred" and not HEDGE.search(sentence):
@@ -218,20 +224,33 @@ def annotate(text: str, where: str, desk_id: str, claims: list[dict], clean: Cal
     for c in claims:
         if c.get("where") == where and c.get("kind") in ("figure", "news", "news_figure") and (at := locate(text, c)):
             marks.append((*at, c))
-    out, pos, pops = [], 0, []
+    from urllib.parse import urlsplit
+    out, pos, pops, used_pids = [], 0, [], set()
     for a, b, c in sorted(marks, key=lambda m: m[:2]):
         if a < pos:
             continue
         out.append(escape(clean(text[pos:a])))
         label = escape(clean(text[a:b]))
         if c["kind"] == "figure":
-            pid = re.sub(r"[^a-z0-9-]", "-", f"ev-{desk_id}-{c.get('id')}".lower())
+            base_pid = re.sub(r"[^a-z0-9-]", "-", f"ev-{desk_id}-{c.get('id')}".lower())
+            pid, n = base_pid, 2
+            while pid in used_pids:
+                pid = f"{base_pid}-{n}"
+                n += 1
+            used_pids.add(pid)
             out.append(f'<button type="button" class="ev" popovertarget="{pid}">{label}</button>')
             note_txt = escape(str(c.get("note") or "From this week's data."))
             pops.append(f'<span popover id="{pid}" class="ev-pop">{note_txt}</span>')
-        elif str(c.get("url") or "").startswith("https://"):
-            tip = escape(f"{c.get('source_name')}, {c.get('published')}", quote=True)
-            out.append(f'<a class="ev-link" href="{escape(c["url"], quote=True)}" title="{tip}" rel="noopener noreferrer">{label}</a>')
+        elif (u := str(c.get("url") or "")) and u.startswith("https://") and not any(ord(ch) < 33 or ord(ch) == 127 for ch in u):
+            try:
+                host = urlsplit(u).hostname
+            except ValueError:
+                host = None
+            if host:
+                tip = escape(f"{c.get('source_name')}, {c.get('published')}", quote=True)
+                out.append(f'<a class="ev-link" href="{escape(u, quote=True)}" title="{tip}" rel="noopener noreferrer">{label}</a>')
+            else:
+                out.append(label)
         else:
             out.append(label)
         pos = b

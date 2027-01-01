@@ -21,9 +21,12 @@ def tokens(text: str) -> list[str]:
     # Collapse Whisper's spaced punctuation inside numbers (e.g. "1 .8 %", "7 ,431", "18 .65").
     text = re.sub(r"(\d)\s+([.,])\s*(\d)", r"\1\2\3", text)
     text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+    # Preserve leading minus signs attached to numbers so sign flips are caught (not ranges like 10%-12%).
+    text = re.sub(r"(?<![a-z0-9%)])-(?=\$?\d)", "minus ", text)
     text = re.sub(r"\$\s?(\d+(?:\.\d+)?)\s*(k|m|bn|b|tn|t|thousand|million|billion|trillion)?\b",
                   lambda m: f"{m[1]} {SUFFIX.get(m[2], m[2] or '')} dollars", text)
     text = re.sub(r"(\d)\s?(%|bps?\b|bn\b|tn\b|[kmbt]\b)", lambda m: f"{m[1]} {SUFFIX[m[2]]}", text)
+    text = re.sub(r"\bbps?\b", "basis points", text)
     words = re.findall(r"\d+(?:\.\d+)?(?:st|nd|rd|th)?|[a-z]+(?:'[a-z]+)?", text.replace("-", " "))
     out: list[str] = []
     i = 0
@@ -64,22 +67,39 @@ def _small(words: list[str], i: int) -> tuple[float, int] | None:
 
 def _number(words: list[str], i: int) -> tuple[float, int] | None:
     first = _small(words, i)
-    if first is None or (words[i] in ("second", "first") and i and words[i - 1] in ("the", "a")):
+    if first is None:
+        return None
+    if words[i] in ("second", "first") and i and words[i - 1] in ("the", "a"):
         return None  # "the first", "a second": ordinary words
     value, i = first
-    if words[i: i + 1] == ["point"] and i + 1 < len(words) and words[i + 1] in ONES:
+    if words[i: i + 1] == ["point"] and i + 1 < len(words) and (words[i + 1] in ONES or words[i + 1] in TENS):
         digits, i = "", i + 1
         while i < len(words) and (words[i] in ONES or words[i] in TENS):
             part = _small(words, i)
             digits, i = digits + f"{part[0]:g}", part[1]
-        value = float(f"{value:g}.{digits}")
+        if value == int(value):
+            value = value + float(f"0.{digits}")
     elif value in (19, 20) and (pair := _small(words, i)) and 10 <= pair[0] < 100:  # "twenty twenty six"
         return value * 100 + pair[0], pair[1]
     if i < len(words) and words[i] in BIG:
-        value, i = value * BIG[words[i]], i + 1
-        rest = _small(words, i + 1 if words[i: i + 1] == ["and"] else i)
-        if rest and rest[0] < 1000 and value % 1000 == 0 and words[i - 1] == "thousand":
-            value, i = value + rest[0], rest[1]
+        mult = BIG[words[i]]
+        value, i = value * mult, i + 1
+        if words[i: i + 1] == ["point"] and i + 1 < len(words) and (words[i + 1] in ONES or words[i + 1] in TENS):
+            digits, i = "", i + 1
+            while i < len(words) and (words[i] in ONES or words[i] in TENS):
+                part = _small(words, i)
+                digits, i = digits + f"{part[0]:g}", part[1]
+            if value == int(value):
+                value = value + float(f"0.{digits}")
+        else:
+            rest = _small(words, i + 1 if words[i: i + 1] == ["and"] else i)
+            if rest and rest[0] < 1000:
+                if i < len(words) and rest[1] < len(words) and words[rest[1]] in BIG and BIG[words[rest[1]]] < mult:
+                    sub, j = _number(words, i + 1 if words[i: i + 1] == ["and"] else i)  # type: ignore[misc]
+                    if sub < mult:
+                        value, i = value + sub, j
+                elif mult == 1000:
+                    value, i = value + rest[0], rest[1]
     return value, i
 
 

@@ -483,8 +483,8 @@ def build_context_pack(snapshot: dict[str, Any], desk_id: str) -> dict[str, Any]
     try:
         from ..traps import data_traps
         traps_list = data_traps(snapshot) if asof_str else []
-    except (ValueError, KeyError, TypeError):
-        traps_list = []
+    except (ValueError, KeyError, TypeError) as exc:
+        traps_list = [f"data_traps unavailable: {type(exc).__name__}"]
     base: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "week": str(snapshot.get("week") or ""),

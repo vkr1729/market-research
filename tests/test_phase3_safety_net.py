@@ -105,7 +105,10 @@ def test_browser_check_drops_bad_desk_stops_homepage_and_warns_outside(tmp_path)
 
     res2 = ar._check_browser(jdir, reports, site, w, checker=desk_fault_checker, re_render=re_render)
     assert res2["ok"] is True and res2["dropped"] == ["rates"]
-    assert (jdir / "left_out" / "rates.json").is_file()
+    # Upstream desk JSON stays intact; dropped desks are recorded in preflight/result.json only.
+    assert (reports / w / "desks" / "rates.json").is_file()
+    saved_pf = json.loads((jdir / "preflight" / "result.json").read_text(encoding="utf-8"))
+    assert saved_pf["dropped"] == ["rates"]
 
     # 3. Homepage fault stops edition.
     with pytest.raises(StageError, match="browser faults"):
@@ -124,7 +127,7 @@ def test_publish_refuses_tampered_site_hash(tmp_path, monkeypatch):
     (site / "2026-W48" / "dashboard.html").write_text("clean", encoding="utf-8")
     (jdir / "preflight").mkdir(parents=True)
     (jdir / "preflight" / "result.json").write_text(json.dumps({"ok": True, "site_hash": "stale"}), encoding="utf-8")
-    monkeypatch.setattr(ar.check_mod, "publish_blockers", lambda _w, strict=True: [])
+    monkeypatch.setattr(ar.check_mod, "publish_blockers", lambda _w, strict=True, **_kw: [])
     work = ar.Work(date(2026, 11, 27), jdir, None, reports_dir=reports, shadow=False)  # type: ignore[arg-type]
     with pytest.raises(StageError, match="changed after browser preflight"):
         work.do("publish", None)

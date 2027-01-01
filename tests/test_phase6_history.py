@@ -15,15 +15,18 @@ TEMPLATES = ROOT / "src" / "market_research" / "templates"
 
 
 def test_monthly_full_download_replaces_cache(tmp_path: Path) -> None:
+    from market_research import history_setups
+
     calls: list[tuple[str, str]] = []
+    all_syms = tuple(history_setups.SYMBOLS)
 
     def _fake_fetch(_insts, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
         calls.append((start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")))
         if start.year == 1985:
             idx = pd.to_datetime(["2026-11-20", "2026-12-18"])
-            return pd.DataFrame({"spx": [100.0, 110.0]}, index=idx)
+            return pd.DataFrame({k: [100.0, 110.0] for k in all_syms}, index=idx)
         idx = pd.to_datetime(["2026-12-24"])
-        return pd.DataFrame({"spx": [112.0]}, index=idx)
+        return pd.DataFrame({k: [112.0] for k in all_syms}, index=idx)
 
     cache = tmp_path / "history"
     # First run (Dec 2026): full download from 1985.

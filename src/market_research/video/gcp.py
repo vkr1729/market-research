@@ -99,6 +99,22 @@ def _month_key(ts: datetime | None = None) -> str:
     return billing_month(datetime.now(timezone.utc) if ts is None else ts)
 
 
+def _row_billing_month(row: dict[str, Any]) -> str:
+    explicit = row.get("billing_month")
+    if isinstance(explicit, str) and len(explicit) == 7:
+        return explicit
+    raw_ts = str(row.get("ts", "")).strip()
+    if raw_ts:
+        try:
+            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return billing_month(dt)
+        except ValueError:
+            pass
+    return raw_ts[:7]
+
+
 def _sum_month_rows(
     lines: list[str],
     profile_name: str,
@@ -119,7 +135,7 @@ def _sum_month_rows(
         if not isinstance(row, dict):
             _log.warning("Skipping non-object JSONL row %d in %s", lineno, ledger_path)
             continue
-        if row.get("profile") != profile_name or not str(row.get("ts", "")).startswith(target_month):
+        if row.get("profile") != profile_name or _row_billing_month(row) != target_month:
             continue
         row_cur = str(row.get("currency", "")).upper()
         if want_cur is not None and row_cur != want_cur:
@@ -143,12 +159,18 @@ def resolve_ledger_path(raw: str | Path) -> Path:
 
 
 def check_ledger_health(ledger_path: Path) -> list[str]:
-    """Inspect ledger without raising: report missing file or corrupt JSONL lines."""
+    """Inspect ledger under `LOCK_SH` without raising: report missing file or corrupt JSONL lines."""
     if not ledger_path.exists():
         return [f"usage ledger missing: {ledger_path}"]
     bad = 0
     try:
-        for raw in ledger_path.read_text(encoding="utf-8").splitlines():
+        with ledger_path.open("r", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
+            try:
+                lines = fh.readlines()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        for raw in lines:
             s = raw.strip()
             if not s:
                 continue
@@ -258,6 +280,7 @@ def reserve_usage(
             rid = uuid.uuid4().hex[:16]
             entry = {
                 "ts": ts_str,
+                "billing_month": target_month,
                 "profile": profile.name,
                 "currency": profile.currency,
                 "week": week or "",
@@ -332,6 +355,7 @@ def record_usage(
     dt = datetime.now(timezone.utc) if ts is None else ts
     entry = {
         "ts": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "billing_month": _month_key(dt),
         "profile": profile.name,
         "currency": profile.currency,
         "week": week or "",
@@ -555,6 +579,13 @@ class VertexClientPool:
             if not math.isfinite(profile_cost) or profile_cost < 0:
                 raise ValueError(f"Invalid estimated cost {profile_cost!r} for profile {profile.name!r}")
 
+            try:
+                client = self._factory(profile, location)
+            except Exception as exc:  # noqa: BLE001 — fail over without charging ledger before HTTP call
+                if is_failover_error(exc):
+                    errors.append(f"{profile.name}: {type(exc).__name__}: {exc}")
+                    continue
+                raise
             rid, spent = reserve_usage(
                 self.ledger_path,
                 profile=profile,
@@ -573,21 +604,25 @@ class VertexClientPool:
                 )
                 continue
             try:
-                client = self._factory(profile, location)
-                result = with_retry(lambda c=client, p=profile: fn(c, p), time.sleep)
+                result = with_retry(
+                    lambda c=client, p=profile: fn(c, p),
+                    time.sleep,
+                    should_retry=lambda exc: not is_failover_error(exc),
+                )
             except Exception as exc:  # noqa: BLE001 — inspect typed/message billing errors for failover
                 # A timeout may still be billed, so its cost stays on the books. A rejected call costs nothing.
-                finalize_reservation(self.ledger_path, rid, commit=not (surely_unbilled(exc) or is_failover_error(exc)))
+                finalize_reservation(self.ledger_path, rid, commit=not surely_unbilled(exc))
                 if is_failover_error(exc):
                     errors.append(f"{profile.name}: {type(exc).__name__}: {exc}")
                     continue
                 raise
             finalize_reservation(self.ledger_path, rid, commit=True)
+            alert_month = month or _month_key()
             if self._on_alert is not None:
                 levels = self._alert_levels.get(profile.currency.upper(), [])
                 for lvl in crossed(spent, spent + profile_cost, levels):
                     self._on_alert(
-                        f"spend:{_month_key()}:{profile.name}:{lvl:.2f}",
+                        f"spend:{alert_month}:{profile.name}:{lvl:.2f}",
                         f"Monthly voice spend on {profile.name} crossed {lvl:.2f} {profile.currency} "
                         f"(now ~{spent + profile_cost:.2f} {profile.currency}). Videos continue uninterrupted.",
                     )

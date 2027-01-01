@@ -226,10 +226,10 @@ def test_check_desk_links_statuses_and_cache(tmp_path: Path, monkeypatch: pytest
     assert any(e.startswith("priv: link check refused") for e in errs)
     assert (wdir / "evidence" / "equities.links.json").is_file()
 
-    # Second run inside 1-day TTL hits cache and makes zero HTTP calls.
+    # Second run inside 1-day TTL caches terminal verdicts (verified/dead/quote_missing) and retries transient 403.
     calls.clear()
     errs2, warns2 = desks.check_desk_links(wdir, "equities", get=_fake_get)
-    assert calls == []
+    assert calls == ["https://b.example/2"]
     assert errs2 == errs and warns2 == warns
 
 

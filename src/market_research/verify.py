@@ -164,6 +164,9 @@ def git_changes(root: Path = ROOT) -> list[tuple[str, str]]:
         status = raw_status.strip()
         path = rec[3:]
         if raw_status[0] in ("R", "C") or raw_status[1] in ("R", "C"):
+            src_path = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if src_path and (raw_status[0] == "R" or raw_status[1] == "R"):
+                changes.append(("D", src_path))
             i += 2
         else:
             i += 1
@@ -243,8 +246,9 @@ def classify(changes: list[tuple[str, str]], week: str | None, pulse: str | None
                 else:
                     res["warnings"].append(f"{tag} — generated file of another week")
             elif f in WEEK_STORY:
-                (res["ok"] if w == week else res["warnings"]).append(
-                    tag if w == week else f"{tag} — story file of another week")
+                ok = week is None or w == week
+                (res["ok"] if ok else res["warnings"]).append(
+                    tag if ok else f"{tag} — story file of another week")
             else:
                 res["errors"].append(f"{tag} — unexpected file in a week folder")
             continue

@@ -4,8 +4,9 @@
   const shown = (el) => !el.closest("details:not([open]), [hidden], [popover]") && el.getClientRects().length > 0;
   const name = (el) => el.id || el.closest("[id]")?.id || (typeof el.className === "string" ? el.className : el.className?.baseVal) || el.tagName;
 
-  for (const g of document.querySelectorAll(".plotly-graph-div, .js-plotly-plot")) {
+  for (const g of document.querySelectorAll(".plotly-graph-div, .js-plotly-plot, [data-fig]")) {
     if (!shown(g)) continue;
+    if (g.hasAttribute("data-fig") && g.querySelector(".plotly-graph-div, .js-plotly-plot")) continue;
     const marks = ".scatterlayer path.js-line, .scatterlayer .point, .barlayer .point, .waterfalllayer path, .heatmaplayer image, .pielayer path, .boxlayer path, .indicatorlayer *";
     if (!g.querySelector(marks)) add("empty chart", name(g));
   }
@@ -14,14 +15,15 @@
   const wide = document.documentElement.scrollWidth - document.documentElement.clientWidth;
   if (wide > 1) add("sideways scrolling", `${wide}px too wide`);
   for (const a of document.querySelectorAll('a[href^="#"]')) {
-    const id = decodeURIComponent(a.getAttribute("href").slice(1));
+    let id = "";
+    try { id = decodeURIComponent(a.getAttribute("href").slice(1)); } catch { continue; }
     if (id && !document.getElementById(id) && !document.getElementsByName(id).length) add("dead section link", `#${id}`);
   }
   for (const el of document.querySelectorAll("body *:not(script):not(style):not(noscript)")) {
     const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join(" ").trim();
-    if (own && shown(el) && (/^(none|nan|null|undefined)$/i.test(own) || /\bundefined\b|\bNaN\b|\{\{|\}\}|\{%|\[object /.test(own))) add("raw value shown", own);
+    if (own && shown(el) && (/^(NaN|null|undefined)$/.test(own) || /\bNaN\b|\{\{|\}\}|\{%|\[object /.test(own))) add("raw value shown", own);
   }
-  for (const svg of document.querySelectorAll("figure svg")) {
+  for (const svg of document.querySelectorAll('figure svg, .schematic-section svg, svg[role="img"]')) {
     if (!shown(svg) || svg.closest(".js-plotly-plot")) continue;
     const frame = svg.getBoundingClientRect();
     const texts = [...svg.querySelectorAll("text")].filter((t) => t.textContent.trim())

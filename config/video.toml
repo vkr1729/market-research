@@ -119,14 +119,13 @@ ledger_path = "~/.local/state/market_research/usage_ledger.jsonl"
 tts_cache_dir = ".cache/video_assets/tts"
 veo_cache_dir = ".cache/video_assets/veo"
 backdrop_cache_dir = ".cache/video_assets/backdrops"
+playlist_registry_path = ".cache/video_assets/youtube_playlists.json"
 
 [youtube]
 category_id = "27"
 default_privacy = "public"
 contains_synthetic_media = true
 dashboard_url = "https://weekly-market-dashboard.vercel.app"
-client_secret_file = ""
-token_file = ""
 
 # Account IDs, monthly amounts, and credential paths live in gitignored config/video.local.toml
 # (see config/video.local.example.toml). Spending is reported, not capped.

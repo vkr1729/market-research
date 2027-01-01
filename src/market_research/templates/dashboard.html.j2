@@ -210,7 +210,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
         {% set spx = by_key.get('spx') %}
         {% set vix = by_key.get('vix') %}
         {% if spx or vix %}
-        {% set eq_tone = 'pos' if (spx and spx.chg_1w is not none and spx.chg_1w > 0) else ('neg' if (spx and spx.chg_1w is not none and spx.chg_1w < 0) else 'mid') %}
+        {% set eq_tone = 'pos' if (spx and spx.chg_1w is defined and spx.chg_1w is not none and spx.chg_1w > 0) else ('neg' if (spx and spx.chg_1w is defined and spx.chg_1w is not none and spx.chg_1w < 0) else 'mid') %}
         <div class="scard s-{{ eq_tone }}">
           <div>
             <div class="sk"><span class="pip {{ eq_tone }}"></span>Equities / Vol</div>

@@ -5,4 +5,5 @@ Description=Health check before the weekly edition
 Type=oneshot
 WorkingDirectory=@ROOT@
 Environment=MR_UNATTENDED=1
+Environment=PATH=@PATH@
 ExecStart=@UV@ run mr doctor --mail-problems

@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
 import math
 import os
 import posixpath
 import re
 import shutil
-import socket
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -24,7 +22,7 @@ from . import analytics, jobs as jobs_mod, metrics, render, sources, verify
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIVERSE = ROOT / "config" / "universe.toml"
-REPORTS = ROOT / "reports"
+REPORTS = Path(os.environ["MR_REPORTS_DIR"]).resolve() if os.environ.get("MR_REPORTS_DIR") else ROOT / "reports"
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 PLAYBOOK = ROOT / "content" / "playbook.md"
 HISTORY_DAYS = 760  # ~2 years: 1Y change + 52-week z-score lookback + 2y charts
@@ -130,22 +128,56 @@ def _load_history_daily(
     except (OSError, json.JSONDecodeError):
         meta = {}
     do_full = (not csv_path.is_file()) or meta.get("last_full_month") != cur_month
-    start = pd.Timestamp("1985-01-01") if do_full else (asof - pd.Timedelta(days=45))
     insts = [
         sources.Instrument(key=k, label=k, symbol=sym, source="yf", group="history", unit="price")
         for k, sym in history_setups.SYMBOLS.items()
     ]
     fetch_fn = fetcher or sources.fetch_yahoo
+    cached: pd.DataFrame | None = None
+    if not do_full:
+        try:
+            cached = pd.read_csv(csv_path, index_col=0, parse_dates=True)
+        except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError, ValueError):
+            do_full = True
+    start = pd.Timestamp("1985-01-01") if do_full else (asof - pd.Timedelta(days=45))
     fresh = fetch_fn(insts, start, asof)
     if do_full:
-        merged = fresh.sort_index()
-        meta["last_full_month"] = cur_month
+        existing: pd.DataFrame | None = None
+        if csv_path.is_file():
+            try:
+                existing = pd.read_csv(csv_path, index_col=0, parse_dates=True).sort_index()
+            except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError, ValueError):
+                existing = None
+        prev_month = str(meta.get("last_full_month") or "")
+        if fresh is not None and not fresh.empty and any(
+            k in fresh.columns and fresh[k].notna().any() for k in history_setups.SYMBOLS
+        ):
+            fresh_sorted = fresh.sort_index()
+            all_present = all(k in fresh_sorted.columns and fresh_sorted[k].notna().any() for k in history_setups.SYMBOLS)
+            if existing is not None and not existing.empty:
+                if all_present:
+                    newer = existing.loc[existing.index > asof]
+                    merged = pd.concat([fresh_sorted, newer]).sort_index() if not newer.empty else fresh_sorted
+                    merged = merged[~merged.index.duplicated(keep="first")]
+                else:
+                    merged = fresh_sorted.combine_first(existing).sort_index()
+            else:
+                merged = fresh_sorted
+            if all_present and cur_month >= prev_month:
+                meta["last_full_month"] = cur_month
+        elif existing is not None:
+            # Keep existing cache intact when a monthly full fetch returns empty/outage data.
+            merged = existing
+        else:
+            merged = pd.DataFrame()
     else:
-        cached = pd.read_csv(csv_path, index_col=0, parse_dates=True)
+        assert cached is not None
         merged = fresh.combine_first(cached).sort_index()
-    merged = merged.loc[merged.index <= asof]
-    _write_atomic(csv_path, merged.to_csv(index_label="date"))
-    _write_atomic(meta_path, json.dumps(meta, indent=1))
+    if not merged.empty:
+        # Never truncate rows newer than `asof` out of the shared cache on backfill runs.
+        _write_atomic(csv_path, merged.to_csv(index_label="date"))
+        _write_atomic(meta_path, json.dumps(meta, indent=1))
+        return merged.loc[merged.index <= asof]
     return merged
 
 
@@ -169,24 +201,39 @@ def _fetch_history_context(
             if key not in weekly_df.columns:
                 continue
             col = weekly_df[key].dropna()
-            weekly_series[key] = [(idx.strftime("%Y-%m-%d"), float(val)) for idx, val in col.items()]
+            if not col.empty:
+                weekly_series[key] = [(idx.strftime("%Y-%m-%d"), float(val)) for idx, val in col.items()]
     if isinstance(fred_liq, pd.DataFrame) and not fred_liq.empty:
-        col_map = {"WALCL": "walcl", "WDTGAL": "tga", "RRPONTSYD": "rrp", "walcl": "walcl", "tga": "tga", "rrp": "rrp"}
+        # fetch_fred_liquidity returns lowercase keys in USD millions; history_setups multiplies `rrp` by 1000.
+        col_specs = (
+            (("WALCL", "walcl"), "walcl", 1.0),
+            (("WDTGAL", "tga"), "tga", 1.0),
+            (("wdtgal",), "tga", 1.0),
+            (("RRPONTSYD", "rrp"), "rrp", 1.0),
+            (("wlrral",), "rrp", 1.0 / 1000.0),
+        )
         liq_w = fred_liq.loc[fred_liq.index <= asof].resample("W-FRI").last()
-        for src_col, dst_key in col_map.items():
-            if src_col in liq_w.columns and dst_key not in weekly_series:
-                s = liq_w[src_col].dropna()
-                if not s.empty:
-                    weekly_series[dst_key] = [(idx.strftime("%Y-%m-%d"), float(val)) for idx, val in s.items()]
+        for src_cols, dst_key, scale in col_specs:
+            if dst_key in weekly_series:
+                continue
+            for src_col in src_cols:
+                if src_col in liq_w.columns:
+                    s = liq_w[src_col].dropna()
+                    if not s.empty:
+                        weekly_series[dst_key] = [
+                            (idx.strftime("%Y-%m-%d"), float(val) * scale) for idx, val in s.items()
+                        ]
+                        break
     if not weekly_series:
         return {}
     weeks, aligned = history.align(weekly_series)
     if not weeks:
         return {}
     needed = set(history_setups.SYMBOLS)
-    if not needed <= set(aligned):
+    missing = sorted(needed - set(aligned))
+    if missing:
         if warnings is not None:
-            warnings.append("History context skipped: missing series " + ", ".join(sorted(needed - set(aligned))))
+            warnings.append("History context skipped: missing series " + ", ".join(missing))
         return {}
     return history_setups.build(weeks, aligned)
 
@@ -202,96 +249,98 @@ def _fetch_week_ahead(asof: pd.Timestamp, warnings: list[str]) -> tuple[dict, li
     cal_path = ROOT / "config" / "calendar.toml"
     cal_cfg = tomllib.loads(cal_path.read_text(encoding="utf-8")) if cal_path.is_file() else {}
     asof_d = asof.date()
-    session = requests.Session()
-    session.headers["User-Agent"] = "market-research/1.0"
+    with requests.Session() as session, requests.Session() as fred_session:
+        session.headers["User-Agent"] = "market-research/1.0"
+        # Keep requests' default User-Agent for FRED (sources.py note).
 
-    def _treasury(s: date, e: date) -> list[dict]:
-        r = session.get(f"{wa_mod.TREASURY}/upcoming?format=json", timeout=20)
-        r.raise_for_status()
-        rows = r.json()
-        out = wa_mod.treasury_upcoming(rows, s, e)
-        # Also include 10Y/20Y/30Y auctions within four weeks.
-        later = wa_mod.treasury_upcoming(rows, e + timedelta(days=1), s + timedelta(days=28))
-        out.extend(ev for ev in later if ev.get("importance", 0) >= 3)
-        return out
+        def _treasury(s: date, e: date) -> list[dict]:
+            r = session.get(f"{wa_mod.TREASURY}/upcoming?format=json", timeout=20)
+            r.raise_for_status()
+            rows = r.json()
+            out = wa_mod.treasury_upcoming(rows, s, e)
+            # Also include 10Y/20Y/30Y auctions within four weeks.
+            later = wa_mod.treasury_upcoming(rows, e + timedelta(days=1), s + timedelta(days=28))
+            out.extend(ev for ev in later if ev.get("importance", 0) >= 3)
+            return out
 
-    def _fed(s: date, e: date) -> list[dict]:
-        r = session.get(wa_mod.FED_CALENDAR, timeout=20)
-        r.raise_for_status()
-        return wa_mod.fed_calendar(r.content, s, e)
+        def _fed(s: date, e: date) -> list[dict]:
+            r = session.get(wa_mod.FED_CALENDAR, timeout=20)
+            r.raise_for_status()
+            return wa_mod.fed_calendar(r.content, s, e)
 
-    def _fomc(s: date, e: date) -> list[dict]:
-        r = session.get(wa_mod.FOMC_PAGE, timeout=20)
-        r.raise_for_status()
-        meetings = wa_mod.fomc_meetings(r.text, s.year)
-        cfg_dates = set(cal_cfg.get(f"fomc_{s.year}") or [])
-        live_dates = {m["end"] for m in meetings}
-        if cfg_dates and live_dates and cfg_dates != live_dates:
-            warnings.append(
-                f"FOMC calendar mismatch for {s.year}: config={sorted(cfg_dates)} vs fed={sorted(live_dates)}"
+        def _fomc(s: date, e: date) -> list[dict]:
+            r = session.get(wa_mod.FOMC_PAGE, timeout=20)
+            r.raise_for_status()
+            meetings = wa_mod.fomc_meetings(r.text, s.year)
+            target_year = s.year
+            upcoming = [m for m in meetings if date.fromisoformat(m["end"]) >= asof_d]
+            if not upcoming:
+                target_year = s.year + 1
+                meetings = wa_mod.fomc_meetings(r.text, target_year)
+                upcoming = [m for m in meetings if date.fromisoformat(m["end"]) >= asof_d]
+            cfg_dates = set(cal_cfg.get(f"fomc_{target_year}") or [])
+            live_dates = {m["end"] for m in meetings}
+            if cfg_dates and live_dates and cfg_dates != live_dates:
+                warnings.append(
+                    f"FOMC calendar mismatch for {target_year}: config={sorted(cfg_dates)} vs fed={sorted(live_dates)}"
+                )
+            out: list[dict] = []
+            if upcoming:
+                nxt = upcoming[0]
+                end_d = date.fromisoformat(nxt["end"])
+                out.append(wa_mod.event(
+                    "fomc",
+                    "FOMC policy decision" + (" (SEP)" if nxt.get("projections") else ""),
+                    end_d,
+                    wa_mod.clock("2:00 PM"),
+                    desk="rates",
+                    importance=3,
+                    source="Federal Reserve",
+                    url=wa_mod.FOMC_PAGE,
+                ))
+            return out
+
+        def _bea(s: date, e: date) -> list[dict]:
+            r = session.get(wa_mod.BEA_ICS, timeout=20)
+            r.raise_for_status()
+            return wa_mod.bea_events(r.text, s, e)
+
+        def _fred_dates(s: date, e: date) -> list[dict]:
+            key = os.getenv("FRED_API_KEY")
+            if not key:
+                return []
+            r = fred_session.get(
+                wa_mod.FRED_DATES,
+                params={
+                    "api_key": key,
+                    "file_type": "json",
+                    "include_release_dates_with_no_data": "true",
+                    "realtime_start": s.isoformat(),
+                    "realtime_end": e.isoformat(),
+                },
+                timeout=20,
             )
-        out: list[dict] = []
-        # Next upcoming FOMC meeting decision day.
-        upcoming = [m for m in meetings if date.fromisoformat(m["end"]) >= asof_d]
-        if not upcoming:
-            next_year_meetings = wa_mod.fomc_meetings(r.text, s.year + 1)
-            upcoming = [m for m in next_year_meetings if date.fromisoformat(m["end"]) >= asof_d]
-        if upcoming:
-            nxt = upcoming[0]
-            end_d = date.fromisoformat(nxt["end"])
-            out.append(wa_mod.event(
-                "fomc",
-                "FOMC policy decision" + (" (SEP)" if nxt.get("projections") else ""),
-                end_d,
-                wa_mod.clock("2:00 PM"),
-                desk="rates",
-                importance=3,
-                source="Federal Reserve",
-                url=wa_mod.FOMC_PAGE,
-            ))
-        return out
+            r.raise_for_status()
+            return wa_mod.fred_releases(r.json(), cal_cfg.get("release", []), s, e)
 
-    def _bea(s: date, e: date) -> list[dict]:
-        r = session.get(wa_mod.BEA_ICS, timeout=20)
-        r.raise_for_status()
-        return wa_mod.bea_events(r.text, s, e)
+        wa = wa_mod.build(asof_d, {
+            "fixed": wa_mod.fixed_dates,
+            "treasury": _treasury,
+            "fed": _fed,
+            "fomc": _fomc,
+            "bea": _bea,
+            "fred_dates": _fred_dates,
+        })
+        warnings.extend(wa.get("problems") or [])
 
-    def _fred_dates(s: date, e: date) -> list[dict]:
-        key = os.getenv("FRED_API_KEY")
-        if not key:
-            return []
-        r = session.get(
-            wa_mod.FRED_DATES,
-            params={
-                "api_key": key,
-                "file_type": "json",
-                "include_release_dates_with_no_data": "true",
-                "realtime_start": s.isoformat(),
-                "realtime_end": e.isoformat(),
-            },
-            timeout=20,
-        )
-        r.raise_for_status()
-        return wa_mod.fred_releases(r.json(), cal_cfg.get("release", []), s, e)
-
-    wa = wa_mod.build(asof_d, {
-        "fixed": wa_mod.fixed_dates,
-        "treasury": _treasury,
-        "fed": _fed,
-        "fomc": _fomc,
-        "bea": _bea,
-        "fred_dates": _fred_dates,
-    })
-    warnings.extend(wa.get("problems") or [])
-
-    results: list[dict] = []
-    try:
-        r = session.get(f"{wa_mod.TREASURY}/auctioned?format=json&days=10", timeout=20)
-        r.raise_for_status()
-        results = wa_mod.treasury_results(r.json(), asof_d - timedelta(days=7), asof_d)
-    except Exception as exc:  # noqa: BLE001 — optional source must never stop cmd_fetch
-        warnings.append(f"Treasury auction results unavailable ({type(exc).__name__})")
-    return wa, results
+        results: list[dict] = []
+        try:
+            r = session.get(f"{wa_mod.TREASURY}/auctioned?format=json&days=10", timeout=20)
+            r.raise_for_status()
+            results = wa_mod.treasury_results(r.json(), asof_d - timedelta(days=6), asof_d)
+        except Exception as exc:  # noqa: BLE001 — optional source must never stop cmd_fetch
+            warnings.append(f"Treasury auction results unavailable ({type(exc).__name__})")
+        return wa, results
 
 
 def cmd_fetch(asof: pd.Timestamp) -> Path:
@@ -532,36 +581,36 @@ GROUNDING_HOST = "vertexaisearch.cloud.google.com"
 AGENT_BLOCKED_COMMANDS = frozenset(jobs_mod.BLOCKED_MR_SUBCOMMANDS)
 
 
+def _make_spend_pool(cfg: Any, week: str) -> Any:
+    """Create a VertexClientPool wired to `config/autopilot.toml` spend alert levels."""
+    from . import autopilot_runner
+    from .video import gcp
+
+    acfg = autopilot_runner.load_config()
+    levels = [float(x) for x in (acfg["video"].get("alert_at_sgd") or [])]
+    is_shadow = acfg["autopilot"]["mode"] != "live"
+
+    def _on_alert(key: str, msg: str) -> None:
+        try:
+            autopilot_runner._send_alert(
+                key,
+                f"Voice spend alert ({week})",
+                msg,
+                job_dir=jobs_mod.JOBS,
+                shadow=is_shadow,
+            )
+        except Exception as exc:  # noqa: BLE001 — alerts must never interrupt synthesis
+            print(f"WARN  spend alert failed ({type(exc).__name__}): {msg}")
+
+    return gcp.VertexClientPool(
+        cfg,
+        alert_levels={"SGD": levels} if levels else {},
+        on_alert=_on_alert,
+    )
+
+
 def _has_control_chars(text: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
-
-
-def _is_safe_public_redirect(url: str) -> bool:
-    if not url or _has_control_chars(url):
-        return False
-    p = urlparse(url)
-    if p.scheme not in ("http", "https") or not p.hostname:
-        return False
-    host = p.hostname.lower()
-    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        try:
-            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except OSError:
-            return True  # allow offline tests or unresolved external hostnames; reject explicit private IPs below
-        for info in infos:
-            addr = info[4][0].split("%", 1)[0]
-            try:
-                resolved_ip = ipaddress.ip_address(addr)
-            except ValueError:
-                continue
-            if not resolved_ip.is_global:
-                return False
-        return True
-    return ip.is_global
 
 
 def cmd_resolve(urls: list[str]) -> None:
@@ -787,7 +836,7 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
         req_dur = getattr(args, "duration", None) if args is not None else None
         req_res = (getattr(args, "resolution", None) if args is not None else None) or "720p"
         use_model = req_model or (cfg.desk_episode.veo_model if is_desk else cfg.models.veo)
-        pool = gcp.VertexClientPool(cfg)
+        pool = _make_spend_pool(cfg, wd.name)
         pub_veo = video_root / "public" / "veo"
         for theme in themes:
             p = vassets.ensure_veo_clip(
@@ -894,10 +943,13 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
                 return 1
             print(f"Reusing TTS manifest: {_display_path(manifest_path)}")
         else:
+            from .video import gcp
+            pool = _make_spend_pool(cfg, wd.name) if gcp else None
             manifest = vtts.synthesize_script_turns(
                 script,
                 cfg,
                 vdir,
+                pool=pool,
                 max_calls=max_tts_calls,
                 desk_cfg=cfg.desk_episode if is_desk else None,
             )
@@ -1193,7 +1245,9 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
             print(f"ERROR Missing {_display_path(mp4)} for live upload (run `mr video-build` first).")
             return 1
 
-        thumb_png = vdir / "thumbnail.png"
+        thumb_png = vdir / "video_thumb.png"
+        if not thumb_png.exists():
+            thumb_png = vdir / "thumbnail.png"
         thumb_jpg = vdir / "video_thumb.jpg"
         max_thumb_bytes = 2 * 1024 * 1024
         thumb_path: Path | None = None

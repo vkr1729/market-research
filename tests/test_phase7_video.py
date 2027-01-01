@@ -188,7 +188,7 @@ def test_retakes_stop_at_max_takes(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     dv.mkdir(parents=True)
     calls = 0
 
-    def _fake_mr(args, timeout_s=1800):
+    def _fake_mr(args, timeout_s=1800, **_kw):
         nonlocal calls
         calls += 1
         (dv / "asr_qa.json").write_text(json.dumps({
@@ -200,7 +200,7 @@ def test_retakes_stop_at_max_takes(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(ar, "_run_mr", _fake_mr)
     work = ar.Work(datetime(2026, 12, 25).date(), tmp_path / "job", None, reports_dir=tmp_path, shadow=False)  # type: ignore[arg-type]
     info = ar._run_retakes(work, "equities", max_takes=3)
-    assert calls == 3
+    assert calls == 4  # 3 synthesis attempts + 1 rebuild restoring winning take 1
     assert info["retakes"] == 2
     saved = json.loads((dv / "takes.json").read_text(encoding="utf-8"))
     assert saved["b1:t0"] == 1  # kept first tied best take

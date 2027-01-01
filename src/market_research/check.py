@@ -396,7 +396,13 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
 DESKS_REQUIRED_FROM = "2026-W52"  # first six-desk edition; ISO labels sort correctly across years
 
 
-def publish_blockers(week_dir: Path, *, strict: bool) -> list[str]:
+def publish_blockers(
+    week_dir: Path,
+    *,
+    strict: bool,
+    min_desks: int | None = None,
+    excluded_desks: set[str] | tuple[str, ...] = (),
+) -> list[str]:
     """Reasons this week must not be public. `strict` applies today's full checks (newest week only)."""
     if not (week_dir / "narrative.md").exists():
         return ["narrative.md missing"]
@@ -407,10 +413,15 @@ def publish_blockers(week_dir: Path, *, strict: bool) -> list[str]:
     out = list(check_week(week_dir)[0]) if strict else []
     if not load_overview(week_dir):
         out.append("overview.json missing or invalid")
-    desks = load_desk_editions(week_dir)
-    absent = [d for d in DESK_IDS if d not in desks]
-    if absent:
-        out.append("desks missing: " + ", ".join(absent))
+    excluded = set(excluded_desks)
+    desks = {d: j for d, j in load_desk_editions(week_dir).items() if d not in excluded}
+    if min_desks is not None:
+        if len(desks) < min_desks:
+            out.append(f"only {len(desks)} desk(s) ready (need >= {min_desks})")
+    else:
+        absent = [d for d in DESK_IDS if d not in desks]
+        if absent:
+            out.append("desks missing: " + ", ".join(absent))
     stale = [d for d, j in desks.items() if j.get("week") and j["week"] != week_dir.name]
     if stale:
         out.append("desks from another week: " + ", ".join(stale))

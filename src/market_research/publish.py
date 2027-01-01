@@ -80,19 +80,22 @@ def build_site(
 def _clear_sso_protection(session: requests.Session, project_ref: str, params: dict[str, str]) -> bool:
     """Disable Vercel deployment/SSO protection on the read-only public project if enabled."""
     qref = quote(project_ref, safe="")
-    resp = session.get(f"{VERCEL_API}/v9/projects/{qref}", params=params, timeout=30)
-    if not resp.ok:
-        return False
-    proj = resp.json()
-    if proj.get("ssoProtection") is None:
-        return False
-    patch = session.patch(
-        f"{VERCEL_API}/v9/projects/{qref}",
-        params=params,
-        json={"ssoProtection": None},
-        timeout=30,
-    )
-    return patch.ok  # the site is already live; do not fail the run over this
+    try:
+        resp = session.get(f"{VERCEL_API}/v9/projects/{qref}", params=params, timeout=30)
+        if not resp.ok:
+            return False
+        proj = resp.json()
+        if proj.get("ssoProtection") is None:
+            return False
+        patch = session.patch(
+            f"{VERCEL_API}/v9/projects/{qref}",
+            params=params,
+            json={"ssoProtection": None},
+            timeout=30,
+        )
+        return patch.ok
+    except (requests.RequestException, ValueError):
+        return False  # the site is already live; do not fail the run over this
 
 
 def deploy_vercel(
@@ -210,21 +213,29 @@ def deploy_vercel(
         "latest_week": latest_week,
         "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    _write_json_atomic(state_path, state)
-    return state
+    _update_state(state_path, **state)
+    return load_publish_state(state_path)
 
 
 def _write_json_atomic(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp",
-                                     encoding="utf-8", delete=False) as tmp:
-        tmp.write(json.dumps(data, indent=2) + "\n")
-        tmp_path = Path(tmp.name)
-    os.replace(tmp_path, path)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp",
+                                         encoding="utf-8", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _update_state(path: Path, **kv) -> None:
-    _write_json_atomic(path, load_publish_state(path) | kv)
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    with _blocking_lock(lock_path):
+        _write_json_atomic(path, load_publish_state(path) | kv)
 
 
 def load_publish_state(state_path: Path = STATE_FILE) -> dict:
@@ -604,6 +615,17 @@ def wait_for_network(host: str = "api.vercel.com", port: int = 443, timeout_s: i
 
 
 @contextmanager
+def _blocking_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
 def _exclusive_lock(lock_path: Path):
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+") as f:
@@ -678,8 +700,14 @@ def auto_weekly(
 
         reusable_job = None
         if not force and (reports / week / "narrative.md").exists():
-            done_jobs = [j for j in jobs.list_jobs() if j.get("week") == week and j.get("state") == "done"]
-            if done_jobs and not check.check_week(reports / week)[0]:
+            orig_jobs_dir = jobs.JOBS
+            try:
+                if reports != REPORTS:
+                    jobs.JOBS = reports / ".jobs"
+                done_jobs = [j for j in jobs.list_jobs() if j.get("week") == week and j.get("state") == "done"]
+            finally:
+                jobs.JOBS = orig_jobs_dir
+            if done_jobs and not check.publish_blockers(reports / week, strict=True):
                 reusable_job = done_jobs[-1]["id"]
 
         if not wait_for_network():
