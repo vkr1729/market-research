@@ -54,7 +54,13 @@ Rendering & distribution
 ### Dual-Mode Storyboard & Video Studio (`v4.1`)
 - **Single-source SVG visuals:** All 7 universal scene archetypes (`video/src/scenes/*.tsx`) are pure React+SVG components with zero `remotion` imports. The exact same scene code renders animated Remotion video frames (`DeskStoryboard.tsx`) and static inline blog SVGs (`export_blog_svgs.tsx`), eliminating drift between video and article.
 - **Hook-first, uncapped natural runtime:** Dropped word/runtime caps (`0` = uncapped) so simple desks stay crisp (~2.5–3 min) while dense weeks (e.g., Equities) take as long as the storyline requires. Narration uses `gemini-3.8-flash-tts` (`Kore`, `en-IN`), aligned with `faster-whisper` (`spoken_words.json` for cue alignment, `words.json` for display captions), and normalized to `−14.0 LUFS`.
-- **Same-day `4 + 2` YouTube upload split:** Rather than pursuing an enterprise YouTube API quota-increase compliance audit, the 6 weekly videos upload across the daily `16:00 SGT` (midnight PT) `10,000`-unit quota reset (`4` + `2` + weekly playlist).
+- **Same-day `4 + 2` YouTube upload split (removed):** Originally split 6 uploads across midnight PT. Replaced on 1 January 2027 with direct uploads that enter `waiting` until 15 minutes after midnight PT whenever YouTube reports daily quota exhaustion.
+- **Autopilot & editorial decisions (1 January 2027):**
+  1. **Desks built unattended:** `mr autopilot` plans, writes, independently reviews, storyboards, exports SVGs, renders, browser-checks, and publishes all six desks via resumable stages (`stages.py`, `autopilot.py`, `autopilot_runner.py`).
+  2. **Four of six desks suffices:** If one or two desks fail review or browser preflight, the edition still publishes with the remaining clean desks (`min_desks = 4`).
+  3. **Spending reported, not capped:** Voice synthesis never shortens or stops a video for budget reasons; spending alerts fire once per level (`ALERT_EMAIL`, `mr budget`, `~/.local/state/market_research/usage_ledger.jsonl`). Free-trial credit continues after 27 March 2027 (no date check).
+  4. **History added as description:** `history_setups.py` describes past 13-week outcomes alongside the all-week base rate (13 quiet weeks per case, daily-to-weekly closes, `p < 0.05`). It never forecasts.
+  5. **Upload split removed:** Videos upload directly with L6 retries and `published.json` persisted immediately after insert; quota exhaustion pauses via `Waiting` until midnight PT + 15 min.
 - **Offloading editorial/storyboard reasoning from paid APIs:** Data ingestion, deterministic math, checks, SVG export, TTS, audio mixing, Remotion rendering, and YouTube upload run locally or on targeted GCP credits (`Cloud TTS` + evergreen `Veo 3.1` B-roll plates). Narrative synthesis and storyboarding run through interactive agent quotas rather than expensive per-video review API loops.
 
 ### Right-Sizing & Rollover Choices (`df517c7`)

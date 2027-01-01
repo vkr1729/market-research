@@ -156,6 +156,13 @@ class VideoConfig:
 def load_video_config(path: Path | None = None) -> VideoConfig:
     cfg_path = DEFAULT_CONFIG_PATH if path is None else path
     raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    local_path = cfg_path.with_name("video.local.toml")
+    if path is None and local_path.is_file():
+        local_raw = tomllib.loads(local_path.read_text(encoding="utf-8"))
+        if isinstance(local_raw.get("youtube"), dict):
+            raw["youtube"] = {**raw.get("youtube", {}), **local_raw["youtube"]}
+        if isinstance(local_raw.get("gcp_profiles"), list):
+            raw["gcp_profiles"] = local_raw["gcp_profiles"]
     ep_raw = dict(raw.get("episode", {}))
     caps_raw = {str(k): int(v) for k, v in (ep_raw.pop("act_word_caps", {}) or {}).items()}
     hints_raw = {str(k): str(v) for k, v in (ep_raw.pop("pronounce_hints", {}) or {}).items()}

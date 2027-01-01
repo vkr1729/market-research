@@ -1,0 +1,28 @@
+# Copy to gitignored config/video.local.toml and fill in your own project IDs, amounts, and paths.
+# Spending is reported (not capped). Free-trial credit continues after 2027-03-27 (no date check).
+
+[youtube]
+client_secret_file = "~/.config/market_research/youtube_client_secret.json"
+token_file = "~/.config/market_research/youtube_token.json"
+
+[[gcp_profiles]]
+name = "account2_sg"
+project_id = "your-gcp-project-id"
+quota_project_id = "your-gcp-project-id"
+currency = "SGD"
+monthly_budget = 0.00
+breaker_limit = 0.00
+adc_file = "~/.config/gcloud/application_default_credentials.json"
+enabled = true
+notes = "Primary profile. Credit continues after 2027-03-27."
+
+[[gcp_profiles]]
+name = "account1_in"
+project_id = ""
+quota_project_id = ""
+currency = "INR"
+monthly_budget = 0.00
+breaker_limit = 0.00
+adc_file = "~/.config/market_research/gcp_account1_adc.json"
+enabled = false
+notes = "Optional reserve profile."

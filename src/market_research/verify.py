@@ -22,12 +22,12 @@ ROOT = Path(__file__).resolve().parents[2]
 DESK_IDS = ("equities", "rates", "credit-vol", "liquidity", "gold-metals", "global-macro")
 _DESK_ALT = "|".join(re.escape(d) for d in DESK_IDS)
 DESK_HTML_FILES = {f"{d}.html" for d in DESK_IDS}
-WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json", "forecast.json",
+WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json",
               "overview.json", "edition_notes.json", ".agent_notes.md"}
-WEEK_GENERATED = {"snapshot.json", "weekly_closes.csv", "forecast_inputs.json", "dashboard.html", "regime.html",
+WEEK_GENERATED = {"snapshot.json", "weekly_closes.csv", "dashboard.html", "regime.html",
                   "artifact.html", "artifact_week.html"} | DESK_HTML_FILES
 PULSE_FILES = {"pulse.md", "map.json", "snapshot.json", "pulse.html"}
-REPORT_PAGES = {"reports/index.html", "reports/archive_artifact.html", "reports/forecasts.html"}
+REPORT_PAGES = {"reports/index.html", "reports/archive_artifact.html"}
 WEEK_RE = re.compile(r"^reports/(\d{4}-W\d{2})/([^/]+)$")
 DESK_JSON_RE = re.compile(rf"^reports/(\d{{4}}-W\d{{2}})/desks/({_DESK_ALT})\.json$")
 EVIDENCE_JSON_RE = re.compile(rf"^reports/(\d{{4}}-W\d{{2}})/evidence/({_DESK_ALT})(?:\.(?:links|review))?\.json$")
@@ -35,7 +35,6 @@ VIDEO_DESK_RE = re.compile(rf"^reports/(\d{{4}}-W\d{{2}})/video/desks/({_DESK_AL
 VIDEO_WEEKLY_RE = re.compile(r"^reports/(\d{4}-W\d{2})/video/weekly_playlist\.json$")
 FONTS_RE = re.compile(r"^reports/fonts/[A-Za-z0-9._-]+\.(?:woff2|ttf)$")
 PULSE_RE = re.compile(r"^reports/pulse/(\d{4}-\d{2}-\d{2})/([^/]+)$")
-FORECAST_RE = re.compile(r"^forecasts/(\d{4}-\d{2}-\d{2}\.json|scores\.json)$")
 IGNORED_DIRS = ("reports", "forecasts", "benchmarks")
 IGNORED_FILES = ("content/reader_profile.md",)
 HEAVY_VIDEO_EXTS = {".mp4", ".wav"}
@@ -262,13 +261,8 @@ def classify(changes: list[tuple[str, str]], week: str | None, pulse: str | None
             else:
                 res["ok"].append(tag)
             continue
-        if m := FORECAST_RE.match(path):
-            if mode != "weekly":
-                res["errors"].append(f"{tag} — forecast file changed during pulse mode")
-            else:
-                frozen = m.group(1) != "scores.json" and status not in ("??", "A")
-                (res["errors"] if frozen else res["ok"]).append(
-                    f"{tag} — frozen forecast changed; restore it with git" if frozen else tag)
+        if path.startswith("forecasts/"):
+            res["errors"].append(f"{tag} — protected forecasts directory changed")
             continue
         res["errors"].append(f"{tag} — outside the story files (code, config, prompts or docs)")
     return res

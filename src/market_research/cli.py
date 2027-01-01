@@ -755,12 +755,8 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
                 storyboard=sb_data,
             )
         else:
-            data = vbundle.build_episode_bundle(
-                wd,
-                prev_week_dir=prev_wd if prev_wd.exists() else None,
-                cfg=cfg.episode,
-                veo_durations_frames=veo_durs,
-            )
+            print("ERROR --desk <slug> is required for `mr video-bundle` (legacy weekly Episode retired).")
+            return 1
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         print(f"Wrote {_display_path(out_path)} ({out_path.stat().st_size:,} bytes, schema v{data['schema_version']})")
