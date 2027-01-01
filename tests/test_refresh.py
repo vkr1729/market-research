@@ -317,6 +317,8 @@ def test_resolve_only_touches_grounding_redirects(capsys, monkeypatch):
         def close(self):
             closed.append(True)
 
+    from market_research import links
+    monkeypatch.setattr(links, "_resolve", lambda host: ["93.184.216.34"] if host == "publisher.example" else [])
     monkeypatch.setattr(requests, "get", lambda u, **k: calls.append((u, k.get("stream"))) or _FakeResp())
     cli.cmd_resolve([
         "https://vertexaisearch.cloud.google.com/grounding-api-redirect/ABC",

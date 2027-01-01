@@ -1476,12 +1476,22 @@ def _build_desk_context(
             "as_of": asof_fmt,
         })
 
+    ev_data = read_json(week_dir / "evidence" / f"{desk_id}.json", {}) or {}
+    evidence_claims = ev_data.get("claims") if isinstance(ev_data, dict) and isinstance(ev_data.get("claims"), list) else []
+
+    def _ev_annotate(text: str, where: str, did: str, claims: list[dict]):
+        from markupsafe import Markup
+        from . import evidence
+        return Markup(evidence.annotate(text, where, did, claims, clean=fmt_gdp_quarter))
+
     return dict(
         s=snapshot,
         mode=mode,
         desk_id=desk_id,
         desk_title=DESK_META[desk_id]["title"],
         desk=desk,
+        evidence_claims=evidence_claims,
+        ev_annotate=_ev_annotate,
         desk_storyboard=desk_storyboard,
         desk_svgs=desk_svgs,
         desk_schematic=spec or {},
