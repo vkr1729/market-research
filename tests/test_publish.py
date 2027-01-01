@@ -1672,3 +1672,57 @@ def test_verify_desk_allowlist_media_skip_and_server_woff2_mime(tmp_path, monkey
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_snapshot_only_folder_cannot_become_public_homepage(tmp_path, sample_w48):
+    from market_research import check
+
+    reports = tmp_path / "reports"
+    w48 = reports / "2026-W48"
+    shutil.copytree(sample_w48, w48)
+
+    # A newer week with only snapshot.json must stay off the public site and homepage.
+    w53 = reports / "2026-W53"
+    w53.mkdir()
+    shutil.copy2(sample_w48 / "snapshot.json", w53 / "snapshot.json")
+    assert check.publish_blockers(w53, strict=True) == ["narrative.md missing"]
+    assert render.public_weeks(reports) == ["2026-W48"]
+
+    out_dir = tmp_path / "site"
+    _, latest = render.render_public_site(reports, TEMPLATES, out_dir, ROOT / "content" / "playbook.md")
+    assert latest == "2026-W48"
+    assert not (out_dir / "2026-W53").exists()
+    assert "2026-W53" not in (out_dir / "index.html").read_text(encoding="utf-8")
+    assert "2026-W53" not in (out_dir / "2026-W48" / "dashboard.html").read_text(encoding="utf-8")
+    vcfg = json.loads((out_dir / "vercel.json").read_text(encoding="utf-8"))
+    assert vcfg["redirects"] == [{"source": "/", "destination": "/2026-W48/dashboard.html", "permanent": False}]
+
+    # Starting from 2026-W52, narrative.md alone is not enough: overview.json and all six desks are required.
+    (w53 / "narrative.md").write_text((sample_w48 / "narrative.md").read_text(encoding="utf-8"), encoding="utf-8")
+    blockers = check.publish_blockers(w53, strict=False)
+    assert "overview.json missing or invalid" in blockers
+    assert any(b.startswith("desks missing:") for b in blockers)
+    assert render.public_weeks(reports) == ["2026-W48"]
+
+
+def test_auto_weekly_aborts_if_latest_public_week_differs(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "is_busy", lambda: False)
+    monkeypatch.setattr(publish, "wait_for_network", lambda *a, **kw: True)
+    monkeypatch.setattr(publish, "wait_for_fresh_closes", lambda asof: None)
+    monkeypatch.setattr(jobs, "create_weekly_job", lambda **kw: {"id": "job-stale"})
+    monkeypatch.setattr(jobs, "run", lambda jid: None)
+    monkeypatch.setattr(jobs, "read_status", lambda jid: {"id": jid, "state": "done"})
+    monkeypatch.setattr(publish, "build_site", lambda **kw: ([Path("a")], "2026-W52"))
+    deployed, emailed = [], []
+    monkeypatch.setattr(publish, "deploy_vercel", lambda **kw: deployed.append(kw))
+    monkeypatch.setattr(publish, "send_email", lambda *a, **kw: emailed.append(kw))
+
+    with pytest.raises(RuntimeError, match="2026-W53 is not ready to publish.*2026-W52"):
+        publish.auto_weekly(
+            asof=pd.Timestamp("2027-01-01"),
+            force=True,
+            reports_dir=tmp_path / "reports",
+            site_dir=tmp_path / "site",
+            state_path=tmp_path / "publish.json",
+        )
+    assert not deployed and not emailed

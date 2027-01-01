@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -87,32 +88,36 @@ _SAFE_MR_SUBCOMMANDS = (
     "resolve",
 )
 BLOCKED_MR_SUBCOMMANDS: tuple[str, ...] = (
-    "publish", "email", "auto-weekly", "fetch", "pulse-fetch",
+    "publish", "email", "auto-weekly", "autopilot", "weekly", "doctor", "youtube-login",
+    "fetch", "pulse-fetch",
     "serve", "open",
     "video-assets", "video-build", "video-publish", "video-flip", "video-weekly-playlist",
 )
 _BLOCKED_MR_SUBCOMMANDS = BLOCKED_MR_SUBCOMMANDS
 CLAUDE_ALLOWED = [*(f"Bash(uv run mr {sub}:*)" for sub in _SAFE_MR_SUBCOMMANDS),
-                  "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"]
+                  "Edit(./reports/**)", "WebSearch", "WebFetch", "TodoWrite"]
 CLAUDE_DENIED = [
     "Read(./.env)", "Read(./.env.*)", "Read(.env)", "Read(.env.*)",
     "Read(**/.env)", "Read(**/.env.*)", "Read(./.env (Copy).example)",
+    "Read(~/.config/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.gnupg/**)",
+    "Read(~/.claude/.credentials.json)", "Read(~/.agy_account_*/**)", "Read(//proc/**)",
     "Edit(./.env)", "Edit(./.env.*)", "Write(./.env)", "Write(./.env.*)",
+    "Edit(~/.*)", "Edit(~/.config/**)",
     *(f"Bash(uv run mr {sub}:*)" for sub in _BLOCKED_MR_SUBCOMMANDS),
 ]
-AGY_SETTINGS = {
-    "permissions": {
-        "allow": [f"command(uv run mr {sub})" for sub in _SAFE_MR_SUBCOMMANDS],
-        "deny": [
-            "read_file(.env)",
-            "read_file(.env.*)",
-            "read_file(**/.env)",
-            "read_file(**/.env.*)",
-            "read_file(.env (Copy).example)",
-            *(f"command(uv run mr {sub})" for sub in _BLOCKED_MR_SUBCOMMANDS),
-        ],
-    }
-}
+
+
+def agy_settings(writable: Iterable[Path]) -> dict:
+    """Absolute paths only: documented rules are paths, folders or '*', never '**' patterns."""
+    secrets = [HOME / d for d in (".config", ".ssh", ".aws", ".gnupg", ".local/state/market_research")]
+    secrets += [p for p in ROOT.glob(".env*") if p.name != ".env.example"]
+    locked = [ROOT / d for d in (".git", ".venv", ".cache", "src", "prompts", "config", "tests", "scripts",
+                                 "video", "docs", ".agents", ".claude", ".github", "deploy")]
+    return {"allowNonWorkspaceAccess": False, "permissions": {
+        "allow": [f"command(uv run mr {s})" for s in _SAFE_MR_SUBCOMMANDS]
+                 + [f"write_file({p})" for p in writable] + ["read_url(*)"],
+        "deny": [f"read_file({p})" for p in secrets] + [f"write_file({p})" for p in (*secrets, *locked)]
+                + [f"command(uv run mr {s})" for s in BLOCKED_MR_SUBCOMMANDS]}}
 
 
 # ---------------- status helpers ----------------
@@ -168,7 +173,8 @@ def pid_alive(pid: int | None) -> bool:
             if rparen == -1 or raw[rparen + 2:].split()[0] == "Z":
                 return False
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
-            if b"market_research.jobs" not in cmdline:
+            parts = cmdline.split(b"\0")
+            if b"market_research.jobs" not in cmdline and b"auto-weekly" not in parts and b"autopilot" not in parts:
                 return False
         except (OSError, IndexError):
             return False
@@ -467,13 +473,14 @@ def build_prompt(week: str, asof: str, prev_week: str, has_prev: bool) -> str:
             .replace("{PREV_WEEK}", prev_week).replace("{PREV_NOTE}", note))
 
 
-def agent_command(agent: str, prompt: str, account: str | None, model: str | None = None) -> tuple[list[str], dict]:
+def agent_command(agent: str, prompt: str, account: str | None, model: str | None = None,
+                  *, settings: dict | None = None, writable: Iterable[Path] = ()) -> tuple[list[str], dict]:
     cfg = load_settings()
     env = dict(os.environ)
     env["MR_AGENT_RUN"] = "1"
     if agent == "claude":
         cmd = ["claude", "-p", prompt, "--model", cfg["claude"]["model"], "--effort", cfg["claude"]["effort"],
-               "--permission-mode", "acceptEdits", "--output-format", "stream-json", "--verbose",
+               "--permission-mode", "default", "--output-format", "stream-json", "--verbose",
                "--allowedTools", *CLAUDE_ALLOWED, "--disallowedTools", *CLAUDE_DENIED]
         return cmd, env
     if account in FORBIDDEN_AGY_ACCOUNTS:
@@ -484,8 +491,9 @@ def agent_command(agent: str, prompt: str, account: str | None, model: str | Non
     env.update(HOME=str(HOME / f".agy_account_{n}"), DBUS_SESSION_BUS_ADDRESS="/nonexistent",
                UV_CACHE_DIR=str(HOME / ".cache" / "uv"), UV_PYTHON_INSTALL_DIR=str(HOME / ".local/share/uv/python"))
     agy = shutil.which("agy") or str(HOME / ".local/bin/agy")
+    effective_settings = agy_settings(writable) if settings is None else settings
     cmd = [agy, "-p", prompt, "--model", model or cfg["agy"]["model"], "--mode", "accept-edits",
-           "--settings", json.dumps(AGY_SETTINGS), "--output-format", "stream-json"]
+           "--settings", json.dumps(effective_settings), "--output-format", "stream-json"]
     return cmd, env
 
 
@@ -522,9 +530,13 @@ def _kill_pg(proc: subprocess.Popen, grace_s: float = 3.0) -> None:
 
 
 def run_agent(job_id: str, agent: str, prompt: str, account: str | None, label: str,
-              model: str | None = None, timeout_s: int = AGENT_TIMEOUT_S) -> tuple[bool, str]:
+              model: str | None = None, timeout_s: int = AGENT_TIMEOUT_S,
+              *, settings: dict | None = None, writable: Iterable[Path] = ()) -> tuple[bool, str]:
     """Run one agent invocation, streaming its output to agent.log. Returns (ok, reason)."""
-    cmd, env = agent_command(agent, prompt, account, model) if model else agent_command(agent, prompt, account)
+    if settings is not None or writable:
+        cmd, env = agent_command(agent, prompt, account, model, settings=settings, writable=writable)
+    else:
+        cmd, env = agent_command(agent, prompt, account, model) if model else agent_command(agent, prompt, account)
     log_path = job_dir(job_id) / "agent.log"
     _log(job_id, f"agent start: {agent} {account or ''} ({label})")
     deadline = time.monotonic() + timeout_s
@@ -684,6 +696,7 @@ def run(job_id: str) -> None:
                     shutil.copy2(src_p, bak_p)
             prompt = build_prompt(week, asof, prev_week, (REPORTS / prev_week / "narrative.md").exists())
             guard = Guard(job_id, {wdir / f for f in (*STORY_FILES, ".agent_notes.md")})
+            writable = [*(wdir / f for f in ("narrative.md", "watch.json", "threads.json", "map.json", "overview.json", ".agent_notes.md")), wdir / "desks"]
 
             accounts = list(cfg["agy"]["accounts"]) if agent == "agy" else [None]
             used, reason = None, ""
@@ -691,7 +704,7 @@ def run(job_id: str) -> None:
                 write_status(job_id, account=acct, phase="researching & writing")
                 t0 = time.time()
                 try:
-                    ok, reason = run_agent(job_id, agent, prompt, acct, "researching & writing")
+                    ok, reason = run_agent(job_id, agent, prompt, acct, "researching & writing", writable=writable)
                 finally:
                     guard.enforce()
                 wrote = (wdir / "narrative.md").exists() and (wdir / "narrative.md").stat().st_mtime > t0
@@ -709,7 +722,7 @@ def run(job_id: str) -> None:
                 edit = (EDITOR_PROMPT.read_text().replace("{WEEK}", week).replace("{ASOF}", asof))
                 try:
                     ok, why = run_agent(job_id, agent, edit, used, "editor review",
-                                        cfg["agy"]["editor_model"] if agent == "agy" else None)
+                                        cfg["agy"]["editor_model"] if agent == "agy" else None, writable=writable)
                 finally:
                     guard.enforce()
                 if not ok:
@@ -725,7 +738,7 @@ def run(job_id: str) -> None:
                        f"only narrative.md, watch.json, threads.json and map.json, following prompts/weekly_refresh.md. Then run "
                        f"`uv run mr check --asof {asof}` until it reports 0 errors.\n\n" + "\n".join(errors))
                 try:
-                    ok, why = run_agent(job_id, agent, fix, used, f"fixing validation errors (round {round_})")
+                    ok, why = run_agent(job_id, agent, fix, used, f"fixing validation errors (round {round_})", writable=writable)
                 finally:
                     guard.enforce()
                 if not ok:
@@ -776,13 +789,14 @@ def run_pulse(job_id: str, st: dict) -> None:
         snap = json.loads((pdir / "snapshot.json").read_text())
         prompt = build_pulse_prompt(snap)
         guard = Guard(job_id, {story, pdir / "map.json"})
+        writable = [story, pdir / "map.json"]
         accounts = list(cfg["agy"]["accounts"]) if agent == "agy" else [None]
         used, reason = None, ""
         for acct in accounts:
             write_status(job_id, account=acct, phase="researching & writing")
             t0 = time.time()
             try:
-                ok, reason = run_agent(job_id, agent, prompt, acct, "researching & writing", timeout_s=PULSE_TIMEOUT_S)
+                ok, reason = run_agent(job_id, agent, prompt, acct, "researching & writing", timeout_s=PULSE_TIMEOUT_S, writable=writable)
             finally:
                 guard.enforce()
             if ok and story.exists() and story.stat().st_mtime > t0:
@@ -805,7 +819,7 @@ def run_pulse(job_id: str, st: dict) -> None:
                    + "\n".join(errors))
             try:
                 ok, why = run_agent(job_id, agent, fix, used, f"fixing validation errors (round {round_})",
-                                    timeout_s=PULSE_TIMEOUT_S)
+                                    timeout_s=PULSE_TIMEOUT_S, writable=writable)
             finally:
                 guard.enforce()
             if not ok:
