@@ -1,0 +1,47 @@
+# Dates come from official sources. Times here are the usual release times in New York and are labelled "usual time".
+fomc_2027 = ["2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-10-27", "2027-11-17"]
+
+[[release]]
+name = "Employment Situation"
+title = "Jobs report"
+time = "08:30"
+desk = "rates"
+importance = 3
+source = "BLS"
+url = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[release]]
+name = "Consumer Price Index"
+title = "Consumer prices (CPI)"
+time = "08:30"
+desk = "rates"
+importance = 3
+source = "BLS"
+url = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[release]]
+name = "Producer Price Index"
+title = "Producer prices (PPI)"
+time = "08:30"
+desk = "rates"
+importance = 2
+source = "BLS"
+url = "https://www.bls.gov/schedule/news_release/ppi.htm"
+
+[[release]]
+name = "Advance Monthly Sales for Retail and Food Services"
+title = "Retail sales"
+time = "08:30"
+desk = "equities"
+importance = 2
+source = "Census Bureau"
+url = "https://www.census.gov/retail/release_schedule.html"
+
+[[release]]
+name = "Unemployment Insurance Weekly Claims Report"
+title = "Weekly jobless claims"
+time = "08:30"
+desk = "global-macro"
+importance = 1
+source = "Department of Labor"
+url = "https://www.dol.gov/ui/data.pdf"

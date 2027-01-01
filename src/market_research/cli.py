@@ -111,6 +111,109 @@ def _prev_week_summary(prev_snap: dict) -> dict:
     }
 
 
+def _fetch_week_ahead(asof: pd.Timestamp, warnings: list[str]) -> tuple[dict, list[dict]]:
+    """Fetch optional week-ahead events and last week's Treasury auction results. Never fails the fetch."""
+    import os
+    import tomllib
+    from datetime import date, timedelta
+
+    from . import week_ahead as wa_mod
+
+    cal_path = ROOT / "config" / "calendar.toml"
+    cal_cfg = tomllib.loads(cal_path.read_text(encoding="utf-8")) if cal_path.is_file() else {}
+    asof_d = asof.date()
+    session = requests.Session()
+    session.headers["User-Agent"] = "market-research/1.0"
+
+    def _treasury(s: date, e: date) -> list[dict]:
+        r = session.get(f"{wa_mod.TREASURY}/upcoming?format=json", timeout=20)
+        r.raise_for_status()
+        rows = r.json()
+        out = wa_mod.treasury_upcoming(rows, s, e)
+        # Also include 10Y/20Y/30Y auctions within four weeks.
+        later = wa_mod.treasury_upcoming(rows, e + timedelta(days=1), s + timedelta(days=28))
+        out.extend(ev for ev in later if ev.get("importance", 0) >= 3)
+        return out
+
+    def _fed(s: date, e: date) -> list[dict]:
+        r = session.get(wa_mod.FED_CALENDAR, timeout=20)
+        r.raise_for_status()
+        return wa_mod.fed_calendar(r.content, s, e)
+
+    def _fomc(s: date, e: date) -> list[dict]:
+        r = session.get(wa_mod.FOMC_PAGE, timeout=20)
+        r.raise_for_status()
+        meetings = wa_mod.fomc_meetings(r.text, s.year)
+        cfg_dates = set(cal_cfg.get(f"fomc_{s.year}") or [])
+        live_dates = {m["end"] for m in meetings}
+        if cfg_dates and live_dates and cfg_dates != live_dates:
+            warnings.append(
+                f"FOMC calendar mismatch for {s.year}: config={sorted(cfg_dates)} vs fed={sorted(live_dates)}"
+            )
+        out: list[dict] = []
+        # Next upcoming FOMC meeting decision day.
+        upcoming = [m for m in meetings if date.fromisoformat(m["end"]) >= asof_d]
+        if not upcoming:
+            next_year_meetings = wa_mod.fomc_meetings(r.text, s.year + 1)
+            upcoming = [m for m in next_year_meetings if date.fromisoformat(m["end"]) >= asof_d]
+        if upcoming:
+            nxt = upcoming[0]
+            end_d = date.fromisoformat(nxt["end"])
+            out.append(wa_mod.event(
+                "fomc",
+                "FOMC policy decision" + (" (SEP)" if nxt.get("projections") else ""),
+                end_d,
+                wa_mod.clock("2:00 PM"),
+                desk="rates",
+                importance=3,
+                source="Federal Reserve",
+                url=wa_mod.FOMC_PAGE,
+            ))
+        return out
+
+    def _bea(s: date, e: date) -> list[dict]:
+        r = session.get(wa_mod.BEA_ICS, timeout=20)
+        r.raise_for_status()
+        return wa_mod.bea_events(r.text, s, e)
+
+    def _fred_dates(s: date, e: date) -> list[dict]:
+        key = os.getenv("FRED_API_KEY")
+        if not key:
+            return []
+        r = session.get(
+            wa_mod.FRED_DATES,
+            params={
+                "api_key": key,
+                "file_type": "json",
+                "include_release_dates_with_no_data": "true",
+                "realtime_start": s.isoformat(),
+                "realtime_end": e.isoformat(),
+            },
+            timeout=20,
+        )
+        r.raise_for_status()
+        return wa_mod.fred_releases(r.json(), cal_cfg.get("release", []), s, e)
+
+    wa = wa_mod.build(asof_d, {
+        "fixed": wa_mod.fixed_dates,
+        "treasury": _treasury,
+        "fed": _fed,
+        "fomc": _fomc,
+        "bea": _bea,
+        "fred_dates": _fred_dates,
+    })
+    warnings.extend(wa.get("problems") or [])
+
+    results: list[dict] = []
+    try:
+        r = session.get(f"{wa_mod.TREASURY}/auctioned?format=json&days=10", timeout=20)
+        r.raise_for_status()
+        results = wa_mod.treasury_results(r.json(), asof_d - timedelta(days=7), asof_d)
+    except Exception as exc:  # noqa: BLE001 — optional source must never stop cmd_fetch
+        warnings.append(f"Treasury auction results unavailable ({type(exc).__name__})")
+    return wa, results
+
+
 def cmd_fetch(asof: pd.Timestamp) -> Path:
     load_dotenv(ROOT / ".env")
     cfg = sources.load_config(UNIVERSE)
@@ -197,6 +300,15 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
             extra["gold_fv"] = gfv
     except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Gold macro benchmark unavailable: {exc}")
+
+    # Week-ahead calendar and recent Treasury auction results (optional, free sources; no Fiscal Data).
+    try:
+        wa_data, auction_res = _fetch_week_ahead(asof, warnings)
+        extra["week_ahead"] = wa_data
+        if auction_res:
+            extra["auction_results"] = auction_res
+    except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
+        warnings.append(f"Week-ahead calendar unavailable: {type(exc).__name__}")
 
     prev_snap = read_json(prev_week_dir(asof) / "snapshot.json")
     if isinstance(prev_snap, dict):

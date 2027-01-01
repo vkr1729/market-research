@@ -1,0 +1,130 @@
+﻿{
+"events": [
+{
+"description": "How Bank Lending Practices Inform Monetary Policymaking",
+"live": "https://www.youtube.com/federalreserve",
+"location": "At the Senior Loan Officer Opinion Survey (SLOOS) 60th Anniversary Conference, Washington, D.C.",
+"title": "Speech - Vice Chair Philip N. Jefferson",
+"time": "12:00 p.m.",
+"month": "2027-01",
+"days": "7",
+"type": "Speeches"
+},
+{
+"description": "To be announced.",
+"location": "At the California Bankers Association&#8217;s 2027 Bank Presidents Seminar (virtual)",
+"title": "Discussion - Vice Chair for Supervision Michelle W. Bowman",
+"time": "5:00 p.m.",
+"month": "2027-01",
+"days": "6",
+"type": "Speeches"
+},
+{
+"description": "Welcoming Remarks",
+"live": "https://www.youtube.com/federalreserve",
+"location": "At the Federal Reserve Day-After Conference on Financial Markets and Institutions, Washington, D.C.",
+"title": "Speech - Vice Chair Philip N. Jefferson",
+"time": "9:25 a.m.",
+"month": "2027-01",
+"days": "6",
+"type": "Speeches"
+},
+{
+"description": "How Generative AI is Transforming the Practice of Economics",
+"location": "At the National Association for Business Economics (NABE) Panel: &quot;The AI-Augmented Economist: How Generative AI Is Transforming the Practice of Economics,&quot; Washington, D.C.",
+"title": "Panel Discussion - Governor Lisa D. Cook",
+"time": "2:30 p.m.",
+"month": "2027-01",
+"days": "4",
+"type": "Speeches"
+},
+{
+"description": "Artificial Intelligence: Implications for Productivity, Growth, and Policy",
+"location": "At the 2027 Allied Social Science Associations Meeting, hosted by the American Economic Association (AEA), Washington, D.C.",
+"title": "Panel Discussion - Governor Michael S. Barr",
+"time": "8:00 a.m.",
+"month": "2027-01",
+"days": "4",
+"type": "Speeches"
+},
+{
+"title": "G.5 - Foreign Exchange Rates",
+"time": "4:15 p.m.",
+"month": "2027-01",
+"days": "4",
+"type": "Stat"
+},
+{
+"title": "H.8 - Assets and Liabilities of Commercial Banks in the U.S.",
+"time": "4:15 p.m.",
+"month": "2027-01",
+"days": "8, 15, 22, 29",
+"type": "Stat"
+},
+{
+"title": "H.4.1 - Factors Affecting Reserve Balances",
+"time": "4:30 p.m.",
+"month": "2027-01",
+"days": "7, 14, 21, 28",
+"type": "Stat"
+},
+{
+"description": "&lt;p&gt;The daily and weekly statistical releases scheduled for today will be released on Tuesday, January 19.&lt;/p&gt;",
+"title": "Holiday - Birthday of Martin Luther King, Jr.",
+"time": "",
+"month": "2027-01",
+"days": "18",
+"type": "Other"
+},
+{
+"title": "H.10 - Foreign Exchange Rates",
+"time": "4:15 p.m.",
+"month": "2027-01",
+"days": "4, 11, 19, 25",
+"type": "Stat"
+},
+{
+"description": "&lt;p&gt;The daily and weekly statistical releases scheduled for today will be released on Monday, January 4.&lt;/p&gt;",
+"title": "Holiday - New Year&#39;s Day",
+"time": "",
+"month": "2027-01",
+"days": "1",
+"type": "Other"
+},
+{
+"title": "H.15 - Selected Interest Rates ",
+"time": "4:15 p.m.",
+"month": "2027-01",
+"days": "4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 19, 20, 21, 22, 25, 26, 27, 28, 29",
+"type": "Stat"
+},
+{
+"title": "G.19 - Consumer Credit",
+"time": "3:00 p.m.",
+"month": "2027-01",
+"days": "8",
+"type": "Stat"
+},
+{
+"title": "G.17 - Industrial Production and Capacity Utilization",
+"time": "9:15 a.m.",
+"month": "2027-01",
+"days": "15",
+"type": "Stat"
+},
+{
+"title": "CP - Commercial Paper",
+"time": "1:00 p.m.",
+"month": "2027-01",
+"days": "4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 19, 20, 21, 22, 25, 26, 27, 28, 29",
+"type": "Stat"
+},
+{
+"title": "H.6 - Money Stock Measures",
+"time": "1:00 p.m.",
+"month": "2027-01",
+"days": "26",
+"type": "Stat"
+}
+]
+}

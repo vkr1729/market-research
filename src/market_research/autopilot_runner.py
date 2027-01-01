@@ -304,7 +304,8 @@ def _review_desk_evidence(
     }
 
 
-def _validate_overview(path: Path, week: str, asof: str, snapshot: dict | None = None) -> list[str]:
+def _validate_overview(path: Path, week: str, asof: str, snapshot: dict | None = None,
+                       watch_path: Path | None = None) -> list[str]:
     try:
         ov = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -332,9 +333,24 @@ def _validate_overview(path: Path, week: str, asof: str, snapshot: dict | None =
         if not isinstance(wa, list):
             errs.append("overview.json week_ahead must be a list")
         elif snapshot is not None:
+            raw_wa = snapshot.get("week_ahead")
+            events = raw_wa.get("events", []) if isinstance(raw_wa, dict) else (raw_wa or [])
             known_ids = {
-                str(ev.get("id")) for ev in (snapshot.get("week_ahead") or [])
+                str(ev.get("id")) for ev in events
                 if isinstance(ev, dict) and ev.get("id")
+            }
+            watch_levels: dict[str, list[float]] = {}
+            if watch_path is not None and watch_path.is_file():
+                try:
+                    wdata = json.loads(watch_path.read_text(encoding="utf-8"))
+                    for it in (wdata.get("items") or []) if isinstance(wdata, dict) else []:
+                        if isinstance(it, dict) and it.get("key") and isinstance(it.get("level"), (int, float)):
+                            watch_levels.setdefault(str(it["key"]), []).append(float(it["level"]))
+                except (OSError, json.JSONDecodeError):
+                    pass
+            inst_by_key = {
+                str(r.get("key")): r for r in (snapshot.get("instruments") or [])
+                if isinstance(r, dict) and r.get("key")
             }
             for idx, item in enumerate(wa):
                 if not isinstance(item, dict):
@@ -343,6 +359,17 @@ def _validate_overview(path: Path, week: str, asof: str, snapshot: dict | None =
                 eid = str(item.get("event_id") or "")
                 if eid and eid not in known_ids:
                     errs.append(f"overview.json week_ahead[{idx}] unknown event_id {eid!r}")
+                lvl = item.get("level")
+                wkey = str(item.get("key") or item.get("watch_key") or "")
+                if wkey and isinstance(lvl, (int, float)):
+                    allowed = list(watch_levels.get(wkey, []))
+                    row = inst_by_key.get(wkey)
+                    if row:
+                        for f in ("last", "sma50", "sma200", "range_lo", "range_hi"):
+                            if isinstance(row.get(f), (int, float)):
+                                allowed.append(float(row[f]))
+                    if not allowed or not any(abs(float(lvl) - a) <= max(0.01, abs(a) * 0.005) for a in allowed):
+                        errs.append(f"overview.json week_ahead[{idx}] level {lvl!r} for {wkey!r} does not match watch.json or snapshot")
     return errs
 
 
@@ -537,7 +564,7 @@ class Work:
             outputs = [w / "overview.json"]
             snap = self._snap()
             ap.agent_stage(self.ctx, "plan", prompt, outputs,
-                           lambda _r: _validate_overview(w / "overview.json", self.week, self.asof_str, snap),
+                           lambda _r: _validate_overview(w / "overview.json", self.week, self.asof_str, snap, w / "watch.json"),
                            model=writer_model)
             return None
 
@@ -566,7 +593,7 @@ class Work:
             prompt = self._fill("edition_editor.md", PASSED=", ".join(passed), MISSING=", ".join(missing) or "none")
             outputs = list(self.writes("edition", None))
             def _val_ed(_r: AgentResult) -> list[str]:
-                errs = _validate_overview(w / "overview.json", self.week, self.asof_str, self._snap())
+                errs = _validate_overview(w / "overview.json", self.week, self.asof_str, self._snap(), w / "watch.json")
                 for d in passed:
                     errs.extend(desks_mod.check_desk(w, d)[0])
                 return errs

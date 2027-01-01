@@ -237,7 +237,7 @@ def _liquidity_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
         "signals": liq.get("signals") or [],
         "caveats": [
             "SRF offering rate is stored as a scalar latest_offering_rate only (no per-day historical rate in snapshot.json).",
-            "No external auction or tax-receipt calendar is stored in snapshot.json; upcoming_turns are deterministic weekday turn dates only.",
+            "Use only events in week_ahead; never state auction tails (no free source) or economists' forecasts (use fed_path for market pricing).",
         ],
     }
 
@@ -492,6 +492,8 @@ def build_context_pack(snapshot: dict[str, Any], desk_id: str) -> dict[str, Any]
         "desk_id": desk_id,
         "regime": snapshot.get("regime"),
         "upcoming_turns": upcoming_turn_dates(asof_str, business_days=10),
+        "week_ahead": snapshot.get("week_ahead"),
+        "auction_results": snapshot.get("auction_results") if desk_id == "rates" else None,
         "data_traps": traps_list,
     }
     extractors = {

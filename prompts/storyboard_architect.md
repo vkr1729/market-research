@@ -14,7 +14,7 @@ Convert a **verified `context_pack.json` + approved `desks/<desk_id>.json` (`spo
 | **`flow_waterfall`** | Additive/subtractive plumbing or attribution bridge | `unit` (`"$T"` / `"bp"` / `"%"`), `steps[]` (`{ label, value, kind: "start"|"add"|"sub"|"total"|"wedge"|"end", note? }`), `callout?` | `true` (hero blog diagram!) |
 | **`annotated_series`** | Time-series (or multi-series tenor curve for `rates`) with direct labels & historical event markers (zero colliding legends!) | `series[]` (`{ label, color, points: [{ x, y }], dashed? }`), `markers[]` (`{ x, y, label, tone }`), `hlines[]` (`{ y, label, dashed? }`), `unit`, `y_domain?` | `true` |
 | **`corridor_whisker`** | Policy/valuation/spread ruler comparing bounds, median, and extreme tail | `min`, `max`, `unit`, `bands[]` (`{ from, to, label }`), `points[]` (`{ value, label, tone, sub? }`), `whisker?` (`{ low, mid, high, label, breach_note? }`) | `true` |
-| **`release_timeline`** | Left: staggered reporting dates. Right: deterministic upcoming turn / calendar (`15–20s` max, zero hallucinated auctions!) | `past_releases[]` (`{ date_label, name, note? }`), `upcoming[]` (`{ date_label, name, tone? }`), `gap_note?` | `true` (optional compact) |
+| **`release_timeline`** | Left: staggered reporting dates. Right: upcoming calendar (`15–20s` max, use only events in `week_ahead`) | `past_releases[]` (`{ date_label, name, note? }`), `upcoming[]` (`{ date_label, name, tone? }`), `gap_note?` | `true` (optional compact) |
 | **`threshold_scorecard`** | Compact `Current vs Trigger` payoff (`<= 4` rows, calibrated badges!) | `rows[]` (`{ label, current, trigger, state: "normal"|"drift"|"deviation", note? }`), `verdict?` | `true` |
 | **`shift_bars`** | Horizontal comparison bars or paired dot-arrow regime flips (`<= 5` pairs — ideal for `equities` breadth & `global-macro` `corr_breaks`!) | `mode: "bars"|"paired"`, `unit`, `items[]` (`{ label, from?, to, delta_label?, tone? }`) | `true` (blog extra or video) |
 
@@ -82,7 +82,7 @@ Convert a **verified `context_pack.json` + approved `desks/<desk_id>.json` (`spo
 6. **Zero floating chrome:** Put **all** release dates, BEA notes, and citations on `end_slate` (and never include unused sources like `H.15 UST Yields` on Liquidity). Never emit `2026-07-01 stamp`, `frozen`, `Archive · <WEEK>`, or raw JSON paths (`liquidity.series`, `.accepted_b[`).
 7. **Single precision everywhere:** Follow `prompts/style_guide.md` (`15 bp`, `4.19%`, `$1.0B`, `$0`, `$3.24T` — NEVER `$3.241B` or mixing `15.0 bp` vs `15 bp`!).
 8. **Calibrated focus:** Inactive elements stay neutral stone/slate (`#5B6270` / `#E5E7EB`); muted terracotta (`#A64632`) appears **strictly** on true deviations or the active highlight of a `> trigger` / `breach` note — never hijacking attention on calm scenes.
-9. **Zero unverified claims:** Every point, marker, and date in `props` comes strictly from `context_pack.json` / `snapshot.json` (e.g., never invent forward auction dates, tax-receipt attributions, or historical per-day SRF offering rates absent from `snapshot.json`). Note ISO week edge cases: e.g., `2027-01-01` is **`2026-W53`**, NOT `2027-W01`.
+9. **Zero unverified claims:** Every point, marker, and date in `props` comes strictly from `context_pack.json` / `snapshot.json` (use only events in `week_ahead`; never invent auction tails, economists' forecasts, tax-receipt attributions, or historical per-day SRF offering rates). Note ISO week edge cases: e.g., `2027-01-01` is **`2026-W53`**, NOT `2027-W01`.
 
 ---
 

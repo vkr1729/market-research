@@ -992,6 +992,7 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
         published_video=published_video, weekly_playlist=weekly_playlist,
         available_desks=available_desks, desk_video_ready=desk_video_ready,
         desk_ids=DESK_IDS, desk_meta=DESK_META, overview=overview,
+        week_ahead_days=_group_week_ahead_by_day(snapshot.get("week_ahead")),
         liq_pill_summary=liq_pill_summary,
         ytd_label=ytd_label, ytd_note=ytd_note,
         flagship_charts=flagship_present,
@@ -1396,6 +1397,61 @@ def _build_desk_reference(
     }
 
 
+def _group_week_ahead_by_day(wa: dict | None, *, desk_id: str | None = None) -> list[dict]:
+    """Group week_ahead events by Singapore calendar day (falling back to date_et), SGT time shown first."""
+    if not isinstance(wa, dict):
+        return []
+    events = wa.get("events") or []
+    if not isinstance(events, list):
+        return []
+    from datetime import datetime as _dt
+
+    groups: dict[str, list[dict]] = {}
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        if desk_id and ev.get("desk") != desk_id:
+            continue
+        sgt_iso = ev.get("starts_sgt")
+        et_iso = ev.get("starts_et")
+        if isinstance(sgt_iso, str) and sgt_iso:
+            try:
+                dt_sgt = _dt.fromisoformat(sgt_iso)
+                day_key = dt_sgt.strftime("%Y-%m-%d")
+                sgt_lbl = dt_sgt.strftime("%H:%M SGT")
+            except ValueError:
+                day_key = str(ev.get("date_et") or "")
+                sgt_lbl = ""
+        else:
+            day_key = str(ev.get("date_et") or "")
+            sgt_lbl = ""
+        et_lbl = ""
+        if isinstance(et_iso, str) and et_iso:
+            try:
+                et_lbl = _dt.fromisoformat(et_iso).strftime("%H:%M ET")
+            except ValueError:
+                et_lbl = ""
+        groups.setdefault(day_key, []).append({
+            "id": str(ev.get("id") or ""),
+            "title": str(ev.get("title") or ""),
+            "desk": str(ev.get("desk") or ""),
+            "source_name": str(ev.get("source_name") or ""),
+            "source_url": safe_http_url(ev.get("source_url")),
+            "sgt_time": sgt_lbl,
+            "et_time": et_lbl,
+            "usual": bool(ev.get("time_is_usual")),
+            "importance": int(ev.get("importance") or 1),
+        })
+    out: list[dict] = []
+    for day in sorted(groups):
+        try:
+            label = _dt.fromisoformat(day).strftime("%a %d %b")
+        except ValueError:
+            label = day
+        out.append({"date": day, "label": label, "events": groups[day]})
+    return out
+
+
 def _build_desk_context(
     week_dir: Path,
     desk_id: str,
@@ -1502,6 +1558,8 @@ def _build_desk_context(
         extra_desk_charts=extra_desk_charts,
         desk_figs=desk_figs,
         desk_sources=desk_sources,
+        desk_week_ahead=_group_week_ahead_by_day(snapshot.get("week_ahead"), desk_id=desk_id),
+        auction_results=(snapshot.get("auction_results") or []) if desk_id == "rates" else [],
         desk_reference=_build_desk_reference(desk_id, snapshot, desk, ctx["by_key"], ctx["groups"], ctx["positioning"]),
         edition_date=_fmt_short_date(snapshot.get("generated_at")),
         data_through=_fmt_short_date(snapshot.get("asof")),
