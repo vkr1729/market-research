@@ -34,8 +34,13 @@ def missing_page(site: Path, base: str, href: str) -> bool:
     """True when a link to our own site has no file behind it. Links to other sites are not checked here."""
     if not href.startswith(base + "/"):
         return False
-    target = site / unquote(urlsplit(href).path).lstrip("/")
-    return not (target.is_file() or (target / "index.html").is_file() or target.with_name(target.name + ".html").is_file())
+    site_root = site.resolve()
+    target = (site_root / unquote(urlsplit(href).path).lstrip("/")).resolve()
+    try:
+        target.relative_to(site_root)
+    except ValueError:
+        return True
+    return not (target.is_file() or (target / "index.html").is_file())
 
 
 def check_site(site: Path, pages: list[str], shots: Path) -> dict[str, list[str]]:
@@ -49,9 +54,18 @@ def check_site(site: Path, pages: list[str], shots: Path) -> dict[str, list[str]
         for width in WIDTHS:
             tab = browser.new_context(viewport={"width": width, "height": 900}, reduced_motion="reduce").new_page()
             page_faults: list[str] = []
-            tab.on("console", lambda m, f=page_faults: f.append(f"console: {m.text[:160]}") if m.type == "error" else None)
+            tab.on("console", lambda m, f=page_faults: (
+                f.append(f"console: {m.text[:160]}")
+                if m.type == "error" and "Failed to load resource" not in m.text
+                else None
+            ))
             tab.on("pageerror", lambda e, f=page_faults: f.append(f"script error: {str(e)[:160]}"))
             tab.on("requestfailed", lambda r, f=page_faults: f.append(f"{'outside' if not r.url.startswith(base) else 'own'} file failed: {r.url[:160]}"))
+            tab.on("response", lambda r, f=page_faults: (
+                f.append(f"{'outside' if not r.url.startswith(base) else 'own'} file failed ({r.status}): {r.url[:160]}")
+                if r.status >= 400 and not r.url.endswith("/favicon.ico")
+                else None
+            ))
             for page in pages:
                 for _attempt in range(3):
                     page_faults.clear()

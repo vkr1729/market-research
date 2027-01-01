@@ -1267,7 +1267,7 @@ def test_add_to_playlist_retries_only_playlist_not_found_404(monkeypatch):
         def playlistItems(self):
             return _QuotaItems()
 
-    with pytest.raises(_FakeHttpError, match="quotaExceeded"):
+    with pytest.raises(youtube.QuotaExceeded, match="quotaExceeded"):
         youtube.add_to_playlist(_QuotaYT(), playlist_id="PL_NEW", video_id="vid1")
     assert quota_calls == 1 and sleeps == []
 

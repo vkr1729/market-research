@@ -66,9 +66,19 @@ def line_cache_key(
 def _apply_hints(text: str, hints: dict[str, str]) -> str:
     if not hints:
         return text
-    keys = sorted(hints, key=len, reverse=True)
-    rx = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(map(re.escape, keys)) + r")(?![A-Za-z0-9])")
-    return rx.sub(lambda m: hints[m.group(0)], text)
+    unit_keys = sorted((k for k in hints if k in ("bp", "bps", "pp")), key=len, reverse=True)
+    other_keys = sorted((k for k in hints if k not in ("bp", "bps", "pp")), key=len, reverse=True)
+    out = text
+    if other_keys:
+        rx = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(map(re.escape, other_keys)) + r")(?![A-Za-z0-9])")
+        out = rx.sub(lambda m: hints[m.group(0)], out)
+    if unit_keys:
+        urx = re.compile(r"(?<![A-Za-z])(?:" + "|".join(map(re.escape, unit_keys)) + r")(?![A-Za-z0-9])")
+        out = urx.sub(
+            lambda m: (" " if m.start() > 0 and m.string[m.start() - 1].isdigit() else "") + hints[m.group(0)],
+            out,
+        )
+    return out
 
 
 def estimate_tts_cost_usd(spoken_text: str) -> float:

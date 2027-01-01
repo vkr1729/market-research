@@ -160,9 +160,16 @@ def load_video_config(path: Path | None = None) -> VideoConfig:
     if local_path.is_file():
         local_raw = tomllib.loads(local_path.read_text(encoding="utf-8"))
         if isinstance(local_raw.get("youtube"), dict):
-            raw["youtube"] = {**raw.get("youtube", {}), **local_raw["youtube"]}
+            yt_override = {k: v for k, v in local_raw["youtube"].items() if not (isinstance(v, str) and not v.strip())}
+            raw["youtube"] = {**raw.get("youtube", {}), **yt_override}
+        if isinstance(local_raw.get("cache"), dict):
+            raw["cache"] = {**raw.get("cache", {}), **local_raw["cache"]}
         if isinstance(local_raw.get("gcp_profiles"), list):
             raw["gcp_profiles"] = local_raw["gcp_profiles"]
+    if isinstance(raw.get("youtube"), dict):
+        for k in ("client_secret_file", "token_file"):
+            if k in raw["youtube"] and not str(raw["youtube"][k]).strip():
+                del raw["youtube"][k]
     ep_raw = dict(raw.get("episode", {}))
     caps_raw = {str(k): int(v) for k, v in (ep_raw.pop("act_word_caps", {}) or {}).items()}
     hints_raw = {str(k): str(v) for k, v in (ep_raw.pop("pronounce_hints", {}) or {}).items()}

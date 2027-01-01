@@ -744,7 +744,7 @@ def test_cli_video_assets_defaults_to_opening_horizon(tmp_path, monkeypatch):
     seen_themes = []
     monkeypatch.setattr(cli, "ROOT", tmp_path)
     monkeypatch.setattr(cli, "REPORTS", tmp_path / "reports")
-    monkeypatch.setattr(gcp, "VertexClientPool", lambda _cfg: object())
+    monkeypatch.setattr(gcp, "VertexClientPool", lambda _cfg, **_kw: object())
     monkeypatch.setattr(vassets, "ensure_veo_clip", lambda theme, *a, **kw: seen_themes.append(theme) or tmp_path / f"{theme}.mp4")
     monkeypatch.setattr(vcfg, "load_video_config", lambda: vcfg.VideoConfig(
         models=vcfg.ModelsConfig(), voices=vcfg.VoicesConfig(), episode=vcfg.EpisodeConfig(),

@@ -358,6 +358,7 @@ def align_manifest(
     qa_flags: list[dict[str, Any]] = []
     qa_lines: list[dict[str, Any]] = []
 
+    whisper_enabled = model is not None
     try:
         for row in manifest.get("turns", []):
             wav_path = lines_dir / row["wav"]
@@ -398,9 +399,15 @@ def align_manifest(
                 sw["beat_id"] = row["beat_id"]
                 all_spoken_words.append(sw)
             if model is not None:
+                from .tts import _apply_hints
                 heard = " ".join(w["word"] for w in asr_words)
-                qa_lines.append({"beat_id": row["beat_id"], "turn_index": row["turn_index"], "heard": heard,
-                                 **score(row.get("spoken_text") or row["display_text"], heard)})
+                raw_spoken = row.get("spoken_text") or row["display_text"]
+                sc = score(raw_spoken, heard)
+                expected_spoken = _apply_hints(raw_spoken, cfg.pronounce_hints)
+                if expected_spoken != raw_spoken:
+                    sc_hint = score(expected_spoken, heard)
+                    sc = max((sc, sc_hint), key=lambda s: (s["match"], -len(s["numbers_missing"])))
+                qa_lines.append({"beat_id": row["beat_id"], "turn_index": row["turn_index"], "heard": heard, **sc})
             if mismatches:
                 qa_flags.append({"beat_id": row["beat_id"], "turn_index": row["turn_index"], "diffs": mismatches[:6]})
 
@@ -443,5 +450,8 @@ def align_manifest(
         encoding="utf-8",
     )
     (video_dir / "chapters.txt").write_text(build_chapters(timeline_turns), encoding="utf-8")
-    (video_dir / "asr_qa.json").write_text(json.dumps({"flags": qa_flags, "lines": qa_lines}, indent=2), encoding="utf-8")
+    (video_dir / "asr_qa.json").write_text(
+        json.dumps({"whisper_enabled": whisper_enabled, "flags": qa_flags, "lines": qa_lines}, indent=2),
+        encoding="utf-8",
+    )
     return timeline

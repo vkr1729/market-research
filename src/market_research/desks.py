@@ -32,6 +32,8 @@ def audit_desk_file(week_dir: Path, desk_id: str) -> tuple[list[str], list[str]]
         snap = json.loads(snap_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return [f"{desk_id}: invalid evidence or snapshot JSON ({exc})"], []
+    if not (isinstance(desk, dict) and isinstance(ev, dict) and isinstance(snap, dict)):
+        return [f"{desk_id}: desk, evidence, and snapshot must be JSON objects"], []
     return evidence.audit(desk, ev, functools.partial(_lookup_ref, snap))
 
 
@@ -41,10 +43,15 @@ def check_desk_links(week_dir: Path, desk_id: str, *, get: Any = None, ttl_s: in
     from . import links
 
     ev_path = week_dir / "evidence" / f"{desk_id}.json"
+    cache_path = week_dir / "evidence" / f"{desk_id}.links.json"
     if not ev_path.is_file():
         return [], []
-    ev = json.loads(ev_path.read_text(encoding="utf-8"))
-    cache_path = week_dir / "evidence" / f"{desk_id}.links.json"
+    try:
+        ev = json.loads(ev_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"{desk_id}: invalid evidence JSON ({exc})"], []
+    if not isinstance(ev, dict):
+        return [f"{desk_id}: evidence JSON must be an object"], []
     try:
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -55,7 +62,7 @@ def check_desk_links(week_dir: Path, desk_id: str, *, get: Any = None, ttl_s: in
     now_ts = time.time()
     errors: list[str] = []
     warnings: list[str] = []
-    dirty = False
+    dirty = not cache_path.is_file()
     for c in ev.get("claims") or []:
         if not isinstance(c, dict) or c.get("kind") not in ("news", "news_figure"):
             continue
@@ -66,8 +73,9 @@ def check_desk_links(week_dir: Path, desk_id: str, *, get: Any = None, ttl_s: in
             status, final_url = str(hit.get("status")), str(hit.get("final_url") or url)
         else:
             status, final_url = links.check_link(url, quote, getter)
-            cache[key] = {"status": status, "final_url": final_url, "checked_ts": now_ts}
-            dirty = True
+            if status in ("verified", "dead", "quote_missing"):
+                cache[key] = {"status": status, "final_url": final_url, "checked_ts": now_ts}
+                dirty = True
         if status == "verified":
             continue
         if status == "blocked":

@@ -68,13 +68,18 @@ def _security(row: dict) -> tuple[str, str]:
 def treasury_upcoming(rows: list[dict], start: date, end: date) -> list[dict]:
     out = []
     for r in rows:
-        day = date.fromisoformat(str(r.get("competitiveAuctionCloseDate"))[:10])
+        raw_d = str(r.get("competitiveAuctionCloseDate") or "")[:10]
+        try:
+            day = date.fromisoformat(raw_d)
+        except ValueError:
+            continue
         if not start <= day <= end:
             continue
         kind, name = _security(r)
         size = _num(r.get("offeringAmount"))
+        imp = 1 if kind in ("Bill", "FRN") else 3 if any(t in name for t in ("10-Year", "20-Year", "30-Year")) else 2
         out.append(event("auction", f"{name} auction", day, clock(r.get("competitiveAuctionCloseTime", "")), desk="rates",
-                         importance=1 if kind in ("Bill", "FRN") else 3 if "10-Year" in name or "30-Year" in name else 2,
+                         importance=imp,
                          source="TreasuryDirect", url="https://www.treasurydirect.gov/auctions/upcoming/",
                          size_bn=size / 1e9 if size else None, cusip=r.get("cusip")))
     return out
@@ -84,17 +89,23 @@ def treasury_results(rows: list[dict], start: date, end: date) -> list[dict]:
     """Shares use the competitive total inside the offering, as Treasury's own release does. No tail: no free source."""
     out = []
     for r in rows:
-        day = date.fromisoformat(str(r.get("competitiveAuctionCloseDate"))[:10])
+        raw_d = str(r.get("competitiveAuctionCloseDate") or "")[:10]
+        try:
+            day = date.fromisoformat(raw_d)
+        except ValueError:
+            continue
         kind, name = _security(r)
         total = _num(r.get("subtotalCompetitiveParAwardedInsideOfOfferingAmount"))
-        if kind == "Bill" or not start <= day <= end or not total:
+        if kind in ("Bill", "FRN") or not start <= day <= end or not total:
             continue
         share = {k: round(v / total * 100, 1) for k, f in (("indirect_pct", "indirectBiddersCompetitiveParAwarded"),
                  ("direct_pct", "directBiddersCompetitiveParAwarded"), ("dealer_pct", "primaryDealersCompetitiveParAwarded"))
                  if (v := _num(r.get(f))) is not None}
+        hy = _num(r.get("highYield"))
+        size = _num(r.get("offeringAmount"))
         out.append({"date": day.isoformat(), "security": name, "cusip": r.get("cusip"),
-                    "high_yield_pct": _num(r.get("highYield")) or _num(r.get("highDiscountMargin")),
-                    "bid_to_cover": _num(r.get("bidToCoverRatio")), "size_bn": (_num(r.get("offeringAmount")) or 0) / 1e9,
+                    "high_yield_pct": hy,
+                    "bid_to_cover": _num(r.get("bidToCoverRatio")), "size_bn": size / 1e9 if size else None,
                     **share})
     return sorted(out, key=lambda x: (x["date"], x["security"]))
 
@@ -132,8 +143,8 @@ def fomc_meetings(page: str, year: int) -> list[dict]:
                                   block[1] if block else "", re.S):
         m = re.fullmatch(r"\s*(\d+)-(\d+)(\*?)\s*", days)
         names = [MONTHS.get(x.strip()) or next((i for n, i in MONTHS.items() if n.startswith(x.strip()[:3])), None)
-                 for x in month.split("/")]
-        if m and names[0]:  # "Apr/May 30-1" spans two months; cancelled and unscheduled rows do not match
+                 for x in month.split("/") if x.strip()]
+        if m and names and all(names):  # "Apr/May 30-1" spans two months; cancelled and unscheduled rows do not match
             out.append({"start": date(year, names[0], int(m[1])).isoformat(),
                         "end": date(year, names[-1], int(m[2])).isoformat(), "projections": bool(m[3])})
     return out
@@ -148,9 +159,11 @@ def bea_events(ics: str, start: date, end: date) -> list[dict]:
         et = datetime.strptime(when[1], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc).astimezone(NY)
         title = name[1].strip().replace("\\,", ",").replace("\\;", ";")
         if start <= et.date() <= end:
-            big = title.startswith(("GDP", "Personal Income"))
-            out.append(event("data", title, et.date(), et.time(), desk="rates" if "Personal Income" in title else "global-macro",
-                             importance=3 if big else 2 if "International Trade" in title else 1, source="BEA",
+            regional = ("by county" in title.lower()) or ("by state" in title.lower())
+            big = (not regional) and title.startswith(("GDP", "Personal Income"))
+            desk = "rates" if (not regional and "Personal Income" in title) else "global-macro"
+            imp = 3 if big else 2 if (not regional and "International Trade" in title) else 1
+            out.append(event("data", title, et.date(), et.time(), desk=desk, importance=imp, source="BEA",
                              url="https://www.bea.gov/news/schedule"))
     return out
 

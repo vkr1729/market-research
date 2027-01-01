@@ -420,23 +420,41 @@ def test_pid_alive_rejects_non_runner_pid():
     assert not jobs.pid_alive(os.getpid())  # current pytest process is not market_research.jobs
 
 
+def _spawn_ready_sleep(arg: str) -> subprocess.Popen:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; print('ready', flush=True); time.sleep(30)", arg],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None and proc.stdout.readline().strip() == "ready"
+    return proc
+
+
 @pytest.mark.parametrize("arg", ["auto-weekly", "autopilot"])
 def test_pid_alive_accepts_scheduled_commands(arg):
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", arg])
+    proc = _spawn_ready_sleep(arg)
     try:
         assert jobs.pid_alive(proc.pid)
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
 
 
 def test_pid_alive_rejects_partial_command_match():
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "auto-weekly-other"])
+    proc = _spawn_ready_sleep("auto-weekly-other")
     try:
         assert not jobs.pid_alive(proc.pid)
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
 
 
 def test_fallback_restores_backup_between_accounts(reports, monkeypatch, tmp_path, sample_bench):
