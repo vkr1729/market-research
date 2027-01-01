@@ -39,7 +39,7 @@ def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_pat
     out_dir = tmp_path / "site"
     written, latest = render.render_public_site(reports, TEMPLATES, out_dir, ROOT / "content" / "playbook.md")
     assert latest == "2026-W48"
-    assert len(written) == 5
+    assert len(written) == 6
 
     rel_paths = {p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()}
     assert rel_paths == {
@@ -47,6 +47,7 @@ def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_pat
         "2026-W48/regime.html",
         "index.html",
         "robots.txt",
+        "status.json",
         "vercel.json",
     }
 

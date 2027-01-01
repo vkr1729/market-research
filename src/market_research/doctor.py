@@ -55,6 +55,85 @@ def query_agy_quota(account: str = "agy1") -> tuple[float | None, datetime | Non
         return None, None
 
 
+def run_full_checks(*, root: Path = ROOT, min_free_gb: float = 20.0, max_commit_days: int = 45,
+                    check_youtube: bool = True) -> list[dict[str, str]]:
+    """Friday health check (`mr doctor`): zero spend, never prints secrets or opens a browser."""
+    results: list[dict[str, str]] = []
+
+    def rec(name: str, ok: bool, detail: str, warn: bool = False) -> None:
+        status = "PASS" if ok else ("WARN" if warn else "FAIL")
+        results.append({"check": name, "status": status, "detail": detail[:240]})
+
+    # 1. Required CLI programs
+    for tool in ("uv", "node", "ffmpeg", "ffprobe", "agy"):
+        found = shutil.which(tool)
+        rec(f"tool_{tool}", bool(found), found or "not found in PATH")
+
+    # 2. Agent login / quota
+    acct = jobs.load_settings()["agy"]["accounts"][0]
+    pct, reset_dt = query_agy_quota(acct)
+    rec("agent_quota", pct is not None, f"account={acct} remaining_pct={pct} reset={reset_dt}", warn=True)
+
+    # 3. Free disk (>= 20 GB)
+    free_gb = shutil.disk_usage(root).free / (1024**3)
+    rec("disk_free_gb", free_gb >= min_free_gb, f"{free_gb:.1f} GB free (need {min_free_gb:.0f} GB)")
+
+    # 4. Opening clips
+    clips = sorted((root / "video" / "public" / "veo").glob("*.mp4")) if (root / "video" / "public" / "veo").is_dir() else []
+    rec("opening_clips", len(clips) > 0, f"{len(clips)} clip(s) found")
+
+    # 5. Browser (Playwright)
+    try:
+        import playwright  # noqa: F401
+        pw_ok, pw_detail = True, "playwright importable"
+    except ImportError:
+        pw_ok, pw_detail = False, "playwright not installed (uv sync --extra preflight)"
+    rec("playwright", pw_ok, pw_detail, warn=True)
+
+    # 6. Speech model config & credentials presence (never reads file contents)
+    from .video import config as vcfg
+    try:
+        vc = vcfg.load_video_config(root / "config" / "video.toml")
+        rec("video_config", True, f"tts={vc.models.tts}")
+        token_p = Path(vc.youtube.token_file).expanduser()
+        if check_youtube and token_p.is_file():
+            try:
+                from .video import youtube
+                svc = youtube._load_youtube_service(vc.youtube)
+                resp = svc.channels().list(part="id", mine=True).execute()
+                rec("youtube_login", bool(resp.get("items")), "token refreshed & channels.list ok")
+            except Exception as exc:  # noqa: BLE001 — report login failure without crashing doctor
+                rec("youtube_login", False, f"{type(exc).__name__}: {exc}")
+        else:
+            rec("youtube_login", token_p.is_file(), f"token file exists={token_p.is_file()}", warn=not check_youtube)
+        gcp_ok = [p.name for p in vc.gcp_profiles if p.resolved_adc_path.is_file()]
+        rec("gcp_credentials", bool(gcp_ok), f"{len(gcp_ok)}/{len(vc.gcp_profiles)} credential file(s) present")
+    except Exception as exc:  # noqa: BLE001
+        rec("video_config", False, f"{type(exc).__name__}: {exc}")
+
+    # 7. Environment variable presence only (never opens .env)
+    for var in ("FRED_API_KEY", "VERCEL_TOKEN", "SMTP_SERVER", "SENDER_EMAIL"):
+        present = bool(os.environ.get(var, "").strip())
+        rec(f"env_{var.lower()}", present, "set in env" if present else "not set in current env (check .env)", warn=True)
+
+    # 8. Spend ledger
+    ledger_state = HOME / ".local" / "state" / "market_research" / "usage_ledger.jsonl"
+    ledger_legacy = root / ".cache" / "video_assets" / "usage_ledger.jsonl"
+    found_ledger = ledger_state if ledger_state.is_file() else (ledger_legacy if ledger_legacy.is_file() else None)
+    rec("spend_ledger", found_ledger is not None, str(found_ledger) if found_ledger else "missing (will start at 0)", warn=True)
+
+    # 9. Last commit age (> 45d warns before GitHub disables scheduled workflows at 60d)
+    try:
+        out = subprocess.run(["git", "log", "-1", "--format=%ct"], cwd=root, capture_output=True, text=True, timeout=10)
+        ts = int(out.stdout.strip())
+        age_days = (datetime.now(timezone.utc).timestamp() - ts) / 86400.0
+        rec("repo_commit_age", age_days <= max_commit_days, f"{age_days:.1f} days old (warn > {max_commit_days}d)", warn=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        rec("repo_commit_age", False, f"{type(exc).__name__}: {exc}", warn=True)
+
+    return results
+
+
 def _run_canary(job_id: str, account: str, prompt: str, label: str, writable: list[Path], *,
                 schema: dict | None = None, conversation: str | None = None, timeout_s: int = 120):
     settings = jobs.agy_settings(writable)

@@ -1712,4 +1712,18 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
         ],
     }, indent=2) + "\n", encoding="utf-8")
     written.append(vercel_cfg)
+
+    from datetime import datetime, timezone
+
+    latest_snap = read_json(reports / latest / "snapshot.json", {}) or {}
+    latest_desks = sorted(load_desk_editions(reports / latest))
+    status_file = out_dir / "status.json"
+    status_file.write_text(json.dumps({
+        "week": latest,
+        "asof": latest_snap.get("asof"),
+        "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "desks": [d for d in DESK_IDS if d in latest_desks],
+        "missing": [d for d in DESK_IDS if d not in latest_desks],
+    }, indent=2) + "\n", encoding="utf-8")
+    written.append(status_file)
     return written, latest

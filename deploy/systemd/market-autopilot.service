@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly edition
+OnFailure=market-autopilot-alert.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+Environment=MR_UNATTENDED=1
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:idle --who=market-autopilot --why="Weekly edition" @UV@ run mr autopilot --tick
+TimeoutStartSec=20h

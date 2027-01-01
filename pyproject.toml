@@ -24,6 +24,9 @@ video = [
     "google-auth-oauthlib>=1.2",
     "pydantic>=2.7",
 ]
+preflight = [
+    "playwright>=1.49,<2",
+]
 
 [project.scripts]
 mr = "market_research.cli:main"
