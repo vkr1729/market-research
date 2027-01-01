@@ -1,5 +1,5 @@
 [autopilot]
-mode = "shadow"            # "live" at the end of Phase 3
+mode = "live"               # flipped live after install-autopilot.sh + doctor + preflight checks
 min_desks = 4              # one or two desks may be missing
 min_quota_pct = 15
 
@@ -8,7 +8,7 @@ writer = ""                # empty: agy.model in refresh.toml
 reviewer = "gemini-helium-xhigh"   # not the writer's model, so the two are less likely to share a mistake
 
 [video]
-enabled = false            # true at the end of Phase 7
+enabled = true             # flipped live after cost estimate & doctor checks (spending alerts only, never caps)
 alert_at_sgd = [8.00, 12.50]       # a message only; spending never shortens or stops a video
 max_takes = 3              # a line is never bought more often than this, whatever goes wrong
 default_plate = "atrium_dawn"

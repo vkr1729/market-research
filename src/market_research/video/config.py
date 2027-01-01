@@ -157,7 +157,7 @@ def load_video_config(path: Path | None = None) -> VideoConfig:
     cfg_path = DEFAULT_CONFIG_PATH if path is None else path
     raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     local_path = cfg_path.with_name("video.local.toml")
-    if path is None and local_path.is_file():
+    if local_path.is_file():
         local_raw = tomllib.loads(local_path.read_text(encoding="utf-8"))
         if isinstance(local_raw.get("youtube"), dict):
             raw["youtube"] = {**raw.get("youtube", {}), **local_raw["youtube"]}

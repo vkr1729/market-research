@@ -2,11 +2,11 @@
   const faults = [];
   const add = (rule, detail) => faults.push({ rule, detail: String(detail).slice(0, 160) });
   const shown = (el) => !el.closest("details:not([open]), [hidden], [popover]") && el.getClientRects().length > 0;
-  const name = (el) => el.id || el.closest("[id]")?.id || el.className?.baseVal || el.className || el.tagName;
+  const name = (el) => el.id || el.closest("[id]")?.id || (typeof el.className === "string" ? el.className : el.className?.baseVal) || el.tagName;
 
   for (const g of document.querySelectorAll(".plotly-graph-div, .js-plotly-plot")) {
     if (!shown(g)) continue;
-    const marks = ".scatterlayer path.js-line, .scatterlayer .point, .barlayer .point, .heatmaplayer image, .pielayer path, .boxlayer path, .indicatorlayer *";
+    const marks = ".scatterlayer path.js-line, .scatterlayer .point, .barlayer .point, .waterfalllayer path, .heatmaplayer image, .pielayer path, .boxlayer path, .indicatorlayer *";
     if (!g.querySelector(marks)) add("empty chart", name(g));
   }
   for (const m of document.querySelectorAll(".mermaid")) if (shown(m) && !m.querySelector("svg")) add("diagram not drawn", name(m));
@@ -22,7 +22,7 @@
     if (own && shown(el) && (/^(none|nan|null|undefined)$/i.test(own) || /\bundefined\b|\bNaN\b|\{\{|\}\}|\{%|\[object /.test(own))) add("raw value shown", own);
   }
   for (const svg of document.querySelectorAll("figure svg")) {
-    if (!shown(svg)) continue;
+    if (!shown(svg) || svg.closest(".js-plotly-plot")) continue;
     const frame = svg.getBoundingClientRect();
     const texts = [...svg.querySelectorAll("text")].filter((t) => t.textContent.trim())
       .map((t) => ({ t: t.textContent.trim(), r: t.getBoundingClientRect() })).filter((x) => x.r.width > 1);
