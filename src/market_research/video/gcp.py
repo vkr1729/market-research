@@ -13,12 +13,14 @@ import logging
 import math
 import os
 import re
+import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ..spend import billing_month, crossed, surely_unbilled, with_retry
 from .config import GcpProfile, ROOT, VideoConfig
 
 T = TypeVar("T")
@@ -94,8 +96,7 @@ def assert_vertex_only_env(env: dict[str, str] | None = None) -> None:
 
 
 def _month_key(ts: datetime | None = None) -> str:
-    dt = datetime.now(timezone.utc) if ts is None else ts
-    return dt.strftime("%Y-%m")
+    return billing_month(datetime.now(timezone.utc) if ts is None else ts)
 
 
 def _sum_month_rows(
@@ -133,6 +134,34 @@ def _sum_month_rows(
         else:
             _log.warning("Skipping ledger row %d for %s: invalid est_cost %r", lineno, profile_name, val)
     return round(total, 6)
+
+
+def resolve_ledger_path(raw: str | Path) -> Path:
+    """Resolve `~` or absolute ledger paths directly; keep repo-relative paths under `ROOT`."""
+    p = Path(raw).expanduser()
+    return p if p.is_absolute() else (ROOT / p)
+
+
+def check_ledger_health(ledger_path: Path) -> list[str]:
+    """Inspect ledger without raising: report missing file or corrupt JSONL lines."""
+    if not ledger_path.exists():
+        return [f"usage ledger missing: {ledger_path}"]
+    bad = 0
+    try:
+        for raw in ledger_path.read_text(encoding="utf-8").splitlines():
+            s = raw.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except json.JSONDecodeError:
+                bad += 1
+                continue
+            if not isinstance(obj, dict):
+                bad += 1
+    except OSError as exc:
+        return [f"usage ledger unreadable: {type(exc).__name__}"]
+    return [f"usage ledger has {bad} corrupt row(s): {ledger_path}"] if bad else []
 
 
 def monthly_spend(
@@ -224,7 +253,7 @@ def reserve_usage(
             os.fchmod(fh.fileno(), 0o600)
             fh.seek(0)
             spent = _sum_month_rows(fh.readlines(), profile.name, target_month, profile.currency.upper(), ledger_path)
-            if spent + est_cost > profile.breaker_limit:
+            if profile.stop_at_limit and spent + est_cost > profile.breaker_limit:
                 return None, spent
             rid = uuid.uuid4().hex[:16]
             entry = {
@@ -472,11 +501,18 @@ class VertexClientPool:
         ledger_path: Path | None = None,
         client_factory: Callable[[GcpProfile, str], Any] | None = None,
         env: dict[str, str] | None = None,
+        alert_levels: dict[str, list[float]] | None = None,
+        on_alert: Callable[[str, str], None] | None = None,
     ) -> None:
         self.cfg = cfg
-        self.ledger_path = ledger_path if ledger_path is not None else (ROOT / cfg.cache.ledger_path)
+        self.ledger_path = ledger_path if ledger_path is not None else resolve_ledger_path(cfg.cache.ledger_path)
         self._factory = _default_client_factory if client_factory is None else client_factory
         self._env = env
+        self._alert_levels = alert_levels or {}
+        self._on_alert = on_alert
+        if self._on_alert is not None:
+            for issue in check_ledger_health(self.ledger_path):
+                self._on_alert(f"ledger:{self.ledger_path.name}:{issue.split(':', 1)[0]}", issue)
 
     @property
     def active_profiles(self) -> list[GcpProfile]:
@@ -538,14 +574,23 @@ class VertexClientPool:
                 continue
             try:
                 client = self._factory(profile, location)
-                result = fn(client, profile)
+                result = with_retry(lambda c=client, p=profile: fn(c, p), time.sleep)
             except Exception as exc:  # noqa: BLE001 — inspect typed/message billing errors for failover
-                finalize_reservation(self.ledger_path, rid, commit=False)
+                # A timeout may still be billed, so its cost stays on the books. A rejected call costs nothing.
+                finalize_reservation(self.ledger_path, rid, commit=not (surely_unbilled(exc) or is_failover_error(exc)))
                 if is_failover_error(exc):
                     errors.append(f"{profile.name}: {type(exc).__name__}: {exc}")
                     continue
                 raise
             finalize_reservation(self.ledger_path, rid, commit=True)
+            if self._on_alert is not None:
+                levels = self._alert_levels.get(profile.currency.upper(), [])
+                for lvl in crossed(spent, spent + profile_cost, levels):
+                    self._on_alert(
+                        f"spend:{_month_key()}:{profile.name}:{lvl:.2f}",
+                        f"Monthly voice spend on {profile.name} crossed {lvl:.2f} {profile.currency} "
+                        f"(now ~{spent + profile_cost:.2f} {profile.currency}). Videos continue uninterrupted.",
+                    )
             return result, profile
 
         raise SpendBreakerError("All enabled GCP profiles exhausted or blocked: " + " | ".join(errors))

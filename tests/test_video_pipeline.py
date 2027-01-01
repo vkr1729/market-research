@@ -1085,7 +1085,7 @@ def test_add_to_playlist_dedup_position_and_weekly_playlist_cli(tmp_path: Path, 
             return FakeExec({"items": []})
 
         def insert(self, *, body, **_kw):
-            assert body["snippet"]["title"] == "All 6 Desks · 2026-W52"
+            assert body["snippet"]["title"] == "Weekly Desks · 2026-W52"
             return FakeExec({"id": "PL_WEEK"})
 
     class FakePlaylistItems:

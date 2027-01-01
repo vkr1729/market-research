@@ -113,7 +113,44 @@ def build_description(
     return sanitize_text("\n".join(parts), 5000)
 
 
-def _load_youtube_service(cfg: YouTubeConfig) -> Any:
+class LoginExpired(RuntimeError):
+    """The saved YouTube login no longer works and nobody is there to sign in."""
+
+
+class QuotaExceeded(RuntimeError):
+    """YouTube API daily quota exhausted; wait until after midnight Pacific time."""
+
+
+def _is_yt_quota_error(exc: BaseException) -> bool:
+    txt = str(exc)
+    return "quotaExceeded" in txt or "dailyLimitExceeded" in txt
+
+
+def _yt_retry(fn: Any, *, tries: int = 3) -> Any:
+    """Retry transient YouTube API errors (L6). Never swallow QuotaExceeded or LoginExpired."""
+    import time
+    last_exc: Exception | None = None
+    for attempt in range(tries):
+        try:
+            return fn()
+        except (LoginExpired, QuotaExceeded):
+            raise
+        except Exception as exc:  # noqa: BLE001 — googleapiclient raises HttpError/OSError variants
+            if _is_yt_quota_error(exc):
+                raise QuotaExceeded(str(exc)) from exc
+            status = getattr(getattr(exc, "resp", None), "status", None)
+            transient = isinstance(exc, OSError) or status in (429, 500, 502, 503, 504)
+            if not transient or attempt + 1 >= tries:
+                raise
+            last_exc = exc
+            time.sleep(2 ** attempt)
+    assert last_exc is not None
+    raise last_exc
+
+
+def _load_youtube_service(cfg: YouTubeConfig, *, interactive: bool | None = None) -> Any:
+    interactive = os.environ.get("MR_UNATTENDED") != "1" if interactive is None else interactive
+    from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -126,7 +163,12 @@ def _load_youtube_service(cfg: YouTubeConfig) -> Any:
         creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+            try:
+                creds.refresh(Request())
+            except RefreshError as exc:
+                raise LoginExpired("YouTube refused the saved login. Run `uv run mr youtube-login` once.") from exc
+        elif not interactive:
+            raise LoginExpired("No usable YouTube login is saved. Run `uv run mr youtube-login` once.")
         else:
             if not secret_path.exists():
                 raise FileNotFoundError(f"YouTube OAuth client JSON missing: {secret_path}")
@@ -312,7 +354,7 @@ def sync_weekly_playlist(
             continue
         entries.append((desk, vid_id))
 
-    title = f"All 6 Desks · {week}"
+    title = f"All 6 Desks · {week}" if len(entries) == 6 else f"Weekly Desks · {week}"
     registry_key = f"all-desks:{week}"
     description = (
         f"Frozen {week} macro briefing playlist across published desks. "
@@ -560,10 +602,7 @@ def upload_episode(
         actual_p = str(published.get("privacy_actual") or "")
         req_p = str(published.get("privacy_requested") or "")
         if actual_p and req_p and actual_p != req_p and not any("privacyStatus=" in w for w in warnings):
-            warnings.append(
-                f"YouTube returned privacyStatus={actual_p!r} (requested {req_p!r}). "
-                "Unverified API projects may lock uploads to 'private' until completing the YouTube API Compliance Audit."
-            )
+            warnings.append(f"YouTube returned privacyStatus={actual_p!r} (requested {req_p!r}).")
     else:
         body = {
             "snippet": {
@@ -584,7 +623,7 @@ def upload_episode(
         req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
         resp = None
         while resp is None:
-            _status, resp = req.next_chunk()
+            _status, resp = _yt_retry(req.next_chunk)
 
         if not isinstance(resp, dict) or not resp.get("id"):
             raise RuntimeError(f"YouTube videos.insert returned unexpected payload: {resp!r}")
@@ -593,10 +632,7 @@ def upload_episode(
             raise RuntimeError(f"Unexpected YouTube video ID returned: {vid_id!r}")
         actual_privacy = str((resp.get("status") or {}).get("privacyStatus", ""))
         if actual_privacy != privacy:
-            warnings.append(
-                f"YouTube returned privacyStatus={actual_privacy!r} (requested {privacy!r}). "
-                "Unverified API projects may lock uploads to 'private' until completing the YouTube API Compliance Audit."
-            )
+            warnings.append(f"YouTube returned privacyStatus={actual_privacy!r} (requested {privacy!r}).")
 
         # Persist published.json immediately after videos.insert so follow-up failures cannot orphan/duplicate.
         published = {
@@ -617,17 +653,20 @@ def upload_episode(
     if not published.get("thumbnail_uploaded") and thumbnail_path is not None and thumbnail_path.exists():
         mime = "image/jpeg" if thumbnail_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
         try:
-            yt.thumbnails().set(
+            _yt_retry(lambda: yt.thumbnails().set(
                 videoId=vid_id,
                 media_body=MediaFileUpload(str(thumbnail_path), mimetype=mime),
-            ).execute()
+            ).execute())
             published["thumbnail_uploaded"] = True
+        except QuotaExceeded:
+            _atomic_write_text(out_manifest, json.dumps(published, indent=2))
+            raise
         except Exception as exc:  # noqa: BLE001 — preserve published.json after live video insert
             warnings.append(f"thumbnail upload failed: {type(exc).__name__}: {exc}")
 
     if not published.get("captions_uploaded") and captions_path is not None and captions_path.exists():
         try:
-            yt.captions().insert(
+            _yt_retry(lambda: yt.captions().insert(
                 part="snippet",
                 body={
                     "snippet": {
@@ -638,8 +677,11 @@ def upload_episode(
                     }
                 },
                 media_body=MediaFileUpload(str(captions_path), mimetype="application/x-subrip"),
-            ).execute()
+            ).execute())
             published["captions_uploaded"] = True
+        except QuotaExceeded:
+            _atomic_write_text(out_manifest, json.dumps(published, indent=2))
+            raise
         except Exception as exc:  # noqa: BLE001 — preserve published.json after live video insert
             warnings.append(f"captions upload failed: {type(exc).__name__}: {exc}")
 

@@ -846,7 +846,7 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
                 pause_same_speaker_ms=cfg.desk_episode.pause_same_speaker_ms,
                 pause_turn_handoff_ms=cfg.desk_episode.pause_turn_handoff_ms,
             )
-            max_tts_calls: int | None = cfg.desk_episode.max_tts_calls_per_run
+            max_tts_calls: int | None = None
             bed_opt: bool | None = cfg.desk_episode.ambient_bed
             sfx_style = cfg.desk_episode.sfx_style
             sb_path = vdir / "storyboard.json"
@@ -1050,6 +1050,41 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
         finally:
             tmp_mp4.unlink(missing_ok=True)
         print(f"Final video ready: {_display_path(final_mp4)} (video={v_dur:.3f}s, audio={a_dur:.3f}s)")
+        return 0
+    if sub == "thumbnail":
+        from . import autopilot_runner
+        if not is_desk or desk is None:
+            print("ERROR --desk <slug> is required for `mr video-thumbnail`.")
+            return 1
+        acfg = autopilot_runner.load_config()
+        plate = autopilot_runner._plate_for_desk(acfg, desk)
+        clip = video_root / "public" / "veo" / f"{plate}.mp4"
+        if not clip.is_file():
+            print(f"ERROR Opening clip missing: {_display_path(clip)}")
+            return 1
+        vdir.mkdir(parents=True, exist_ok=True)
+        frame_jpg = vdir / ".thumb_frame.jpg"
+        subprocess.run(
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", "1", "-i", str(clip), "-frames:v", "1", str(frame_jpg)],
+            check=True,
+        )
+        desk_json = read_json(paths["desk_json"], {}) or {}
+        sb = read_json(vdir / "storyboard.json", {}) or {}
+        thumb_spec = ((desk_json.get("video") or {}).get("thumbnail_spec") or {}) if isinstance(desk_json, dict) else {}
+        hook_words = str(thumb_spec.get("hook_words") or "")
+        if not hook_words and isinstance(sb, dict):
+            h_scene = next((sc for sc in (sb.get("scenes") or []) if isinstance(sc, dict) and sc.get("archetype") == "hook_title"), None)
+            if h_scene:
+                hook_words = " ".join(str(h_scene.get("headline") or "").split()[:4])
+        if not hook_words:
+            hook_words = str(vcfg.DESK_LABELS.get(desk, desk)).upper()
+        badge = str(thumb_spec.get("badge_text") or vcfg.DESK_LABELS.get(desk, desk).upper())
+        out_png, out_jpg = vassets.render_thumbnail(
+            frame_jpg, hook_words=hook_words, badge_text=badge,
+            out_png=vdir / "video_thumb.png", out_jpg=vdir / "video_thumb.jpg",
+        )
+        frame_jpg.unlink(missing_ok=True)
+        print(f"Wrote {_display_path(out_png)}" + (f" and {_display_path(out_jpg)}" if out_jpg else ""))
         return 0
     if sub == "flip":
         from . import publish as pubmod
@@ -1312,8 +1347,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("command", choices=["fetch", "render", "weekly", "facts", "check", "desk-check", "serve", "open", "resolve",
                                             "score", "pulse-fetch", "pulse-facts", "pulse-check", "pulse-render", "prompt",
                                             "verify", "publish", "email", "auto-weekly", "autopilot", "doctor", "youtube-login",
+                                            "budget",
                                             "video-prompt", "video-check", "video-bundle", "video-diagrams",
-                                            "video-assets", "video-build", "video-publish", "video-flip", "video-weekly-playlist",
+                                            "video-assets", "video-build", "video-thumbnail", "video-publish", "video-flip", "video-weekly-playlist",
                                             "video-context"])
     parser.add_argument("urls", nargs="*", help="For `mr resolve`: grounding-redirect URLs to resolve. "
                                                 "For `mr prompt`: weekly | editor | pulse")
@@ -1397,6 +1433,25 @@ def main(argv: list[str] | None = None) -> None:
         token_path.parent.mkdir(parents=True, exist_ok=True)
         youtube._atomic_write_text(token_path, creds.to_json(), mode=0o600)
         print(f"Saved YouTube token to {token_path}")
+        return
+    if args.command == "budget":
+        from . import autopilot_runner
+        from .spend import billing_month
+        from .video import config as vcfg, gcp
+        v_cfg = vcfg.load_video_config()
+        a_cfg = autopilot_runner.load_config()
+        ledger = gcp.resolve_ledger_path(v_cfg.cache.ledger_path)
+        month = billing_month(pd.Timestamp.now("UTC").to_pydatetime())
+        levels = a_cfg["video"].get("alert_at_sgd") or []
+        print(f"Billing month (PT): {month}")
+        print(f"Ledger: {ledger}")
+        for issue in gcp.check_ledger_health(ledger):
+            print(f"WARN  {issue}")
+        for p in v_cfg.gcp_profiles:
+            if not p.enabled:
+                continue
+            spent = gcp.monthly_spend(ledger, p.name, month, currency=p.currency) if ledger.exists() else 0.0
+            print(f"  {p.name}: {spent:.2f} {p.currency} (alert levels SGD: {levels}; spending never stops videos)")
         return
     if args.command == "doctor":
         from . import doctor

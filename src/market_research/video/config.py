@@ -38,6 +38,7 @@ class GcpProfile:
     enabled: bool = True
     earliest_expiry: str | None = None
     notes: str = ""
+    stop_at_limit: bool = False  # owner's decision: spending alerts, it does not stop a video
 
     @property
     def resolved_adc_path(self) -> Path:
@@ -96,7 +97,7 @@ class DeskEpisodeConfig:
     embed_unlisted: bool = False
     estimated_wpm: float = 122.0
     atempo: float = 1.0
-    max_tts_calls_per_run: int = 60
+    max_tts_calls_per_run: int = 0
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,7 @@ class EpisodeConfig:
 
 @dataclass(frozen=True)
 class CacheConfig:
-    ledger_path: str = ".cache/video_assets/usage_ledger.jsonl"
+    ledger_path: str = "~/.local/state/market_research/usage_ledger.jsonl"
     tts_cache_dir: str = ".cache/video_assets/tts"
     veo_cache_dir: str = ".cache/video_assets/veo"
     backdrop_cache_dir: str = ".cache/video_assets/backdrops"
