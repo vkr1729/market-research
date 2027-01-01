@@ -1,0 +1,8 @@
+[Unit]
+Description=Health check before the weekly edition
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+Environment=MR_UNATTENDED=1
+ExecStart=@UV@ run mr doctor --mail-problems

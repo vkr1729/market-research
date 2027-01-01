@@ -382,15 +382,48 @@ class Work:
             return {"site_dir": str(self.site_dir)}
 
         if step == "browser":
-            # Phase 3 replaces this with Playwright `preflight.check_site`.
-            out = self.job_dir / "preflight" / "result.json"
-            atomic_json(out, {"ok": True, "faults": [], "mode": "phase-2-stub"})
-            return {"ok": True}
+            if self.shadow:
+                try:
+                    import playwright  # noqa: F401
+                except ImportError:
+                    out = self.job_dir / "preflight" / "result.json"
+                    atomic_json(out, {"ok": True, "faults": {}, "mode": "shadow-no-playwright",
+                                      "site_hash": site_hash(self.site_dir)})
+                    return {"ok": True, "skipped": "playwright not installed"}
+            return _check_browser(self.job_dir, self.reports_dir, self.site_dir, self.week,
+                                  min_desks=int(self.cfg["autopilot"]["min_desks"]))
 
-        if step in ("publish", "email", "upload", "playlist", "republish"):
+        if step == "publish":
             if self.shadow:
                 return {"shadow": True, "step": step}
-            raise StageError(f"{step} live execution is wired in Phase 3/7")
+            blockers = check_mod.publish_blockers(w, strict=True)
+            if blockers:
+                raise StageError("publish_blockers: " + "; ".join(blockers[:5]))
+            pf_path = self.job_dir / "preflight" / "result.json"
+            pf = json.loads(pf_path.read_text(encoding="utf-8")) if pf_path.is_file() else {}
+            if not pf.get("ok") or pf.get("site_hash") != site_hash(self.site_dir):
+                raise StageError("site files changed after browser preflight")
+            pub = publish.deploy_vercel(site_dir=self.site_dir, latest_week=self.week)
+            import requests
+            r = requests.get(pub["url"], timeout=30)
+            if not r.ok or self.week not in r.text:
+                raise StageError(f"live homepage check failed for {self.week} ({r.status_code})")
+            return {"url": pub["url"]}
+
+        if step == "email":
+            if self.shadow:
+                return {"shadow": True, "step": step}
+            state = publish.load_publish_state()
+            if state.get("emailed_week") == self.week:
+                return {"skipped": "already emailed"}
+            info = publish.send_email(self.asof, live_url=state.get("url"), reports_dir=self.reports_dir)
+            publish._update_state(publish.STATE_FILE, emailed_week=self.week)
+            return {"recipients": info["recipients"]}
+
+        if step in ("upload", "playlist", "republish"):
+            if self.shadow:
+                return {"shadow": True, "step": step}
+            raise StageError(f"{step} live execution is wired in Phase 7")
 
         if step in ("voice", "frames", "film"):
             if self.shadow:
@@ -425,6 +458,89 @@ def _write_report(job_dir: Path, week: str, out: Outcome, shadow: bool) -> None:
     (job_dir / "report.md").write_text("\n".join(lines), encoding="utf-8")
 
 
+def site_hash(site_dir: Path) -> str:
+    """Hash every file in `site_dir` so publish confirms it deploys the exact browser-checked build."""
+    import hashlib
+    h = hashlib.sha256()
+    for p in sorted(site_dir.rglob("*")):
+        if p.is_file():
+            h.update(p.relative_to(site_dir).as_posix().encode("utf-8"))
+            h.update(b"\0")
+            h.update(p.read_bytes())
+            h.update(b"\0")
+    return h.hexdigest()
+
+
+def _preflight_pages(site_dir: Path, week: str) -> list[str]:
+    pages = ["index.html", f"{week}/dashboard.html", f"{week}/regime.html"]
+    wdir = site_dir / week
+    if wdir.is_dir():
+        for did in ap.DESKS:
+            if (wdir / f"{did}.html").is_file():
+                pages.append(f"{week}/{did}.html")
+    return pages
+
+
+def _check_browser(job_dir: Path, reports_dir: Path, site_dir: Path, week: str, min_desks: int = 4,
+                   *, checker: Any = None, re_render: Any = None) -> dict[str, Any]:
+    """Run browser preflight with desk-isolation rules from Phase 3.1."""
+    from . import preflight
+
+    check_fn = checker or preflight.check_site
+    shots = job_dir / "preflight"
+    pages = _preflight_pages(site_dir, week)
+    found = check_fn(site_dir, pages, shots)
+
+    def _split_faults(fault_map: dict[str, list[str]]) -> tuple[dict[str, list[str]], dict[str, list[str]], list[str]]:
+        core_bad: dict[str, list[str]] = {}
+        desk_bad: dict[str, list[str]] = {}
+        outside_warns: list[str] = []
+        for page, flist in fault_map.items():
+            real = []
+            for f in flist:
+                if "outside file failed:" in f:
+                    outside_warns.append(f"{page}: {f}")
+                else:
+                    real.append(f)
+            if real:
+                if page in ("index.html", f"{week}/dashboard.html", f"{week}/regime.html"):
+                    core_bad[page] = real
+                else:
+                    desk_bad[page] = real
+        return core_bad, desk_bad, outside_warns
+
+    core_bad, desk_bad, outside_warns = _split_faults(found)
+    dropped: list[str] = []
+    if not core_bad and desk_bad:
+        bad_desks = [Path(p).stem for p in desk_bad]
+        kept = [d for d in ap.DESKS if (site_dir / week / f"{d}.html").is_file() and d not in bad_desks]
+        if len(kept) < min_desks:
+            raise StageError(f"browser check failed on desks {bad_desks}; only {len(kept)} clean desks remain")
+        for d in bad_desks:
+            for src in (reports_dir / week / "desks" / f"{d}.json",):
+                if src.is_file():
+                    dst = job_dir / "left_out" / src.name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(src), str(dst))
+                    dropped.append(d)
+        if re_render is not None:
+            re_render()
+        else:
+            render.render_public_site(reports_dir, ROOT / "src" / "market_research" / "templates",
+                                      site_dir, ROOT / "content" / "playbook.md")
+        found = check_fn(site_dir, _preflight_pages(site_dir, week), shots)
+        core_bad, desk_bad, more_outside = _split_faults(found)
+        outside_warns += more_outside
+    if core_bad or desk_bad:
+        atomic_json(shots / "result.json", {"ok": False, "core_faults": core_bad, "desk_faults": desk_bad,
+                                            "dropped": dropped, "warnings": outside_warns})
+        raise StageError(f"browser faults: {core_bad | desk_bad}")
+    result = {"ok": True, "faults": {}, "dropped": dropped, "warnings": outside_warns,
+              "site_hash": site_hash(site_dir)}
+    atomic_json(shots / "result.json", result)
+    return result
+
+
 def _send_alert(key: str, subject: str, body: str, *, job_dir: Path, shadow: bool) -> None:
     state = jobs.JOBS / "alerts_sent.json"
     def _deliver(subj: str, txt: str) -> None:
@@ -432,7 +548,7 @@ def _send_alert(key: str, subject: str, body: str, *, job_dir: Path, shadow: boo
             with open(job_dir / "alerts.log", "a", encoding="utf-8") as fh:
                 fh.write(f"[{jobs.now()}] {subj}\n{txt}\n---\n")
             return
-        publish.send_message(subj, txt)  # type: ignore[attr-defined]
+        publish.send_message(subj, txt, redact=True)
     notify.send_once(key, subject, body, state=state, send=_deliver)
 
 

@@ -1,0 +1,25 @@
+# The only alert that still works when the home machine is off. GitHub mails the owner when this job fails.
+name: weekly-edition-watchdog
+on:
+  schedule:
+    - cron: "30 17 * * 0"   # Sunday 17:30 UTC = Monday 01:30 in Singapore, two hours after the deadline
+  workflow_dispatch:
+permissions: {}
+jobs:
+  live-site-shows-this-week:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare the live week with the expected week
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request
+          from datetime import datetime, timedelta, timezone
+          today = datetime.now(timezone.utc).date()
+          friday = today - timedelta(days=(today.weekday() - 4) % 7)
+          year, week, _ = friday.isocalendar()
+          want = f"{year}-W{week:02d}"
+          with urllib.request.urlopen("https://weekly-market-dashboard.vercel.app/status.json", timeout=30) as r:
+              live = json.load(r)
+          print("expected", want, "live", live)
+          assert live["week"] == want, f"The live site shows {live['week']}, not {want}"
+          PY

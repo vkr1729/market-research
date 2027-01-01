@@ -1,0 +1,9 @@
+[Unit]
+Description=Health check on Friday evening
+
+[Timer]
+OnCalendar=Fri *-*-* 20:00:00 Asia/Singapore
+Persistent=true
+
+[Install]
+WantedBy=timers.target

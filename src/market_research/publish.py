@@ -401,6 +401,61 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, live_url
     return "\n".join(text_lines), html_body
 
 
+def send_message(
+    subject: str,
+    text: str,
+    html_body: str | None = None,
+    *,
+    to: list[str] | str | None = None,
+    env_file: Path | None = ENV_FILE,
+    redact: bool = False,
+) -> list[str]:
+    """Send an email via SMTP. When `to` is omitted, sends ONLY to ALERT_EMAIL (or SENDER_EMAIL), never RECIPIENT_EMAIL."""
+    if env_file is not None:
+        _load_env(env_file)
+    env = _require_env(["SMTP_SERVER", "SMTP_USERNAME", "SMTP_PASSWORD", "SENDER_EMAIL"])
+    port = int(os.environ.get("SMTP_PORT", "587").strip() or "587")
+
+    if to is None:
+        raw_to = os.environ.get("ALERT_EMAIL", "").strip() or env["SENDER_EMAIL"]
+        recipients = [r.strip() for r in raw_to.split(",") if r.strip()]
+    elif isinstance(to, str):
+        recipients = [r.strip() for r in to.split(",") if r.strip()]
+    else:
+        recipients = [r.strip() for r in to if r.strip()]
+    if not recipients:
+        raise RuntimeError("No email recipient configured")
+
+    if redact:
+        from .video.gcp import _redact_string
+        subject = _redact_string(subject)
+        text = _redact_string(text)
+        if html_body is not None:
+            html_body = _redact_string(html_body)
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = env["SENDER_EMAIL"]
+    msg["To"] = ", ".join(recipients)
+    msg.set_content(text)
+    if html_body is not None:
+        msg.add_alternative(html_body, subtype="html")
+
+    ctx = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(env["SMTP_SERVER"], port, timeout=30, context=ctx) as client:
+            client.login(env["SMTP_USERNAME"], env["SMTP_PASSWORD"])
+            client.send_message(msg)
+    else:
+        with smtplib.SMTP(env["SMTP_SERVER"], port, timeout=30) as client:
+            client.ehlo()
+            client.starttls(context=ctx)
+            client.ehlo()
+            client.login(env["SMTP_USERNAME"], env["SMTP_PASSWORD"])
+            client.send_message(msg)
+    return recipients
+
+
 def send_email(
     asof: pd.Timestamp,
     live_url: str | None = None,
@@ -418,7 +473,6 @@ def send_email(
         "SENDER_EMAIL",
         "RECIPIENT_EMAIL",
     ])
-    port = int(os.environ.get("SMTP_PORT", "587").strip() or "587")
 
     week = metrics.iso_week_label(asof)
     wd = reports_dir / week
@@ -458,27 +512,13 @@ def send_email(
         desk_editions=desk_editions or None,
     )
 
-    recipients = [r.strip() for r in env["RECIPIENT_EMAIL"].split(",") if r.strip()]
-    msg = EmailMessage()
-    msg["Subject"] = f"Weekly Market Dashboard — {week} (as of {snapshot['asof']})"
-    msg["From"] = env["SENDER_EMAIL"]
-    msg["To"] = ", ".join(recipients)
-    msg.set_content(text_body)
-    msg.add_alternative(html_body, subtype="html")
-
-    ctx = ssl.create_default_context()
-    if port == 465:
-        with smtplib.SMTP_SSL(env["SMTP_SERVER"], port, timeout=30, context=ctx) as client:
-            client.login(env["SMTP_USERNAME"], env["SMTP_PASSWORD"])
-            client.send_message(msg)
-    else:
-        with smtplib.SMTP(env["SMTP_SERVER"], port, timeout=30) as client:
-            client.ehlo()
-            client.starttls(context=ctx)
-            client.ehlo()
-            client.login(env["SMTP_USERNAME"], env["SMTP_PASSWORD"])
-            client.send_message(msg)
-
+    recipients = send_message(
+        f"Weekly Market Dashboard — {week} (as of {snapshot['asof']})",
+        text_body,
+        html_body,
+        to=env["RECIPIENT_EMAIL"],
+        env_file=None,
+    )
     return {
         "week": week,
         "asof": snapshot["asof"],

@@ -1110,7 +1110,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mr", description="Weekly market research dashboard")
     parser.add_argument("command", choices=["fetch", "render", "weekly", "facts", "check", "desk-check", "serve", "open", "resolve",
                                             "score", "pulse-fetch", "pulse-facts", "pulse-check", "pulse-render", "prompt",
-                                            "verify", "publish", "email", "auto-weekly", "autopilot", "doctor",
+                                            "verify", "publish", "email", "auto-weekly", "autopilot", "doctor", "youtube-login",
                                             "video-prompt", "video-check", "video-bundle", "video-diagrams",
                                             "video-assets", "video-build", "video-publish", "video-flip", "video-weekly-playlist",
                                             "video-context"])
@@ -1182,15 +1182,37 @@ def main(argv: list[str] | None = None) -> None:
         info = publish.send_email(parse_asof(args.asof))
         print(f"Emailed {info['week']} summary to {', '.join(info['recipients'])}")
         return
+    if args.command == "youtube-login":
+        from google_auth_oauthlib.flow import InstalledAppFlow
+        from .video import config as vcfg, youtube
+
+        vc = vcfg.load_video_config(ROOT / "config" / "video.toml")
+        secret_path = Path(vc.youtube.client_secret_file).expanduser()
+        token_path = Path(vc.youtube.token_file).expanduser()
+        if not secret_path.is_file():
+            raise SystemExit(f"Missing YouTube client secret file: {secret_path}")
+        flow = InstalledAppFlow.from_client_secrets_file(str(secret_path), youtube.SCOPES)
+        creds = flow.run_local_server(port=0)
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        youtube._atomic_write_text(token_path, creds.to_json(), mode=0o600)
+        print(f"Saved YouTube token to {token_path}")
+        return
     if args.command == "doctor":
         from . import doctor
         if args.agent:
             res = doctor.check_agent()
-            for row in res:
-                print(f"{row['status']:4s}  {row['check']:22s}  {row['detail']}")
-            raise SystemExit(0 if all(r["status"] == "PASS" for r in res) else 1)
-        print("Use --agent for Phase 2.1 agent checks (full doctor arrives in Phase 3).")
-        return
+        else:
+            res = doctor.run_full_checks()
+        for row in res:
+            print(f"{row['status']:4s}  {row['check']:22s}  {row['detail']}")
+        bad = any(r["status"] == "FAIL" for r in res)
+        if bad and not args.agent:
+            from . import autopilot_runner
+            if autopilot_runner.load_config()["autopilot"]["mode"] == "live":
+                body = "\n".join(f"{r['status']} {r['check']}: {r['detail']}" for r in res if r["status"] != "PASS")
+                autopilot_runner._send_alert(f"doctor:{pd.Timestamp.now('UTC'):%Y-%m-%d}", "Health check failed", body,
+                                             job_dir=jobs_mod.JOBS, shadow=False)
+        raise SystemExit(1 if bad else 0)
     if args.command == "autopilot":
         from . import autopilot_runner
         if args.report_crash:

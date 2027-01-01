@@ -1,0 +1,7 @@
+[Unit]
+Description=Mail the owner when the weekly edition crashed
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+ExecStart=@UV@ run mr autopilot --report-crash
