@@ -494,6 +494,7 @@ def build_context_pack(snapshot: dict[str, Any], desk_id: str) -> dict[str, Any]
         "upcoming_turns": upcoming_turn_dates(asof_str, business_days=10),
         "week_ahead": snapshot.get("week_ahead"),
         "auction_results": snapshot.get("auction_results") if desk_id == "rates" else None,
+        "history": (snapshot.get("history") or {}).get(desk_id) if isinstance(snapshot.get("history"), dict) else None,
         "data_traps": traps_list,
     }
     extractors = {

@@ -697,6 +697,20 @@ footer {
     </details>
     {% endif %}
 
+    {% if desk_history %}
+    <section class="sources-section" aria-label="Historical context">
+      <h3>Has This Happened Before?</h3>
+      {% for h in desk_history %}
+      <div style="margin:0 0 14px">
+        <div style="font-size:13px;font-weight:700;color:var(--ink);margin-bottom:4px">{{ h.title }}</div>
+        <p style="font-size:13px;color:var(--muted);margin:0 0 6px;max-width:68ch">{{ h.text }}</p>
+        {% if h.enough %}<div class="muted" style="font-size:11.5px;margin-bottom:4px">Normal base rate: higher {{ h.base_up_pct }}% of all weeks ({{ h.up }}/{{ h.n }} cases higher after {{ h.horizon_weeks }}w).</div>{% endif %}
+        {% if h.svg %}<div class="scroll">{{ h.svg|safe }}</div>{% endif %}
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
+
     {% if desk_week_ahead %}
     <section class="sources-section" aria-label="Week ahead for {{ desk_title }}">
       <h3>Week Ahead (SGT first)</h3>

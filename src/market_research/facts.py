@@ -266,6 +266,13 @@ def facts_text(s: dict) -> str:
                 f"BTC {_f(a.get('bid_to_cover'), '{:.2f}x')}, size ${_f(a.get('size_bn'), '{:.1f}')}B, "
                 f"indirect {_f(a.get('indirect_pct'), '{:.1f}%')}, dealer {_f(a.get('dealer_pct'), '{:.1f}%')}"
             )
+    hist_map = s.get("history")
+    if isinstance(hist_map, dict) and hist_map:
+        out.append("")
+        out.append("## Historical context (describes the past; never forecasts)")
+        for desk_id, items in hist_map.items():
+            for item in items or []:
+                out.append(f"- [{desk_id}] {item.get('title')}: {item.get('text')}")
     if s.get("warnings"):
         out.append("")
         out.append("## Data warnings")
