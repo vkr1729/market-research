@@ -25,3 +25,5 @@ client_secret*.json
 *token*.json
 *adc*.json
 config/video.local.toml
+.claude/
+CLAUDE.md

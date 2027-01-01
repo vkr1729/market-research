@@ -266,7 +266,6 @@ def test_m6_documented_mr_commands_exist():
         *ROOT.glob(".agents/**/*.md"),
         *ROOT.glob("prompts/*.md"),
         ROOT / "README.md",
-        ROOT / "CLAUDE.md",
     ]
     missing = []
     for f in doc_files:
