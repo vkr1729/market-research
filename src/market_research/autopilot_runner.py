@@ -1,0 +1,514 @@
+"""Autopilot runner: connects `stages.py` and `autopilot.py` to the existing repo functions."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tomllib
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from . import autopilot as ap
+from . import check as check_mod
+from . import desks as desks_mod
+from . import doctor, jobs, metrics, notify, publish, render
+from .agent_io import AgentResult
+from .stages import Outcome, Runner, StageError, Waiting, atomic_json
+from .video import context_pack, storyboard_check
+
+ROOT = jobs.ROOT
+REPORTS = jobs.REPORTS
+CONFIG_PATH = ROOT / "config" / "autopilot.toml"
+PROMPTS = ROOT / "prompts"
+
+
+def load_config(path: Path | None = None) -> dict[str, Any]:
+    p = CONFIG_PATH if path is None else path
+    raw = tomllib.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    auto = {"mode": "shadow", "min_desks": 4, "min_quota_pct": 15} | raw.get("autopilot", {})
+    models = {"writer": "", "reviewer": "gemini-helium-xhigh"} | raw.get("models", {})
+    video = {
+        "enabled": False,
+        "alert_at_sgd": [8.00, 12.50],
+        "max_takes": 3,
+        "default_plate": "atrium_dawn",
+        "plates": {},
+    } | raw.get("video", {})
+    return {"autopilot": auto, "models": models, "video": video}
+
+
+class AgentContext:
+    """Context object expected by `autopilot.agent_stage`."""
+
+    def __init__(self, job_id: str, account: str, *, min_quota_pct: int = 15,
+                 default_model: str | None = None):
+        self.job_id = job_id
+        self.account = account
+        self.min_quota_pct = min_quota_pct
+        self.default_model = default_model
+        self.notes: list[dict[str, Any]] = []
+
+    def quota(self) -> tuple[float | None, datetime | None]:
+        return doctor.query_agy_quota(self.account)
+
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+    def guard(self, outputs: set[Path]) -> jobs.Guard:
+        return jobs.Guard(self.job_id, set(outputs))
+
+    def agent(self, prompt: str, *, label: str, writable: list[Path], model: str | None = None,
+              timeout_s: int = 3600, schema: dict | None = None, conversation: str | None = None) -> AgentResult:
+        settings = jobs.agy_settings(writable)
+        return jobs.run_agent_full(
+            self.job_id, "agy", prompt, self.account, label, model or self.default_model,
+            timeout_s=timeout_s, settings=settings, conversation=conversation, json_schema=schema,
+        )
+
+    def note(self, label: str, res: AgentResult) -> None:
+        self.notes.append({"label": label, "ok": res.ok, "tools": res.tools, "usage": res.usage, "refused": res.refused})
+
+
+def _validate_overview(path: Path, week: str, asof: str, snapshot: dict | None = None) -> list[str]:
+    try:
+        ov = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"overview.json invalid JSON: {exc}"]
+    if not isinstance(ov, dict):
+        return ["overview.json must be an object"]
+    errs: list[str] = []
+    for key in ("week", "asof", "headline", "lede", "bullets", "why_it_matters", "event_owners", "desk_angles"):
+        if key not in ov or ov[key] in (None, ""):
+            errs.append(f"overview.json missing {key!r}")
+    if ov.get("week") and ov["week"] != week:
+        errs.append(f"overview.json week {ov['week']!r} != {week!r}")
+    if ov.get("asof") and ov["asof"] != asof:
+        errs.append(f"overview.json asof {ov['asof']!r} != {asof!r}")
+    bullets = ov.get("bullets")
+    if not isinstance(bullets, list) or len(bullets) != 3:
+        errs.append("overview.json bullets must contain exactly 3 items")
+    owners = ov.get("event_owners")
+    if isinstance(owners, dict):
+        bad_owners = [f"{k}:{v}" for k, v in owners.items() if v not in ap.DESKS]
+        if bad_owners:
+            errs.append("overview.json unknown event_owners desk: " + ", ".join(bad_owners))
+    wa = ov.get("week_ahead")
+    if wa is not None:
+        if not isinstance(wa, list):
+            errs.append("overview.json week_ahead must be a list")
+        elif snapshot is not None:
+            known_ids = {
+                str(ev.get("id")) for ev in (snapshot.get("week_ahead") or [])
+                if isinstance(ev, dict) and ev.get("id")
+            }
+            for idx, item in enumerate(wa):
+                if not isinstance(item, dict):
+                    errs.append(f"overview.json week_ahead[{idx}] must be an object")
+                    continue
+                eid = str(item.get("event_id") or "")
+                if eid and eid not in known_ids:
+                    errs.append(f"overview.json week_ahead[{idx}] unknown event_id {eid!r}")
+    return errs
+
+
+def _run_mr(args: list[str], *, timeout_s: int = 1800) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["uv", "run", "mr", *args], cwd=ROOT, capture_output=True, text=True, timeout=timeout_s
+    )
+
+
+def _restore_non_video_keys(path: Path, before: dict[str, Any]) -> list[str]:
+    after = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(after, dict):
+        path.write_text(json.dumps(before, indent=2) + "\n", encoding="utf-8")
+        return ["<entire file>"]
+    restored: list[str] = []
+    merged = dict(before)
+    if "video" in after:
+        merged["video"] = after["video"]
+    for k in set(before) | set(after):
+        if k == "video":
+            continue
+        if before.get(k) != after.get(k):
+            restored.append(k)
+    if restored:
+        atomic_json(path, merged)
+    return restored
+
+
+def _backup_if_public(job_dir: Path, wdir: Path) -> None:
+    """Record a backup of a week before rebuilding so a fatal failure can restore it."""
+    bak = job_dir / "public_backup" / wdir.name
+    if bak.exists() or not wdir.is_dir():
+        return
+    bak.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(wdir, bak, ignore=shutil.ignore_patterns("*.mp4", "*.wav"))
+
+
+def _restore_public_backup(job_dir: Path, wdir: Path) -> bool:
+    bak = job_dir / "public_backup" / wdir.name
+    if not bak.is_dir():
+        return False
+    for src in bak.rglob("*"):
+        if src.is_file():
+            dst = wdir / src.relative_to(bak)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    return True
+
+
+class Work:
+    """Concrete implementation of `autopilot.Work` over the repository functions."""
+
+    def __init__(self, asof: date, job_dir: Path, ctx: AgentContext, *,
+                 reports_dir: Path = REPORTS, cfg: dict[str, Any] | None = None,
+                 shadow: bool = True, desks: tuple[str, ...] = ap.DESKS):
+        self.asof = pd.Timestamp(asof).normalize()
+        self.asof_str = self.asof.strftime("%Y-%m-%d")
+        self.week = metrics.iso_week_label(self.asof)
+        self.prev_week = metrics.iso_week_label(self.asof - pd.Timedelta(days=7))
+        self.reports_dir = reports_dir
+        self.wdir = reports_dir / self.week
+        self.job_dir = job_dir
+        self.site_dir = job_dir / "site"
+        self.ctx = ctx
+        self.cfg = cfg or load_config()
+        self.shadow = shadow
+        self.desks = desks
+
+    def _fill(self, name: str, **extra: str) -> str:
+        text = (PROMPTS / name).read_text(encoding="utf-8")
+        vals = {"WEEK": self.week, "ASOF": self.asof_str, "PREV_WEEK": self.prev_week,
+                "PREV_NOTE": (f" Last week's report is in `reports/{self.prev_week}/`; continue its threads."
+                              if (self.reports_dir / self.prev_week / "narrative.md").exists()
+                              else " There is no previous week's report, so start the threads fresh.")}
+        vals.update(extra)
+        for k, v in vals.items():
+            text = text.replace("{" + k + "}", v)
+        return text
+
+    def _snap(self) -> dict | None:
+        p = self.wdir / "snapshot.json"
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def reads(self, step: str, desk: str | None) -> Iterable[Path]:
+        if step == "story":
+            return [PROMPTS / "weekly_refresh.md"]
+        if step == "editor":
+            return [PROMPTS / "editor_review.md"]
+        if step == "plan":
+            return [PROMPTS / "edition_plan.md"]
+        if step == "write":
+            return [PROMPTS / "desk_essay.md", PROMPTS / "style_guide.md"]
+        if step == "review":
+            p = PROMPTS / "evidence_review.md"
+            return [p] if p.exists() else []
+        if step == "edition":
+            return [PROMPTS / "edition_editor.md"]
+        if step == "board":
+            return [PROMPTS / "storyboard_architect.md"]
+        if step == "frames":
+            p = PROMPTS / "frame_review.md"
+            return [p] if p.exists() else []
+        if step == "render":
+            return [ROOT / "src" / "market_research" / "render.py"]
+        return ()
+
+    def writes(self, step: str, desk: str | None) -> Iterable[Path]:
+        w = self.wdir
+        if step == "fetch":
+            return [w / "snapshot.json", w / "weekly_closes.csv"]
+        if step in ("story", "editor"):
+            return [w / "narrative.md", w / "watch.json", w / "threads.json", w / "map.json"]
+        if step == "plan":
+            return [w / "overview.json"]
+        if step == "pack" and desk:
+            return [w / "video" / "desks" / desk / "context_pack.json"]
+        if step == "write" and desk:
+            return [w / "desks" / f"{desk}.json", w / "evidence" / f"{desk}.json"]
+        if step == "review" and desk:
+            out = [w / "desks" / f"{desk}.json", w / "evidence" / f"{desk}.json"]
+            if (PROMPTS / "evidence_review.md").exists():
+                out += [w / "evidence" / f"{desk}.links.json", w / "evidence" / f"{desk}.review.json"]
+            return out
+        if step == "edition":
+            passed = [d for d in self.desks if (w / "desks" / f"{d}.json").is_file()]
+            out = [w / "overview.json", w / "edition_notes.json"]
+            for d in passed:
+                out.append(w / "desks" / f"{d}.json")
+                if (w / "evidence" / f"{d}.json").is_file():
+                    out.append(w / "evidence" / f"{d}.json")
+            return out
+        if step == "board" and desk:
+            return [w / "desks" / f"{desk}.json", w / "video" / "desks" / desk / "storyboard.json"]
+        if step == "diagrams" and desk:
+            d = w / "video" / "desks" / desk / "svgs"
+            svgs = sorted(d.glob("*.svg")) if d.is_dir() else []
+            return svgs or [d / "_missing.svg"]
+        if step == "render":
+            return [self.site_dir / self.week / "dashboard.html"]
+        if step == "browser":
+            return [self.job_dir / "preflight" / "result.json"]
+        if step == "voice" and desk:
+            dv = w / "video" / "desks" / desk
+            return [dv / "tts_manifest.json", dv / "timeline.json"]
+        if step == "frames" and desk:
+            return [w / "video" / "desks" / desk / "frames.json"]
+        if step == "film" and desk:
+            dv = w / "video" / "desks" / desk
+            return [dv / "final.mp4", dv / "video_thumb.jpg"]
+        # Receipt-only stages must NEVER list receipts here (see stages.py).
+        return ()
+
+    def do(self, step: str, desk: str | None) -> dict | None:
+        w = self.wdir
+        writer_model = self.cfg["models"].get("writer") or None
+        reviewer_model = self.cfg["models"].get("reviewer") or None
+
+        if step == "fetch":
+            try:
+                lagged = publish.lagged_us_closes(self.asof)
+            except Exception:  # noqa: BLE001 — let fetch report real outages
+                lagged = []
+            if lagged:
+                raise Waiting(f"late closes: {', '.join(lagged[:6])}", self.ctx.now() + timedelta(minutes=30))
+            res = _run_mr(["fetch", "--asof", self.asof_str])
+            if res.returncode != 0:
+                raise StageError((res.stdout + res.stderr)[-1200:])
+            snap = self._snap() or {}
+            blockers = check_mod.data_blockers(snap)
+            if blockers:
+                raise StageError("data_blockers: " + "; ".join(blockers))
+            return {"instruments": len(snap.get("instruments", []))}
+
+        if step == "story":
+            prompt = self._fill("weekly_refresh.md")
+            outputs = [w / "narrative.md", w / "watch.json", w / "threads.json", w / "map.json"]
+            ap.agent_stage(self.ctx, "story", prompt, outputs, lambda _r: check_mod.check_week(w)[0], model=writer_model)
+            return None
+
+        if step == "editor":
+            prompt = self._fill("editor_review.md")
+            outputs = [w / "narrative.md", w / "watch.json", w / "threads.json", w / "map.json"]
+            ap.agent_stage(self.ctx, "editor", prompt, outputs, lambda _r: check_mod.check_week(w)[0], model=writer_model)
+            return None
+
+        if step == "plan":
+            prompt = self._fill("edition_plan.md")
+            outputs = [w / "overview.json"]
+            snap = self._snap()
+            ap.agent_stage(self.ctx, "plan", prompt, outputs,
+                           lambda _r: _validate_overview(w / "overview.json", self.week, self.asof_str, snap),
+                           model=writer_model)
+            return None
+
+        if step == "pack" and desk:
+            out_path = w / "video" / "desks" / desk / "context_pack.json"
+            context_pack.write_context_pack(w, desk, out_path)
+            return {"bytes": out_path.stat().st_size}
+
+        if step == "write" and desk:
+            prompt = self._fill("desk_essay.md", DESK=desk)
+            outputs = [w / "desks" / f"{desk}.json", w / "evidence" / f"{desk}.json"]
+            ap.agent_stage(self.ctx, f"{desk}:write", prompt, outputs,
+                           lambda _r: desks_mod.check_desk(w, desk)[0], model=writer_model)
+            return None
+
+        if step == "review" and desk:
+            errs = desks_mod.check_desk(w, desk)[0]
+            if errs:
+                raise StageError("; ".join(errs[:5]))
+            # Phase 4 wires independent evidence reviewer + safe link checks here.
+            return {"reviewed": "desk-check", "reviewer_model": reviewer_model}
+
+        if step == "edition":
+            passed = [d for d in self.desks if (w / "desks" / f"{d}.json").is_file()]
+            missing = [d for d in self.desks if d not in passed]
+            prompt = self._fill("edition_editor.md", PASSED=", ".join(passed), MISSING=", ".join(missing) or "none")
+            outputs = list(self.writes("edition", None))
+            def _val_ed(_r: AgentResult) -> list[str]:
+                errs = _validate_overview(w / "overview.json", self.week, self.asof_str, self._snap())
+                for d in passed:
+                    errs.extend(desks_mod.check_desk(w, d)[0])
+                return errs
+            ap.agent_stage(self.ctx, "edition", prompt, outputs, _val_ed, model=writer_model)
+            return {"passed": passed, "missing": missing}
+
+        if step == "board" and desk:
+            dpath = w / "desks" / f"{desk}.json"
+            sb_path = w / "video" / "desks" / desk / "storyboard.json"
+            before = json.loads(dpath.read_text(encoding="utf-8"))
+            prompt = self._fill("storyboard_architect.md", DESK=desk) + (
+                f"\n\nWrite `reports/{self.week}/video/desks/{desk}/storyboard.json` and update only the `video` key "
+                f"in `reports/{self.week}/desks/{desk}.json`."
+            )
+            def _val_board(_r: AgentResult) -> list[str]:
+                restored = _restore_non_video_keys(dpath, before)
+                desk_data = json.loads(dpath.read_text(encoding="utf-8"))
+                try:
+                    sb = json.loads(sb_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    return [f"storyboard.json invalid JSON: {exc}"]
+                errs, _ = storyboard_check.validate_storyboard(sb, desk_json=desk_data, snapshot=self._snap())
+                if restored:
+                    self.ctx.notes.append({"label": f"{desk}:board", "restored_keys": restored})
+                return errs
+            ap.agent_stage(self.ctx, f"{desk}:board", prompt, [dpath, sb_path], _val_board, model=writer_model)
+            return None
+
+        if step == "diagrams" and desk:
+            res = _run_mr(["video-diagrams", "--asof", self.asof_str, "--desk", desk], timeout_s=600)
+            if res.returncode != 0:
+                raise StageError((res.stdout + res.stderr)[-1200:])
+            svg_dir = w / "video" / "desks" / desk / "svgs"
+            svgs = sorted(svg_dir.glob("*.svg")) if svg_dir.is_dir() else []
+            if not svgs:
+                raise StageError(f"{desk}: no SVGs exported")
+            return {"svgs": [p.name for p in svgs]}
+
+        if step == "render":
+            render.render_public_site(self.reports_dir, render.TEMPLATES if hasattr(render, "TEMPLATES") else ROOT / "src" / "market_research" / "templates",
+                                      self.site_dir, ROOT / "content" / "playbook.md")
+            return {"site_dir": str(self.site_dir)}
+
+        if step == "browser":
+            # Phase 3 replaces this with Playwright `preflight.check_site`.
+            out = self.job_dir / "preflight" / "result.json"
+            atomic_json(out, {"ok": True, "faults": [], "mode": "phase-2-stub"})
+            return {"ok": True}
+
+        if step in ("publish", "email", "upload", "playlist", "republish"):
+            if self.shadow:
+                return {"shadow": True, "step": step}
+            raise StageError(f"{step} live execution is wired in Phase 3/7")
+
+        if step in ("voice", "frames", "film"):
+            if self.shadow:
+                for p in self.writes(step, desk):
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    if p.suffix == ".json":
+                        atomic_json(p, {"shadow": True, "step": step, "desk": desk})
+                    elif not p.exists():
+                        p.write_bytes(b"shadow")
+                return {"shadow": True, "step": step, "desk": desk}
+            raise StageError(f"{step} live execution is wired in Phase 7")
+
+        raise StageError(f"unknown stage step: {step!r}")
+
+
+def _write_report(job_dir: Path, week: str, out: Outcome, shadow: bool) -> None:
+    lines = [
+        f"# Autopilot report — {week} ({'shadow' if shadow else 'live'})",
+        "",
+        f"- Done: {len(out.done)}",
+        f"- Waiting: {len(out.waiting)}",
+        f"- Failed: {len(out.failed)}",
+        f"- Gone: {len(out.gone)}",
+        "",
+    ]
+    if out.failed:
+        lines += ["## Failed", *(f"- `{k}`: {v}" for k, v in out.failed.items()), ""]
+    if out.waiting:
+        lines += ["## Waiting", *(f"- `{k}`: {v}" for k, v in out.waiting.items()), ""]
+    if out.gone:
+        lines += ["## Gone", *(f"- `{k}`: {v}" for k, v in out.gone.items()), ""]
+    (job_dir / "report.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _send_alert(key: str, subject: str, body: str, *, job_dir: Path, shadow: bool) -> None:
+    state = jobs.JOBS / "alerts_sent.json"
+    def _deliver(subj: str, txt: str) -> None:
+        if shadow:
+            with open(job_dir / "alerts.log", "a", encoding="utf-8") as fh:
+                fh.write(f"[{jobs.now()}] {subj}\n{txt}\n---\n")
+            return
+        publish.send_message(subj, txt)  # type: ignore[attr-defined]
+    notify.send_once(key, subject, body, state=state, send=_deliver)
+
+
+def tick(*, asof: date | None = None, shadow: bool | None = None,
+         from_stage: str | None = None, adopt_stage: str | None = None,
+         reports_dir: Path = REPORTS, work_override: Any = None,
+         now_fn: Any = None) -> dict[str, Any]:
+    """Run one autopilot tick under an exclusive lock."""
+    cfg = load_config()
+    use_shadow = (cfg["autopilot"]["mode"] != "live") if shadow is None else shadow
+    now_dt = (now_fn() if now_fn else datetime.now(ap.SGT))
+    friday = asof or ap.edition_date(now_dt)
+    if friday is None:
+        return {"status": "outside_window", "at": now_dt.isoformat()}
+    week = metrics.iso_week_label(pd.Timestamp(friday))
+    lock_file = jobs.JOBS / "autopilot.lock"
+    with publish._exclusive_lock(lock_file) as acquired:
+        if not acquired:
+            return {"status": "locked", "week": week}
+        job_id = f"autopilot-{week}" + ("-shadow" if use_shadow else "")
+        jdir = jobs.job_dir(job_id)
+        jdir.mkdir(parents=True, exist_ok=True)
+        wdir = reports_dir / week
+        if (wdir / "narrative.md").exists() and not use_shadow:
+            _backup_if_public(jdir, wdir)
+        acct = jobs.load_settings()["agy"]["accounts"][0]
+        ctx = AgentContext(job_id, acct, min_quota_pct=int(cfg["autopilot"]["min_quota_pct"]),
+                           default_model=cfg["models"].get("writer") or None)
+        work = work_override or Work(friday, jdir, ctx, reports_dir=reports_dir, cfg=cfg, shadow=use_shadow)
+        stages = ap.build_stages(
+            work, desks=ap.DESKS, min_desks=int(cfg["autopilot"]["min_desks"]),
+            videos=bool(cfg["video"]["enabled"]) or use_shadow,
+        )
+        cutoffs = None if asof is not None else ap.cutoffs(friday)
+        runner = Runner(ctx, stages, jdir, ROOT, now=(now_fn or (lambda: datetime.now(timezone.utc))),
+                        log=lambda msg: jobs._log(job_id, msg), cutoffs=cutoffs)
+        if from_stage:
+            runner.reset(from_stage)
+        if adopt_stage:
+            runner.adopt(adopt_stage)
+            return {"status": "adopted", "week": week, "stage": adopt_stage}
+        jobs.write_status(job_id, id=job_id, agent="agy", kind="autopilot", week=week,
+                          asof=friday.isoformat(), state="running", phase="ticking", pid=os.getpid(),
+                          created_ts=jdir.stat().st_ctime)
+        out = runner.run()
+        _write_report(jdir, week, out, use_shadow)
+        if "publish" in out.gone and not use_shadow:
+            _restore_public_backup(jdir, wdir)
+        for key, subj, body in ap.alerts(week, out, videos=bool(cfg["video"]["enabled"]) and not use_shadow):
+            _send_alert(key, subj, body, job_dir=jdir, shadow=use_shadow)
+        state = "done" if ("publish" in out.done and (not cfg["video"]["enabled"] or out.finished(stages, "video"))) else (
+            "failed" if "publish" in out.gone else "waiting"
+        )
+        jobs.write_status(job_id, state=state, phase=state,
+                          resume_after=out.resume_after.isoformat() if out.resume_after else None)
+        return {"status": state, "week": week, "job_id": job_id, "done": len(out.done),
+                "waiting": out.waiting, "failed": out.failed, "gone": out.gone}
+
+
+def report_crash() -> int:
+    """Alert hook for systemd `OnFailure=` (`mr autopilot --report-crash`)."""
+    week = metrics.iso_week_label(metrics.default_asof())
+    _send_alert(f"crash:{week}:{datetime.now(timezone.utc):%Y%m%d%H}",
+                f"Autopilot crashed ({week})",
+                "Check journalctl --user -u market-autopilot.service and uv run mr autopilot --status",
+                job_dir=jobs.JOBS, shadow=(load_config()["autopilot"]["mode"] != "live"))
+    return 0
+
+
+def format_status(asof: date | None = None, *, shadow: bool | None = None) -> str:
+    cfg = load_config()
+    use_shadow = (cfg["autopilot"]["mode"] != "live") if shadow is None else shadow
+    friday = asof or ap.edition_date(datetime.now(ap.SGT)) or metrics.default_asof().date()
+    week = metrics.iso_week_label(pd.Timestamp(friday))
+    job_id = f"autopilot-{week}" + ("-shadow" if use_shadow else "")
+    rp = jobs.job_dir(job_id) / "report.md"
+    if rp.is_file():
+        return rp.read_text(encoding="utf-8")
+    return f"No autopilot report yet for {job_id}."

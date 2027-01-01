@@ -22,13 +22,15 @@ ROOT = Path(__file__).resolve().parents[2]
 DESK_IDS = ("equities", "rates", "credit-vol", "liquidity", "gold-metals", "global-macro")
 _DESK_ALT = "|".join(re.escape(d) for d in DESK_IDS)
 DESK_HTML_FILES = {f"{d}.html" for d in DESK_IDS}
-WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json", "forecast.json", "overview.json", ".agent_notes.md"}
+WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json", "forecast.json",
+              "overview.json", "edition_notes.json", ".agent_notes.md"}
 WEEK_GENERATED = {"snapshot.json", "weekly_closes.csv", "forecast_inputs.json", "dashboard.html", "regime.html",
                   "artifact.html", "artifact_week.html"} | DESK_HTML_FILES
 PULSE_FILES = {"pulse.md", "map.json", "snapshot.json", "pulse.html"}
 REPORT_PAGES = {"reports/index.html", "reports/archive_artifact.html", "reports/forecasts.html"}
 WEEK_RE = re.compile(r"^reports/(\d{4}-W\d{2})/([^/]+)$")
 DESK_JSON_RE = re.compile(rf"^reports/(\d{{4}}-W\d{{2}})/desks/({_DESK_ALT})\.json$")
+EVIDENCE_JSON_RE = re.compile(rf"^reports/(\d{{4}}-W\d{{2}})/evidence/({_DESK_ALT})(?:\.(?:links|review))?\.json$")
 VIDEO_DESK_RE = re.compile(rf"^reports/(\d{{4}}-W\d{{2}})/video/desks/({_DESK_ALT})/(.+)$")
 VIDEO_WEEKLY_RE = re.compile(r"^reports/(\d{4}-W\d{2})/video/weekly_playlist\.json$")
 FONTS_RE = re.compile(r"^reports/fonts/[A-Za-z0-9._-]+\.(?:woff2|ttf)$")
@@ -202,6 +204,15 @@ def classify(changes: list[tuple[str, str]], week: str | None, pulse: str | None
                 res["ok"].append(tag)
             else:
                 res["warnings"].append(f"{tag} — story file of another week")
+            continue
+        if m := EVIDENCE_JSON_RE.match(path):
+            w = m.group(1)
+            if mode != "weekly":
+                res["errors"].append(f"{tag} — desk evidence changed during pulse mode")
+            elif week is None or w == week:
+                res["ok"].append(tag)
+            else:
+                res["warnings"].append(f"{tag} — evidence file of another week")
             continue
         if m := VIDEO_WEEKLY_RE.match(path):
             w = m.group(1)

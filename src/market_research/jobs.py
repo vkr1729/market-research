@@ -88,7 +88,7 @@ MAX_FIX_ROUNDS = 2
 
 # Shell access is limited to read, check, render, and resolve commands; agents read files and web with built-in tools.
 _SAFE_MR_SUBCOMMANDS = (
-    "facts", "check", "render",
+    "facts", "check", "desk-check", "render",
     "pulse-facts", "pulse-check", "pulse-render",
     "resolve",
 )
@@ -200,7 +200,9 @@ def current() -> dict | None:
         return None
     job = jobs[-1]
     if job.get("state") in ("queued", "running") and not pid_alive(job.get("pid")):
-        if job.get("state") == "running" or time.time() - job.get("created_ts", 0) > 60:
+        if job.get("kind") == "autopilot" and job.get("state") == "running":
+            pass  # autopilot jobs resume on the next timer tick instead of failing
+        elif job.get("state") == "running" or time.time() - job.get("created_ts", 0) > 60:
             job = write_status(job["id"], state="failed", error="runner process exited unexpectedly")
     started = job.get("started_ts")
     end = job.get("finished_ts") or time.time()
@@ -208,9 +210,15 @@ def current() -> dict | None:
     return job
 
 
-def is_busy() -> bool:
+def is_busy(kind: str | None = None) -> bool:
     job = current()
-    return bool(job and job.get("state") in ("queued", "running"))
+    if not job:
+        return False
+    state = job.get("state")
+    if state in ("queued", "running"):
+        return True
+    # A waiting weekly/autopilot job blocks another weekly run, but not a mid-week pulse.
+    return state == "waiting" and kind != "pulse"
 
 
 # ---------------- start ----------------
@@ -260,7 +268,7 @@ def start(agent: str, asof: pd.Timestamp | None = None, kind: str = "weekly", co
     with open(JOBS / ".start.lock", "a+", encoding="utf-8") as lock_f:
         fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
         try:
-            if is_busy():
+            if is_busy(kind=kind):
                 raise RuntimeError("a refresh is already running")
             if kind == "pulse":
                 from . import pulse
@@ -336,6 +344,7 @@ def guarded_files() -> set[Path]:
                 files.add(entry)
     if REPORTS.exists():
         week_guarded = (*STORY_FILES, "pulse.md", "snapshot.json", "weekly_closes.csv",
+                        "edition_notes.json", "evidence/*.json",
                         "video/*.json", "video/desks/*/*.json", "video/desks/*/svgs/*.svg")
         pulse_guarded = ("pulse.md", "map.json", "snapshot.json")
         for w in REPORTS.iterdir():
@@ -480,7 +489,8 @@ def build_prompt(week: str, asof: str, prev_week: str, has_prev: bool) -> str:
 
 
 def agent_command(agent: str, prompt: str, account: str | None, model: str | None = None,
-                  *, settings: dict | None = None, writable: Iterable[Path] = ()) -> tuple[list[str], dict]:
+                  *, settings: dict | None = None, writable: Iterable[Path] = (),
+                  conversation: str | None = None, json_schema: dict | None = None) -> tuple[list[str], dict]:
     cfg = load_settings()
     env = dict(os.environ)
     env["MR_AGENT_RUN"] = "1"
@@ -500,6 +510,10 @@ def agent_command(agent: str, prompt: str, account: str | None, model: str | Non
     effective_settings = agy_settings(writable) if settings is None else settings
     cmd = [agy, "-p", prompt, "--model", model or cfg["agy"]["model"], "--mode", "accept-edits",
            "--settings", json.dumps(effective_settings), "--output-format", "stream-json"]
+    if conversation:
+        cmd += ["--conversation", conversation]
+    if json_schema is not None:
+        cmd += ["--json-schema", json.dumps(json_schema)]
     return cmd, env
 
 
@@ -535,18 +549,31 @@ def _kill_pg(proc: subprocess.Popen, grace_s: float = 3.0) -> None:
             pass
 
 
-def run_agent(job_id: str, agent: str, prompt: str, account: str | None, label: str,
-              model: str | None = None, timeout_s: int = AGENT_TIMEOUT_S,
-              *, settings: dict | None = None, writable: Iterable[Path] = ()) -> tuple[bool, str]:
-    """Run one agent invocation, streaming its output to agent.log. Returns (ok, reason)."""
-    if settings is not None or writable:
-        cmd, env = agent_command(agent, prompt, account, model, settings=settings, writable=writable)
+def run_agent_full(job_id: str, agent: str, prompt: str, account: str | None, label: str,
+                   model: str | None = None, timeout_s: int = AGENT_TIMEOUT_S,
+                   *, settings: dict | None = None, writable: Iterable[Path] = (),
+                   conversation: str | None = None, json_schema: dict | None = None):
+    """Run one agent invocation, streaming its output to agent.log. Returns AgentResult."""
+    from .agent_io import AgentResult, parse_agy_stream
+
+    if settings is not None or writable or conversation is not None or json_schema is not None:
+        extra: dict = {}
+        if settings is not None:
+            extra["settings"] = settings
+        if writable:
+            extra["writable"] = writable
+        if conversation is not None:
+            extra["conversation"] = conversation
+        if json_schema is not None:
+            extra["json_schema"] = json_schema
+        cmd, env = agent_command(agent, prompt, account, model, **extra)
     else:
         cmd, env = agent_command(agent, prompt, account, model) if model else agent_command(agent, prompt, account)
     log_path = job_dir(job_id) / "agent.log"
     _log(job_id, f"agent start: {agent} {account or ''} ({label})")
     deadline = time.monotonic() + timeout_s
     tools, last_write, result_line, timed_out = 0, 0.0, "", False
+    lines: list[str] = []
     with open(log_path, "a", encoding="utf-8") as log:
         log.write(f"\n===== {now()} {agent} {account or ''} {label} =====\n")
         with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -585,6 +612,7 @@ def run_agent(job_id: str, agent: str, prompt: str, account: str | None, label: 
                         raw_line, buf = buf.split(b"\n", 1)
                         line = raw_line.decode("utf-8", errors="replace") + "\n"
                         log.write(line)
+                        lines.append(line)
                         if _is_tool_event(agent, line):
                             tools += 1
                         if _is_result(line):
@@ -596,6 +624,7 @@ def run_agent(job_id: str, agent: str, prompt: str, account: str | None, label: 
                 if buf:
                     tail = buf.decode("utf-8", errors="replace")
                     log.write(tail)
+                    lines.append(tail)
                     if _is_tool_event(agent, tail):
                         tools += 1
                     if _is_result(tail):
@@ -612,25 +641,30 @@ def run_agent(job_id: str, agent: str, prompt: str, account: str | None, label: 
                 if proc.poll() is None:
                     _kill_pg(proc)
     write_status(job_id, tool_calls=tools)
+    if agent == "agy":
+        return parse_agy_stream(lines, None if timed_out else proc.returncode)
     if timed_out:
-        return False, f"timed out after {timeout_s // 60} min"
+        return AgentResult(ok=False, reason=f"timed out after {timeout_s // 60} min", tools=tools)
     if proc.returncode != 0:
-        return False, f"exit code {proc.returncode}"
+        return AgentResult(ok=False, reason=f"exit code {proc.returncode}", tools=tools)
     try:
         res = json.loads(result_line) if result_line else {}
     except json.JSONDecodeError:
         res = {}
     if not isinstance(res, dict):
         res = {}
-    if agent == "claude" and res.get("is_error"):
-        return False, f"agent error: {str(res.get('result'))[:200]}"
-    if agent == "agy":
-        inner = res.get("result")
-        if res.get("is_error"):
-            return False, f"agent error: {str(inner)[:200]}"
-        if isinstance(inner, dict) and inner.get("status") not in (None, "SUCCESS"):
-            return False, f"agent status {inner.get('status')}"
-    return True, "ok"
+    if res.get("is_error"):
+        return AgentResult(ok=False, reason=f"agent error: {str(res.get('result'))[:200]}", tools=tools)
+    return AgentResult(ok=True, reason="ok", tools=tools, conversation_id=res.get("session_id"))
+
+
+def run_agent(job_id: str, agent: str, prompt: str, account: str | None, label: str,
+              model: str | None = None, timeout_s: int = AGENT_TIMEOUT_S,
+              *, settings: dict | None = None, writable: Iterable[Path] = ()) -> tuple[bool, str]:
+    """Run one agent invocation, streaming its output to agent.log. Returns (ok, reason)."""
+    res = run_agent_full(job_id, agent, prompt, account, label, model, timeout_s,
+                         settings=settings, writable=writable)
+    return res.ok, res.reason
 
 
 def _expand_story_rels(base_dir: Path, files: tuple[str, ...]) -> list[str]:

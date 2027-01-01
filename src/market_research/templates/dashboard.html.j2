@@ -605,7 +605,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
       var job = j.job;
       status.textContent = job.agent + " · " + job.week + " · " + job.state + (job.account ? " (" + job.account + ")" : "") +
         (job.phase ? " · " + job.phase : "") + (job.elapsed ? " · " + Math.round(job.elapsed / 60) + " min" : "");
-      if (job.state === "running" || job.state === "queued") { setBusy(true); setTimeout(poll, 5000); }
+      if (job.state === "running" || job.state === "queued" || job.state === "waiting") { setBusy(job.state !== "waiting"); setTimeout(poll, 5000); }
       else {
         setBusy(false);
         if (job.state === "done" && job.url && !sessionStorage.getItem("mr-seen-" + job.id)) {

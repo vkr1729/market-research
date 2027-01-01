@@ -889,6 +889,26 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
         if load_published_video(week_dir, desk_id=did, embed_unlisted=False) is not None
     ]
     overview = load_overview(week_dir)
+    if overview is None and desk_editions:
+        overview = {}
+    if isinstance(overview, dict) and desk_editions:
+        cards = []
+        for did in DESK_IDS:
+            dj = desk_editions.get(did)
+            if not dj:
+                continue
+            badge = ""
+            for b in dj.get("meta_badges") or []:
+                if isinstance(b, dict) and str(b.get("label", "")).lower() == "score":
+                    badge = str(b.get("value") or "")
+                    break
+            cards.append({
+                "desk_id": did,
+                "mode": dj.get("mode", "active"),
+                "score_badge": badge,
+                "thesis_one_liner": str(dj.get("thesis_headline") or ""),
+            })
+        overview = overview | {"desk_cards": cards}
 
     liq_pill_summary = ""
     if isinstance(liq, dict):
