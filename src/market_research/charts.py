@@ -583,26 +583,17 @@ def cot_phase(positioning: list[dict]) -> go.Figure | None:
             x=[p["chg_4w_pct_oi"] for p in grp],
             y=ys,
             mode="markers+text", name=qname,
-            text=[p["key"].split("_")[0].upper() for p in grp],
+            text=[{"es_am": "ES-AM", "es_lev": "ES-LEV"}.get(p["key"], p["key"].split("_")[0].upper()) for p in grp],
             textposition=[pos_by_key[p["key"]] for p in grp], textfont=dict(size=10),
             marker=dict(size=10, color=q_colors.get(qname, SLATE)),
             customdata=[[p["label"], p.get("pctile_3y") if _finite(p.get("pctile_3y")) else float("nan"),
                          p.get("z_3y") if _finite(p.get("z_3y")) else float("nan"),
                          " (inv. quote)" if (p.get("inverse_price") or p.get("key") == "jpy_lev") else ""] for p in grp],
-            hovertemplate="%{customdata[0]}%{customdata[3]}<br>Δ4w OI: %{x:+.1f} pts<br>Futures-dir. 4w: %{y:+.2f}%"
+            hovertemplate="%{customdata[0]}%{customdata[3]}<br>Δ4w net: %{x:+.1f} pts<br>Futures-dir. 4w: %{y:+.2f}%"
                           "<br>3y pctile: %{customdata[1]:.0f} (z %{customdata[2]:+.1f}σ)<extra></extra>",
         )
-    annotations = [
-        dict(xref="paper", yref="paper", x=x, y=y, text=t, showarrow=False, xanchor=ax, yanchor=ay, font=dict(size=9.5), opacity=0.55)
-        for x, y, t, ax, ay in (
-            (1, 1.02, "FRESH LONGS (ΔOI+, P+)", "right", "bottom"),
-            (0, 1.02, "LONG LIQ. (ΔOI−, P+)", "left", "bottom"),
-            (1, -0.18, "SHORT COVER (ΔOI+, P−)", "right", "top"),
-            (0, -0.18, "FRESH SHORTS (ΔOI−, P−)", "left", "top"),
-        )
-    ]
     return _base(
-        fig, height=390, hovermode="closest", annotations=annotations,
+        fig, height=390, hovermode="closest",
         margin=dict(l=52, r=20, t=30, b=106),
         legend=dict(orientation="h", y=-0.34, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=10)),
         xaxis=dict(title="4w Δ Net position, pts of OI", zeroline=True, range=x_rng),

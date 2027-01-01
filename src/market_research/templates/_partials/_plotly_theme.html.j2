@@ -153,7 +153,7 @@
   }
   function draw(el) {
     var theme = currentTheme();
-    if (el.dataset.drawn === "1") {
+    if (el.dataset.drawn === "1" && el.data) {
       if (el.clientWidth) {
         if (el.dataset.theme !== theme) {
           var rfig = buildFig(el.dataset.fig, el.clientWidth);
@@ -170,7 +170,7 @@
     var width = el.clientWidth;
     if (!width) return;
     var fig = buildFig(el.dataset.fig, width);
-    if (!fig) return;
+    if (!fig) { el.textContent = "Chart unavailable"; el.dataset.drawn = "1"; return; }
     el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
     Plotly.newPlot(el, fig.data, fig.layout, { responsive: true, displayModeBar: false });
     el.dataset.drawn = "1";

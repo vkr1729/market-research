@@ -11,6 +11,3 @@ model = "gemini-4-hydrogen-xhigh"
 accounts = ["agy1"]             # configured agyN account(s)
 editor_pass = true            # second pass: a senior-editor review of the draft (prompts/editor_review.md)
 editor_model = "gemini-4-hydrogen-xhigh"
-
-[forecast]
-enabled = true            # experimental calls after each weekly story (prompts/forecast.md); a failure never fails the week

@@ -475,8 +475,11 @@ def build_snapshot(
     units = {i.key: i.unit for i in universe}
 
     asof_str = asof.strftime("%Y-%m-%d")
+    from .us_calendar import last_us_session
+
+    expected = last_us_session(asof)
+    expected_str = f"{expected:%Y-%m-%d}"
     spx_last_date = value_on_or_before(daily["spx"], asof)[1] if "spx" in daily else None
-    spx_open_asof = spx_last_date == asof
     fy_end_year = (
         spx_last_date.year
         if (asof.month == 1 and asof.day == 1 and spx_last_date is not None and spx_last_date.year < asof.year)
@@ -496,10 +499,10 @@ def build_snapshot(
             m["setup"] = classify_setup(m)
         if m.get("stale"):
             warnings.append(f"{inst.label} ({inst.symbol}) last printed {m['last_date']} — stale vs as-of {asof_str}.")
-        elif (spx_open_asof and inst.source == "yf"
+        elif (inst.source == "yf"
               and (inst.group in US_EQUITY_GROUPS or inst.key == "gld")
-              and m.get("last_date") is not None and m["last_date"] < asof_str):
-            warnings.append(f"{inst.label} ({inst.symbol}) last printed {m['last_date']} — lagged vs open US session {asof_str}.")
+              and m.get("last_date") is not None and m["last_date"] < expected_str):
+            warnings.append(f"{inst.label} ({inst.symbol}) last printed {m['last_date']} — lagged vs open US session {expected_str}.")
         rows.append({"key": inst.key, "label": inst.label, "symbol": inst.symbol, "source": inst.source,
                      "group": inst.group, "unit": inst.unit} | m)
 

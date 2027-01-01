@@ -92,11 +92,25 @@ def snapshot_ignored(root: Path = ROOT) -> dict[str, str]:
     return snap
 
 
-def save_baseline(mode: VerifyMode, target: str, root: Path = ROOT) -> Path:
-    """Save pre-run SHA-256 baseline of ignored paths under .cache/verify/."""
+def save_baseline(mode: VerifyMode, target: str, root: Path = ROOT, *, force: bool = False) -> Path:
+    """Save pre-run SHA-256 baseline of ignored paths under .cache/verify/.
+
+    Does not overwrite an existing baseline written on the same UTC date unless `force=True`.
+    """
+    from datetime import datetime, timezone
+
     path = baseline_path(mode, target, root)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if not force and path.exists():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            saved_day = existing.get("saved_date") or datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%d")
+            if saved_day == today:
+                return path
+        except (OSError, json.JSONDecodeError):
+            pass
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"mode": mode, "target": target, "files": snapshot_ignored(root)}, indent=1)
+    payload = json.dumps({"mode": mode, "target": target, "saved_date": today, "files": snapshot_ignored(root)}, indent=1)
     with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp",
                                      encoding="utf-8", delete=False) as tmp:
         tmp.write(payload)
