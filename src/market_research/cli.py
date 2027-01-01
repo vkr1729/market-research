@@ -13,6 +13,7 @@ import shutil
 import socket
 import subprocess
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import pandas as pd
@@ -109,6 +110,85 @@ def _prev_week_summary(prev_snap: dict) -> dict:
         "liq_label": liq.get("label"),
         "curve_regime": liq.get("curve_regime"),
     }
+
+
+def _load_history_daily(
+    asof: pd.Timestamp,
+    cache_dir: Path,
+    *,
+    fetcher: Any = None,
+) -> pd.DataFrame:
+    """Load daily Yahoo closes for history_setups; full download once a month replaces cache, recent weeks otherwise."""
+    from . import history_setups
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = cache_dir / "yahoo_daily.csv"
+    meta_path = cache_dir / "meta.json"
+    cur_month = asof.strftime("%Y-%m")
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    except (OSError, json.JSONDecodeError):
+        meta = {}
+    do_full = (not csv_path.is_file()) or meta.get("last_full_month") != cur_month
+    start = pd.Timestamp("1985-01-01") if do_full else (asof - pd.Timedelta(days=45))
+    insts = [
+        sources.Instrument(key=k, label=k, symbol=sym, source="yf", group="history", unit="price")
+        for k, sym in history_setups.SYMBOLS.items()
+    ]
+    fetch_fn = fetcher or sources.fetch_yahoo
+    fresh = fetch_fn(insts, start, asof)
+    if do_full:
+        merged = fresh.sort_index()
+        meta["last_full_month"] = cur_month
+    else:
+        cached = pd.read_csv(csv_path, index_col=0, parse_dates=True)
+        merged = fresh.combine_first(cached).sort_index()
+    merged = merged.loc[merged.index <= asof]
+    _write_atomic(csv_path, merged.to_csv(index_label="date"))
+    _write_atomic(meta_path, json.dumps(meta, indent=1))
+    return merged
+
+
+def _fetch_history_context(
+    asof: pd.Timestamp,
+    cache_dir: Path,
+    *,
+    fred_liq: pd.DataFrame | None = None,
+    warnings: list[str] | None = None,
+    fetcher: Any = None,
+) -> dict[str, list[dict]]:
+    """Build snapshot['history'] from daily closes reduced to the last close of each week."""
+    from . import history, history_setups
+
+    daily = _load_history_daily(asof, cache_dir, fetcher=fetcher)
+    weekly_series: dict[str, list[tuple[str, float]]] = {}
+    if not daily.empty:
+        # Reduce daily closes to the last available daily close of each week (Friday-labelled).
+        weekly_df = daily.resample("W-FRI").last()
+        for key in history_setups.SYMBOLS:
+            if key not in weekly_df.columns:
+                continue
+            col = weekly_df[key].dropna()
+            weekly_series[key] = [(idx.strftime("%Y-%m-%d"), float(val)) for idx, val in col.items()]
+    if isinstance(fred_liq, pd.DataFrame) and not fred_liq.empty:
+        col_map = {"WALCL": "walcl", "WDTGAL": "tga", "RRPONTSYD": "rrp", "walcl": "walcl", "tga": "tga", "rrp": "rrp"}
+        liq_w = fred_liq.loc[fred_liq.index <= asof].resample("W-FRI").last()
+        for src_col, dst_key in col_map.items():
+            if src_col in liq_w.columns and dst_key not in weekly_series:
+                s = liq_w[src_col].dropna()
+                if not s.empty:
+                    weekly_series[dst_key] = [(idx.strftime("%Y-%m-%d"), float(val)) for idx, val in s.items()]
+    if not weekly_series:
+        return {}
+    weeks, aligned = history.align(weekly_series)
+    if not weeks:
+        return {}
+    needed = set(history_setups.SYMBOLS)
+    if not needed <= set(aligned):
+        if warnings is not None:
+            warnings.append("History context skipped: missing series " + ", ".join(sorted(needed - set(aligned))))
+        return {}
+    return history_setups.build(weeks, aligned)
 
 
 def _fetch_week_ahead(asof: pd.Timestamp, warnings: list[str]) -> tuple[dict, list[dict]]:
@@ -309,6 +389,14 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
             extra["auction_results"] = auction_res
     except (requests.RequestException, RuntimeError, ValueError, KeyError, OSError) as exc:
         warnings.append(f"Week-ahead calendar unavailable: {type(exc).__name__}")
+
+    # Historical context engine (optional, daily Yahoo closes cached under .cache/history/; no ICE spreads).
+    try:
+        hist_data = _fetch_history_context(asof, ROOT / ".cache" / "history", fred_liq=locals().get("fred_liq"), warnings=warnings)
+        if hist_data:
+            extra["history"] = hist_data
+    except Exception as exc:  # noqa: BLE001 — optional context must never stop cmd_fetch
+        warnings.append(f"History context unavailable: {type(exc).__name__}")
 
     prev_snap = read_json(prev_week_dir(asof) / "snapshot.json")
     if isinstance(prev_snap, dict):

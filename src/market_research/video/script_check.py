@@ -35,6 +35,8 @@ COMPLIANCE_BANS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("percent odds phrasing", re.compile(r"\b\d{1,3}(?:\.\d+)?%\s+odds\b|\bodds\s+(?:of|at)\s+\d{1,3}%", re.I)),
     ("we expect to forecast phrasing", re.compile(r"\bwe\s+expect\b[^.!?\n]{0,60}\bto\b", re.I)),
     ("implied probability phrasing", re.compile(r"\bimplied\s+probabilit(?:y|ies)\b", re.I)),
+    ("history predictive phrasing", re.compile(r"\bhistory\s+suggests\b[^.!?\n]{0,80}\bwill\b", re.I)),
+    ("repeat forecast phrasing", re.compile(r"\bon\s+track\s+to\s+repeat\b", re.I)),
 )
 
 # 2-host anti-cringe filler banlist.

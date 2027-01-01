@@ -84,6 +84,8 @@ def test_cli_fetch_command(tmp_path, monkeypatch):
         "gold": pd.Series(dtype="float64"), "dxy": pd.Series(dtype="float64"),
         "real10": pd.Series(dtype="float64"), "cpi": pd.Series(dtype="float64"),
     })
+    monkeypatch.setattr(cli, "_fetch_week_ahead", lambda *a, **kw: ({"start": "2026-11-30", "end": "2026-12-04", "events": [], "problems": []}, []))
+    monkeypatch.setattr(cli, "_fetch_history_context", lambda *a, **kw: {})
 
     out = cli.cmd_fetch(pd.Timestamp("2026-11-27"))
     assert (out / "snapshot.json").exists()

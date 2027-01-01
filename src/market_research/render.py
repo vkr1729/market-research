@@ -1452,6 +1452,52 @@ def _group_week_ahead_by_day(wa: dict | None, *, desk_id: str | None = None) -> 
     return out
 
 
+def _history_svg(item: dict) -> str:
+    """Compact accessible SVG strip plot of all historical cases with the median highlighted."""
+    from html import escape
+
+    cases = item.get("cases") or []
+    if not item.get("enough") or not cases:
+        return ""
+    vals = [float(c["move"]) for c in cases if isinstance(c, dict) and isinstance(c.get("move"), (int, float))]
+    if not vals:
+        return ""
+    med = float(item.get("median", 0.0))
+    lo = min(*vals, med, 0.0)
+    hi = max(*vals, med, 0.0)
+    span = (hi - lo) or 1.0
+    pad = span * 0.1
+    lo -= pad
+    hi += pad
+    w, h, left, right = 420, 56, 20, 20
+
+    def _x(v: float) -> float:
+        return left + (v - lo) / (hi - lo) * (w - left - right)
+
+    is_pct = item.get("unit") == "pct"
+    fmt = (lambda v: f"{v:+.1f}%") if is_pct else (lambda v: f"{v * 100:+.0f} bp")
+    zero_x = _x(0.0)
+    med_x = _x(med)
+    dots = "".join(
+        f'<circle cx="{_x(v):.1f}" cy="24" r="4" fill="#5B6270" fill-opacity="0.55">'
+        f'<title>{escape(str(c.get("week", "")))}: {escape(fmt(v))}</title></circle>'
+        for c, v in zip(cases, vals)
+    )
+    return (
+        f'<svg viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" '
+        f'aria-label="Historical {int(item.get("horizon_weeks", 13))}-week moves across {len(vals)} cases; '
+        f'median {escape(fmt(med))}">'
+        f'<line x1="{left}" y1="24" x2="{w - right}" y2="24" stroke="#CBD2DB" stroke-width="1"/>'
+        f'<line x1="{zero_x:.1f}" y1="10" x2="{zero_x:.1f}" y2="38" stroke="#9CA3AF" stroke-dasharray="3,2"/>'
+        f'{dots}'
+        f'<line x1="{med_x:.1f}" y1="8" x2="{med_x:.1f}" y2="40" stroke="#2F5D50" stroke-width="2.5"/>'
+        f'<text x="{left}" y="52" font-size="10" fill="#5B6270">{escape(fmt(min(vals)))}</text>'
+        f'<text x="{med_x:.1f}" y="52" font-size="10" font-weight="700" text-anchor="middle" fill="#2F5D50">Med {escape(fmt(med))}</text>'
+        f'<text x="{w - right}" y="52" font-size="10" text-anchor="end" fill="#5B6270">{escape(fmt(max(vals)))}</text>'
+        f'</svg>'
+    )
+
+
 def _build_desk_context(
     week_dir: Path,
     desk_id: str,
@@ -1559,6 +1605,11 @@ def _build_desk_context(
         desk_figs=desk_figs,
         desk_sources=desk_sources,
         desk_week_ahead=_group_week_ahead_by_day(snapshot.get("week_ahead"), desk_id=desk_id),
+        desk_history=[
+            {**it, "svg": _history_svg(it)}
+            for it in ((snapshot.get("history") or {}).get(desk_id) or [])
+            if isinstance(it, dict)
+        ] if isinstance(snapshot.get("history"), dict) else [],
         auction_results=(snapshot.get("auction_results") or []) if desk_id == "rates" else [],
         desk_reference=_build_desk_reference(desk_id, snapshot, desk, ctx["by_key"], ctx["groups"], ctx["positioning"]),
         edition_date=_fmt_short_date(snapshot.get("generated_at")),
