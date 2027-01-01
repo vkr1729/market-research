@@ -32,8 +32,10 @@ Read `content/reader_profile.md` (or `.example.md`), `prompts/weekly_refresh.md`
 9. **Next week:** exact dates + consensus estimates, plus 2–4 `"If X → then Y; watch Z"` scenarios anchored to concrete levels.
 10. **watch.json:** meaningful MAs, range edges, 52w extremes, or regime flip levels; spreads in bp, yields in `%`; reject non-instrument keys.
 11. **map.json:**
-    - Mind map mirrors narrative (no new claims) and includes `"Your holdings"`.
+    - **Mind map mirrors narrative** (no new claims, no hero Regime score) and uses an impersonal `"Cross-asset watchlist"` / `"Key markets"` branch (NEVER `"Your holdings"`).
     - Causal graph edges match narrative & sources; add optional `mechanism` (`fundamental`/`positioning`/`policy`/`geopolitical`), `polarity` (`+`/`-`), `weight` (`1`/`2`/`3`), and `feedback` (`true`) where clear and defensible. Reject decorative/orphan nodes and invalid asset keys.
+    - Keep `## Your watchlist` heading for `mr check` compatibility, but scrub personal prose (`"your holdings"`, `"your core trio"`, `"US holdings"`) from public text and `map.json`.
+    - Remember ISO week rollover edge cases (e.g., `2027-01-01` is **`2026-W53`**, NOT `2027-W01`, and US markets stay closed on New Year's Day so YTD resets to `FY 2026`).
 12. **threads.json:** preserve `id`, `since`, and earlier updates; each new update ≤60 words focusing strictly on this week's *delta* and status inflection.
 
 Run `uv run mr check --asof {ASOF}` until 0 errors remain, then reply with a short bullet summary of edits made.

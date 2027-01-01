@@ -8,7 +8,7 @@ import shutil
 import pandas as pd
 import pytest
 
-from market_research import cli, forecast, pulse, sources, verify
+from market_research import cli, pulse, sources, verify
 
 
 def test_parse_asof_normalizes_weekends():
@@ -60,14 +60,11 @@ def test_cli_verify_dispatches_explicit_mode(monkeypatch):
     ]
 
 
-def test_cli_fetch_and_forecast_commands(tmp_path, monkeypatch, capsys):
+def test_cli_fetch_command(tmp_path, monkeypatch):
     reports = tmp_path / "reports"
-    forecasts = tmp_path / "forecasts"
     monkeypatch.setattr(cli, "ROOT", tmp_path)
     monkeypatch.setattr(cli, "REPORTS", reports)
     monkeypatch.setattr(cli, "UNIVERSE", tmp_path / "universe.toml")
-    monkeypatch.setattr(forecast, "REPORTS", reports)
-    monkeypatch.setattr(forecast, "FORECASTS", forecasts)
     monkeypatch.setattr(verify, "ROOT", tmp_path)
 
     idx = pd.bdate_range("2024-10-01", "2026-11-27")
@@ -93,6 +90,3 @@ def test_cli_fetch_and_forecast_commands(tmp_path, monkeypatch, capsys):
     assert (tmp_path / ".cache" / "verify" / "weekly-2026-W48.json").exists()
     snap = json.loads((out / "snapshot.json").read_text())
     assert len(snap["warnings"]) == 3
-
-    with pytest.raises(SystemExit, match="No forecast inputs"):
-        cli.cmd_forecast("facts", pd.Timestamp("2026-11-27"))

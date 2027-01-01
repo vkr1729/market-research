@@ -13,33 +13,6 @@ from .config import DESK_IDS
 
 SCHEMA_VERSION = "4.0"
 
-_LIQ_SRF_KEY_DATES: tuple[str, ...] = (
-    "2025-12-26",
-    "2025-12-29",
-    "2025-12-31",
-    "2026-01-02",
-    "2026-11-27",
-    "2026-11-30",
-    "2026-12-01",
-    "2026-12-02",
-    "2026-12-18",
-    "2026-12-22",
-    "2026-12-23",
-    "2026-12-24",
-)
-_LIQ_SOFR_IORB_KEY_DATES: tuple[str, ...] = (
-    "2025-12-26",
-    "2026-11-27",
-    "2026-11-30",
-    "2026-12-01",
-    "2026-12-02",
-    "2026-12-10",
-    "2026-12-15",
-    "2026-12-18",
-    "2026-12-22",
-    "2026-12-23",
-)
-
 
 def calibrated_state(pctile: float | None, *, beyond_trigger: bool = False) -> dict[str, str]:
     """Map percentile/trigger breach to calibrated 3-tier status badge (`<p60`, `p60–p85/90`, `>p90`)."""
@@ -93,29 +66,47 @@ def upcoming_turn_dates(asof_str: str, *, business_days: int = 10) -> list[dict[
     return out
 
 
-def _pick_series_rows(
+def _select_dynamic_rows(
     dates: list[str],
     values: list[Any],
     turns: list[Any] | None,
-    key_dates: tuple[str, ...],
     *,
     value_key: str,
+    n_peaks: int = 3,
+    n_recent_turns: int = 5,
+    n_tail: int = 5,
 ) -> list[dict[str, Any]]:
-    by_date: dict[str, dict[str, Any]] = {}
+    """Select peak turn/stress prints, recent turn dates, and latest tail prints (no hardcoded dates)."""
     turn_list = turns if isinstance(turns, list) else []
+    all_rows: list[dict[str, Any]] = []
     for idx, dt in enumerate(dates):
         if idx >= len(values):
             continue
-        by_date[str(dt)] = {
+        all_rows.append({
             "date": str(dt),
             value_key: values[idx],
             "turn": turn_list[idx] if idx < len(turn_list) else None,
-        }
-    rows: list[dict[str, Any]] = []
-    for kd in key_dates:
-        if kd in by_date:
-            rows.append(by_date[kd])
-    return rows
+        })
+    if not all_rows:
+        return []
+    keep_dates: set[str] = {r["date"] for r in all_rows[-n_tail:]}
+    turn_rows = [r for r in all_rows if r.get("turn")]
+    for r in turn_rows[-n_recent_turns:]:
+        keep_dates.add(r["date"])
+    numeric_rows = [
+        r for r in all_rows
+        if isinstance(r.get(value_key), (int, float)) and not isinstance(r.get(value_key), bool)
+    ]
+    for r in sorted(numeric_rows, key=lambda x: abs(float(x[value_key])), reverse=True)[:n_peaks]:
+        keep_dates.add(r["date"])
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for r in all_rows:
+        dt = r["date"]
+        if dt in keep_dates and dt not in seen:
+            seen.add(dt)
+            out.append(r)
+    return out
 
 
 def _liquidity_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -159,12 +150,12 @@ def _liquidity_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
     srf_dates = srf.get("dates") or []
     srf_vals = srf.get("accepted_b") or []
     srf_turns = srf.get("turns") or []
-    srf_history = _pick_series_rows(srf_dates, srf_vals, srf_turns, _LIQ_SRF_KEY_DATES, value_key="accepted_b")
+    srf_history = _select_dynamic_rows(srf_dates, srf_vals, srf_turns, value_key="accepted_b")
 
     si_dates = si.get("dates") or []
     si_vals = si.get("values") or []
     si_turns = si.get("turns") or []
-    si_history = _pick_series_rows(si_dates, si_vals, si_turns, _LIQ_SOFR_IORB_KEY_DATES, value_key="bp")
+    si_history = _select_dynamic_rows(si_dates, si_vals, si_turns, value_key="bp")
 
     # 1y max dispersion & IQR percentile computed strictly from sofr_rates.series.
     sr_dates = sr_series.get("dates") or []
@@ -248,7 +239,7 @@ def _liquidity_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
         },
         "signals": liq.get("signals") or [],
         "caveats": [
-            "SRF offering rate is stored as a scalar latest_offering_rate only (no per-day historical Dec 23 rate in snapshot.json).",
+            "SRF offering rate is stored as a scalar latest_offering_rate only (no per-day historical rate in snapshot.json).",
             "No external auction or tax-receipt calendar is stored in snapshot.json; upcoming_turns are deterministic weekday turn dates only.",
         ],
     }
@@ -350,7 +341,7 @@ def _equities_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
         "positioning": _select_positioning(snapshot, ("es_lev", "es_am", "ndx_lev")),
         "contradictions": snapshot.get("contradictions") or [],
         "caveats": [
-            "Cite 10Y Treasury yields (5.04%) in <=1 clause as an input; rates desk owns PCE and auction mechanics.",
+            "Cite 10Y Treasury yields in <=1 clause as an input; rates desk owns PCE and auction mechanics.",
             "Note thin holiday volume when interpreting 1W megacap vs industry breadth moves.",
         ],
     }
@@ -371,7 +362,7 @@ def _rates_pack(snapshot: dict[str, Any]) -> dict[str, Any]:
         "macro": _select_macro(snapshot, ("cpi", "core_cpi", "core_pce", "payrolls", "unrate", "claims")),
         "positioning": _select_positioning(snapshot, ("ust2_lev", "ust10_lev", "ust30_lev")),
         "caveats": [
-            "Flag preliminary UST yields (P-prelim) on Dec 23–24 and matched-close vs prelim offset on decomp_10y.",
+            "Flag preliminary UST yields (P) when present in prelim[] and matched-close vs prelim offset on decomp_10y.",
             "Note THREEFYTP10 term-premium staleness when present in warnings[].",
         ],
     }

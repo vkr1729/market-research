@@ -224,7 +224,7 @@ export const FALLBACK_DESK_BUNDLE: DeskBundle = {
   desk_label: "Liquidity & Funding",
   thesis_headline: "Cash Still Clears, Even as Year-End Repo Quotes Pull Apart",
   deck: "Overnight funding clears near the Fed's floor with the backstop unused, while upper-tail repo quotes widened to 15 bp.",
-  data_dates_line: "NY Fed Dec 23–24 · H.4.1 Dec 16 · BEA Q3 2026 (2026-07-01 stamp)",
+  data_dates_line: "NY Fed Dec 23–24 · H.4.1 Dec 16 · BEA Q3 2026",
   meta_badges: [
     { label: "SRF", value: "$0.00B", as_of: "2026-12-24" },
     { label: "SOFR Disp", value: "15 bp (p73)", as_of: "2026-12-23" },
@@ -408,7 +408,7 @@ export const FALLBACK_DESK_BUNDLE: DeskBundle = {
     desk_label: "Liquidity & Funding",
     thesis_headline: "Cash Still Clears, Even as Year-End Repo Quotes Pull Apart",
     deck: "Overnight funding clears near the Fed's floor with the backstop unused, while upper-tail repo quotes widened to 15 bp.",
-    data_dates_line: "NY Fed Dec 23–24 · H.4.1 Dec 16 · BEA Q3 2026 (2026-07-01 stamp)",
+    data_dates_line: "NY Fed Dec 23–24 · H.4.1 Dec 16 · BEA Q3 2026",
     end_slate_hold_ms: 6000,
     disclosure: {
       signoff_url: "weekly-market-dashboard.vercel.app",
@@ -455,7 +455,7 @@ export const FALLBACK_DESK_BUNDLE: DeskBundle = {
             layout: "B",
             focus_keys: [],
             highlight_series: [],
-            source_footnote: "NY Fed Dec 23–24 · H.4.1 Dec 16 · Q3 2026 stamp 2026-07-01",
+            source_footnote: "NY Fed Dec 23–24 · H.4.1 Dec 16 · Q3 2026",
             footnote: "p1 4.12% · p99 4.27% · SRF 4.25% (Dec 24, 1d offset)",
             flags: [],
             camera_cue: "hold",

@@ -198,11 +198,12 @@ def technicals(daily: pd.Series, asof: pd.Timestamp) -> dict:
     last = float(s.iloc[-1])
     out["sma50"] = float(s.tail(50).mean())
     out["vs_50d"] = (last / out["sma50"] - 1) * 100
-    if len(s) >= 220:
+    if len(s) >= 200:
         out["sma200"] = float(s.tail(200).mean())
         out["vs_200d"] = (last / out["sma200"] - 1) * 100
-        prev = float(s.iloc[:-20].tail(200).mean())
-        out["sma200_slope"] = (out["sma200"] / prev - 1) * 100  # % change over ~1 month
+        if len(s) >= 220:
+            prev = float(s.iloc[:-20].tail(200).mean())
+            out["sma200_slope"] = (out["sma200"] / prev - 1) * 100  # % change over ~1 month
     out["rsi14"] = rsi(s)
     return out
 
@@ -293,8 +294,12 @@ def regime_signals(daily: pd.DataFrame, by_key: dict, asof: pd.Timestamp) -> dic
     spx = by_key.get("spx", {})
     if spx.get("sma200") is not None and not pd.isna(spx.get("sma200")):
         v = spx["vs_200d"]
-        sigs.append(_sig("Long-term trend", f"S&P 500 {v:+.1f}% vs 200-day ({spx['sma200']:,.0f}); 200-day slope {spx['sma200_slope']:+.1f}%/mo",
-                         "supportive" if v > 0 and spx["sma200_slope"] > 0 else ("caution" if v < 0 else "neutral"),
+        slope = spx.get("sma200_slope")
+        has_slope = slope is not None and not pd.isna(slope)
+        slope_txt = f"; 200-day slope {slope:+.1f}%/mo" if has_slope else ""
+        status = "supportive" if v > 0 and has_slope and slope > 0 else ("caution" if v < 0 else "neutral")
+        sigs.append(_sig("Long-term trend", f"S&P 500 {v:+.1f}% vs 200-day ({spx['sma200']:,.0f}){slope_txt}",
+                         status,
                          f"Close below {spx['sma200']:,.0f} (200-day) turns this to caution" if v > 0 else f"Reclaiming {spx['sma200']:,.0f}",
                          "Most major drawdowns unfold below a falling 200-day average; above a rising one, dips have tended to be bought."))
     if spx.get("sma50") is not None and not pd.isna(spx.get("sma50")):
@@ -313,7 +318,7 @@ def regime_signals(daily: pd.DataFrame, by_key: dict, asof: pd.Timestamp) -> dic
     sec_ok = [r for r in sec if r.get("vs_200d") is not None and not pd.isna(r["vs_200d"])]
     if sec_ok:
         share = sum(r["vs_200d"] > 0 for r in sec_ok) / len(sec_ok) * 100
-        sigs.append(_sig("Breadth", f"{share:.0f}% of the 11 sectors above their 200-day",
+        sigs.append(_sig("Breadth", f"{share:.0f}% of the {len(sec_ok)} sectors above their 200-day",
                          "supportive" if share >= 70 else ("neutral" if share >= 40 else "caution"),
                          "≥70% of sectors above 200-day" if share < 70 else "Falling below 40%",
                          "Rallies led by a few names are fragile; broad participation is what durable advances are made of."))
@@ -357,23 +362,41 @@ def regime_signals(daily: pd.DataFrame, by_key: dict, asof: pd.Timestamp) -> dic
     return {"signals": sigs, "score": score, "max": len(sigs), "label": label}
 
 
-def instrument_metrics(daily: pd.Series, weekly: pd.Series, unit: str, asof: pd.Timestamp) -> dict:
+def instrument_metrics(
+    daily: pd.Series,
+    weekly: pd.Series,
+    unit: str,
+    asof: pd.Timestamp,
+    fy_end_year: int | None = None,
+) -> dict:
     last, last_date = value_on_or_before(daily, asof)
     out: dict = {"last": last, "last_date": last_date.strftime("%Y-%m-%d") if last_date is not None else None}
     if last_date is None:
         return out | {k: math.nan for k in ("chg_1w", "chg_1m", "chg_3m", "chg_ytd", "chg_1y", "z_1w")}
 
+    if fy_end_year is not None:
+        ytd_cur, _ = value_on_or_before(daily, pd.Timestamp(year=fy_end_year, month=12, day=31))
+        ytd_base_date = pd.Timestamp(year=fy_end_year - 1, month=12, day=31)
+    else:
+        ytd_cur = last
+        ytd_base_year = (
+            last_date.year - 1
+            if (asof.month == 1 and asof.day == 1 and last_date.year < asof.year)
+            else asof.year - 1
+        )
+        ytd_base_date = pd.Timestamp(year=ytd_base_year, month=12, day=31)
     prev_week_end = asof - pd.Timedelta(days=7)
     bases = {
         "chg_1w": prev_week_end,
         "chg_1m": asof - pd.DateOffset(months=1),
         "chg_3m": asof - pd.DateOffset(months=3),
-        "chg_ytd": pd.Timestamp(year=asof.year - 1, month=12, day=31),
         "chg_1y": asof - pd.DateOffset(years=1),
     }
     for name, date in bases.items():
         base, _ = value_on_or_before(daily, date)
         out[name] = change(last, base, unit)
+    ytd_base, _ = value_on_or_before(daily, ytd_base_date)
+    out["chg_ytd"] = change(ytd_cur, ytd_base, unit)
 
     window = daily.dropna()
     window = window[(window.index > asof - pd.DateOffset(years=1)) & (window.index <= asof)]
@@ -452,13 +475,19 @@ def build_snapshot(
     units = {i.key: i.unit for i in universe}
 
     asof_str = asof.strftime("%Y-%m-%d")
-    spx_open_asof = "spx" in daily and value_on_or_before(daily["spx"], asof)[1] == asof
+    spx_last_date = value_on_or_before(daily["spx"], asof)[1] if "spx" in daily else None
+    spx_open_asof = spx_last_date == asof
+    fy_end_year = (
+        spx_last_date.year
+        if (asof.month == 1 and asof.day == 1 and spx_last_date is not None and spx_last_date.year < asof.year)
+        else None
+    )
     rows, warnings = [], []
     for inst in universe:
         if inst.key not in daily or daily[inst.key].dropna().empty:
             warnings.append(f"No data for {inst.label} ({inst.symbol}).")
             continue
-        m = instrument_metrics(daily[inst.key], weekly[inst.key], inst.unit, asof)
+        m = instrument_metrics(daily[inst.key], weekly[inst.key], inst.unit, asof, fy_end_year=fy_end_year)
         m["prelim"] = inst.key in patched or any(dep in patched for dep in DERIVED_DEPS.get(inst.key, ()))
         if inst.unit == "price" and inst.source != "derived":
             m |= technicals(daily[inst.key], asof)

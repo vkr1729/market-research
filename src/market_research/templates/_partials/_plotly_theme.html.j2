@@ -1,0 +1,221 @@
+{#- Shared Plotly light/dark remap, responsive margin guard, resize-on-details-toggle & print hooks -#}
+{%- set _p_light = plotly_force_light|default(false) -%}
+{%- set _p_sync = plotly_wire_sync|default(false) -%}
+<script src="{{ plotly_url }}" integrity="{{ plotly_sri }}" crossorigin="anonymous"></script>
+<script>
+(function () {
+  var nodes = document.querySelectorAll("[data-fig]");
+  if (!window.Plotly) {
+    nodes.forEach(function (el) { el.textContent = "Charts need an internet connection to load plotly.js."; el.className += " placeholder"; });
+    return;
+  }
+  var FORCE_LIGHT = {{ 'true' if _p_light else 'false' }};
+  function isDarkMode() {
+    {% if _p_light %}return false;{% else %}
+    var t = document.documentElement.getAttribute("data-theme");
+    return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    {% endif %}
+  }
+  function currentTheme() { return isDarkMode() ? "dark" : "light"; }
+  var LIGHT_TO_DARK_HEX = {
+    "#2f5d50": "#6DA896", "#4a8070": "#84BAAB", "#355c7d": "#6FA0C7",
+    "#a64632": "#D97A64", "#c46b57": "#E09582", "#7d2e22": "#B85C4D",
+    "#8b5e26": "#D2A25E", "#9a6b2f": "#D2A25E", "#6b4c6e": "#A984AD",
+    "#5b6270": "#9AA2B1", "#111827": "#E6E8EC", "#e5e7eb": "#2A2F3A",
+    "#f1f3f5": "#1E222B", "#f8f9fa": "#0F1115", "#ffffff": "#161920",
+    "#3d4f44": "#6DA896", "#8c3b2b": "#D97A64", "#5c6166": "#9AA2B1",
+    "#808488": "#9AA2B1", "#eceae4": "#2A2F3A", "#e2e0db": "#2A2F3A",
+    "#1e2022": "#E6E8EC", "#f3f2ef": "#1E222B", "#fafaf8": "#0F1115"
+  };
+  var LIGHT_TO_DARK_RGB = {
+    "47,93,80": "109,168,150", "74,128,112": "132,186,171",
+    "53,92,125": "111,160,199", "166,70,50": "217,122,100",
+    "196,107,87": "224,149,130", "139,94,38": "210,162,94",
+    "154,107,47": "210,162,94", "107,76,110": "169,132,173",
+    "91,98,112": "154,162,177", "248,249,250": "22,25,32",
+    "61,79,68": "109,168,150", "140,59,43": "217,122,100",
+    "92,97,102": "154,162,177", "128,132,136": "154,162,177",
+    "250,250,248": "22,25,32"
+  };
+  function remapColor(val, dark) {
+    if (!dark || typeof val !== "string") return val;
+    var low = val.trim().toLowerCase();
+    if (LIGHT_TO_DARK_HEX[low]) return LIGHT_TO_DARK_HEX[low];
+    var m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(low);
+    if (m) {
+      var key = m[1] + "," + m[2] + "," + m[3];
+      if (LIGHT_TO_DARK_RGB[key]) {
+        return m[4] !== undefined ? "rgba(" + LIGHT_TO_DARK_RGB[key] + "," + m[4] + ")" : "rgb(" + LIGHT_TO_DARK_RGB[key] + ")";
+      }
+    }
+    return val;
+  }
+  function remapTree(node, dark) {
+    if (!dark || node == null) return node;
+    if (typeof node === "string") return remapColor(node, dark);
+    if (Array.isArray(node)) {
+      for (var i = 0; i < node.length; i++) node[i] = remapTree(node[i], dark);
+      return node;
+    }
+    if (typeof node === "object") {
+      Object.keys(node).forEach(function (k) {
+        if (k === "color" || k === "fillcolor" || k === "bgcolor" || k === "arrowcolor" || k === "gridcolor" || k === "linecolor" || k === "zerolinecolor" || k === "colorscale") {
+          node[k] = remapTree(node[k], dark);
+        } else if (node[k] && typeof node[k] === "object") {
+          remapTree(node[k], dark);
+        }
+      });
+    }
+    return node;
+  }
+  function tok(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  function themed(layout, width, fid, dark) {
+    var fg = tok("--fg") || "#111827", grid = tok("--grid") || "rgba(17,24,39,0.08)", muted = tok("--muted") || "#5B6270";
+    layout.font = Object.assign({}, layout.font, { color: fg, family: "Lato, system-ui, -apple-system, sans-serif" });
+    Object.keys(layout).forEach(function (k) {
+      if (/^[xy]axis\d*$/.test(k)) {
+        Object.assign(layout[k], { gridcolor: grid, zerolinecolor: muted, linecolor: grid, automargin: true });
+        if (layout[k].title) {
+          var titleObj = typeof layout[k].title === "string" ? { text: layout[k].title } : layout[k].title;
+          layout[k].title = Object.assign({}, titleObj, { font: { color: muted, size: 11 } });
+        }
+      }
+    });
+    (layout.annotations || []).forEach(function (a) {
+      a.font = Object.assign({}, a.font, { color: fg });
+      if (a.bgcolor) a.bgcolor = remapColor(a.bgcolor, dark);
+      if (a.arrowcolor) a.arrowcolor = remapColor(a.arrowcolor, dark);
+    });
+    (layout.shapes || []).forEach(function (s) {
+      if (s.line && s.line.color) s.line.color = remapColor(s.line.color, dark);
+      if (s.fillcolor) s.fillcolor = remapColor(s.fillcolor, dark);
+    });
+    if (width < 520 && layout.margin) {
+      layout.margin.l = Math.min(layout.margin.l || 48, fid === "regime_heatmap" ? 110 : 46);
+      layout.margin.r = Math.max(layout.margin.r || 58, 58);
+    }
+    return layout;
+  }
+  function shortLabels(fig, width) {
+    if (width >= 520) return;
+    fig.data.forEach(function (t) {
+      if (t.type === "bar" && t.orientation === "h" && t.y) {
+        t.y = t.y.map(function (s) { var m = /\(([^)]+)\)$/.exec(s); return m ? m[1] : s; });
+      }
+    });
+  }
+  var drawn = [], byId = {};
+  {% if _p_sync %}
+  var syncPairs = [["equities", "breadth"], ["gold_real", "miners"]];
+  var syncing = false;
+  function wireSync(el) {
+    var fid = el.dataset.fig;
+    var peers = [];
+    syncPairs.forEach(function (pair) {
+      if (pair[0] === fid) peers.push(pair[1]);
+      else if (pair[1] === fid) peers.push(pair[0]);
+    });
+    if (!peers.length || !el.on) return;
+    el.on("plotly_hover", function (ev) {
+      if (syncing || !ev || !ev.points || !ev.points.length) return;
+      var xval = ev.points[0].x;
+      syncing = true;
+      peers.forEach(function (pid) {
+        var peer = byId[pid];
+        if (peer && peer.data && peer.data.length && peer.clientWidth && Plotly.Fx && Plotly.Fx.hover) {
+          try { Plotly.Fx.hover(peer, [{ curveNumber: 0, xval: xval }]); } catch (e) {}
+        }
+      });
+      syncing = false;
+    });
+    el.on("plotly_unhover", function () {
+      if (syncing) return;
+      syncing = true;
+      peers.forEach(function (pid) {
+        var peer = byId[pid];
+        if (peer && Plotly.Fx && Plotly.Fx.unhover) {
+          try { Plotly.Fx.unhover(peer); } catch (e) {}
+        }
+      });
+      syncing = false;
+    });
+  }
+  {% endif %}
+  function buildFig(fid, width) {
+    var scriptEl = document.getElementById("fig-" + fid);
+    if (!scriptEl) return null;
+    var fig = JSON.parse(scriptEl.textContent);
+    var dark = isDarkMode();
+    shortLabels(fig, width);
+    remapTree(fig.data, dark);
+    fig.layout = themed(fig.layout || {}, width, fid, dark);
+    return fig;
+  }
+  function draw(el) {
+    var theme = currentTheme();
+    if (el.dataset.drawn === "1") {
+      if (el.clientWidth) {
+        if (el.dataset.theme !== theme) {
+          var rfig = buildFig(el.dataset.fig, el.clientWidth);
+          if (rfig) {
+            el.style.height = ((rfig.layout && rfig.layout.height) || 300) + "px";
+            Plotly.react(el, rfig.data, rfig.layout);
+            el.dataset.theme = theme;
+          }
+        }
+        if (Plotly.Plots && Plotly.Plots.resize) Plotly.Plots.resize(el);
+      }
+      return;
+    }
+    var width = el.clientWidth;
+    if (!width) return;
+    var fig = buildFig(el.dataset.fig, width);
+    if (!fig) return;
+    el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
+    Plotly.newPlot(el, fig.data, fig.layout, { responsive: true, displayModeBar: false });
+    el.dataset.drawn = "1";
+    el.dataset.theme = theme;
+    byId[el.dataset.fig] = el;
+    drawn.push(el);
+    {% if _p_sync %}wireSync(el);{% endif %}
+  }
+  nodes.forEach(draw);
+  document.querySelectorAll("details").forEach(function (d) {
+    d.addEventListener("toggle", function () { if (d.open) d.querySelectorAll("[data-fig]").forEach(draw); });
+  });
+  var savedOpen = [];
+  window.addEventListener("beforeprint", function () {
+    savedOpen = [];
+    document.querySelectorAll("details").forEach(function (d) {
+      if (d.querySelector("[data-fig]")) {
+        savedOpen.push([d, d.open]);
+        d.open = true;
+      }
+    });
+    document.querySelectorAll("[data-fig]").forEach(draw);
+  });
+  window.addEventListener("afterprint", function () {
+    savedOpen.forEach(function (pair) { pair[0].open = pair[1]; });
+    savedOpen = [];
+  });
+  {% if not _p_light %}
+  function retheme() {
+    var theme = currentTheme();
+    drawn.forEach(function (el) {
+      var width = el.clientWidth;
+      if (!width) return;
+      var fig = buildFig(el.dataset.fig, width);
+      if (fig) {
+        Plotly.react(el, fig.data, fig.layout);
+        el.dataset.theme = theme;
+      }
+    });
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia("(prefers-color-scheme: dark)");
+    if (mq.addEventListener) mq.addEventListener("change", retheme);
+  }
+  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  {% endif %}
+})();
+</script>

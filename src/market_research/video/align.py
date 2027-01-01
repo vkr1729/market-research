@@ -25,7 +25,7 @@ GLOSSARY_PROMPT = (
     "HY OAS, BB OAS, CCC OAS, IG OAS, VIX, VVIX, VIX3M, VIX9D, VRP, "
     "MOVE, 2s10s, EFFR, GDX, GDXJ, GLD, SPX, RUT, SMH, XLC, XLRE, XLE, XLK, KRE, ITB, "
     "Nifty 50, KOSPI, Hang Seng, DAX, FTSE, USD/INR, USD/JPY, CFTC, COT, RRG, PCE, GDP, "
-    "FOMC, BoJ, Ueda, S. 6088, TSMC, Nvidia, Alphabet, AMD, Broadcom, WGC."
+    "FOMC, BoJ, TSMC, Nvidia, Alphabet, AMD, WGC."
 )
 
 

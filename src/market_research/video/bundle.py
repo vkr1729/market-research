@@ -308,7 +308,7 @@ def build_desk_bundle(
     backdrops: list[str] | None = None,
     storyboard: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Export `episode_bundle.json` for `DeskEssay`, reusing snapshot data + desk JSON metadata."""
+    """Export `episode_bundle.json` for `DeskStoryboard`, reusing snapshot data + desk JSON metadata."""
     from .script_check import compile_desk_script
 
     ep = EpisodeConfig() if cfg is None else cfg

@@ -331,29 +331,6 @@ def _synthesize_turn_with_usage(
     return out_wav, dur, False, usage_meta
 
 
-def synthesize_turn(
-    pool: VertexClientPool,
-    cfg: VideoConfig,
-    *,
-    speaker: str,
-    spoken_text: str,
-    week: str,
-    cache_dir: Path | None = None,
-    atempo: float = 1.0,
-) -> tuple[Path, float, bool]:
-    """Return `(wav_48k_path, duration_s, cache_hit)` for one dialogue turn."""
-    out_wav, dur, is_hit, _usage = _synthesize_turn_with_usage(
-        pool,
-        cfg,
-        speaker=speaker,
-        spoken_text=spoken_text,
-        week=week,
-        cache_dir=cache_dir,
-        atempo=atempo,
-    )
-    return out_wav, dur, is_hit
-
-
 def synthesize_script_turns(
     script: dict[str, Any],
     cfg: VideoConfig,

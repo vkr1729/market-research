@@ -60,10 +60,6 @@ export function loadEditorialFonts(): Promise<void> {
   return editorialLoadPromise;
 }
 
-export function ensureLatoFonts(): void {
-  void loadLatoFonts();
-}
-
 export function useLatoFonts(): void {
   const [handle] = useState(() =>
     typeof document === "undefined" ? null : delayRender("Loading local Lato OFL fonts"),

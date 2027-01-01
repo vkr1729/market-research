@@ -567,16 +567,24 @@ def build_liquidity(
 def _gold_inr_returns(gold_daily: pd.Series, usdinr_daily: pd.Series | None, asof: pd.Timestamp) -> dict | None:
     if usdinr_daily is None or usdinr_daily.dropna().empty or gold_daily.dropna().empty:
         return None
-    g_last, _ = value_on_or_before(gold_daily, asof)
+    g_last, g_date = value_on_or_before(gold_daily, asof)
     fx_last, _ = value_on_or_before(usdinr_daily, asof)
     if pd.isna(g_last) or pd.isna(fx_last):
         return None
+    holiday_fy = g_date is not None and asof.month == 1 and asof.day == 1 and g_date.year < asof.year
+    ytd_base_year = g_date.year - 1 if holiday_fy else asof.year - 1
+    ytd_end = pd.Timestamp(year=g_date.year, month=12, day=31) if holiday_fy else asof
     out: dict = {}
-    for name, ref in (("1w", asof - pd.Timedelta(days=7)), ("ytd", pd.Timestamp(year=asof.year - 1, month=12, day=31))):
+    for name, end_dt, ref in (
+        ("1w", asof, asof - pd.Timedelta(days=7)),
+        ("ytd", ytd_end, pd.Timestamp(year=ytd_base_year, month=12, day=31)),
+    ):
+        g_e, _ = value_on_or_before(gold_daily, end_dt)
+        fx_e, _ = value_on_or_before(usdinr_daily, end_dt)
         g_b, _ = value_on_or_before(gold_daily, ref)
         fx_b, _ = value_on_or_before(usdinr_daily, ref)
-        r_usd = change(g_last, g_b, "price")
-        r_fx = change(fx_last, fx_b, "price")
+        r_usd = change(g_e, g_b, "price")
+        r_fx = change(fx_e, fx_b, "price")
         if pd.isna(r_usd) or pd.isna(r_fx):
             out[f"usd_{name}"] = None
             out[f"inr_{name}"] = None

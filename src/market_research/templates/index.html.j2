@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232F5D50'/%3E%3Cpath d='M6 22l6-7 5 4 9-10' fill='none' stroke='%23FFFFFF' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>Weekly Market Dashboard — Archive</title>
 <style>
 :root { --bg: #F8F9FA; --card: #FFFFFF; --fg: #111827; --muted: #5B6270; --border: #E5E7EB; --accent: #2F5D50; --up: #2F5D50; --dn: #A64632; }
@@ -31,7 +32,7 @@ a { color: var(--accent); text-decoration: none; }
   <p class="sub">Archive · {{ weeks|length }} week{{ 's' if weeks|length != 1 }}</p>
   {% for w in weeks %}
   <div class="week">
-    <div class="h"><a class="week-link" href="{{ href.format(w=w.week) }}">{{ w.week }} · week ending {{ w.asof }}</a><span>{{ w.regime_label or '' }}{% if w.regime_score is not none %} ({{ '%+d'|format(w.regime_score) }}){% endif %}</span></div>
+    <div class="h"><a class="week-link" href="{{ href.format(w=w.week) }}">{{ w.week }} · week ending {{ w.asof }}</a><span>{{ w.regime_label or '' }}</span></div>
     {% if w.thesis %}<div class="t">{{ w.thesis|safe }}</div>{% endif %}
     <div class="k"><span>S&amp;P <b class="{{ 'up' if (w.spx_1w or 0) >= 0 else 'dn' }}">{{ w.spx_1w|pct }}</b></span>
       <span>Gold <b class="{{ 'up' if (w.gold_1w or 0) >= 0 else 'dn' }}">{{ w.gold_1w|pct }}</b></span>

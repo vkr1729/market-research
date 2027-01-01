@@ -311,37 +311,6 @@ def _has_intermediate_node(a: dict[str, Any], b: dict[str, Any], nodes: list[dic
     return False
 
 
-def iter_text_fields(schematic: dict[str, Any]) -> list[tuple[str, str]]:
-    """Yield `(field_path, text)` pairs for compliance/anti-slop sweeps across schematic copy."""
-    if not isinstance(schematic, dict):
-        return []
-    out: list[tuple[str, str]] = []
-    for key in ("alt", "aria_label", "caption", "source_note"):
-        val = schematic.get(key)
-        if isinstance(val, str) and val:
-            out.append((key, val))
-    for i, node in enumerate(schematic.get("nodes") or []):
-        if not isinstance(node, dict):
-            continue
-        for key in ("label", "sublabel", "value", "value_display", "mechanism", "status_label"):
-            val = node.get(key)
-            if isinstance(val, str) and val:
-                out.append((f"nodes[{i}].{key}", val))
-    for i, edge in enumerate(schematic.get("edges") or []):
-        if not isinstance(edge, dict):
-            continue
-        val = edge.get("label")
-        if isinstance(val, str) and val:
-            out.append((f"edges[{i}].label", val))
-    for i, step in enumerate(schematic.get("steps") or []):
-        if not isinstance(step, dict):
-            continue
-        val = step.get("cue_phrase")
-        if isinstance(val, str) and val:
-            out.append((f"steps[{i}].cue_phrase", val))
-    return out
-
-
 # ---------------- validation ----------------
 def validate(
     schematic: dict[str, Any],

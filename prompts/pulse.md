@@ -72,7 +72,7 @@ First read `content/reader_profile.md` (or `content/reader_profile.example.md` i
   - the evidence;
   - the line in the sand (the level from the facts sheet);
   - whether news and flows support it.
-- **Your watchlist:** one line each for gold (and GLD), GDX, S&P 500, Nifty 50 and Alphabet. Add Lilly/Novo, the rupee or an AI name only if it moved materially. Give each the week-to-date move and what it means against last week's read.
+- **Your watchlist** *(heading retained for `mr pulse-check` compatibility; keep prose impersonal — no `"your holdings"`)*: one line each for gold (and GLD), GDX, S&P 500, Nifty 50 and Alphabet. Add Lilly/Novo, the rupee or an AI name only if it moved materially. Give each the week-to-date move and what it means against last week's read.
 - **Rest of the week:** the remaining scheduled events with dates and consensus figures. Then 2–3 scenarios, each written as `**If** … **→** …; **watch** …` with actual levels.
 - **Sources:** a short list of the key links. Inline links in the text still count.
 
@@ -98,7 +98,7 @@ First read `content/reader_profile.md` (or `content/reader_profile.example.md` i
    - Use 4–11 nodes (aim for 5–10; labels 2–40 characters) and 3–16 edges (edge labels ≤ 24 characters):
      - `event`: at least 2 events dated since Friday and sourced;
      - `channel`: the mechanism, e.g. "hike odds rise", "credit wary", "short covering";
-     - `asset`: a `key` from the facts sheet (at least 2 assets, including ≥ 1 of the reader's holdings). Never type the move; it is filled in from the data.
+     - `asset`: a `key` from the facts sheet (at least 2 assets, including ≥ 1 tracked focus market). Never type the move; it is filled in from the data.
    - It must agree with "What changed since Friday".
    - Use lowercase ids (no Mermaid keywords like `end` or `subgraph`), and every node needs an edge.
 

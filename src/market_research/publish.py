@@ -23,7 +23,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
-from . import forecast, jobs, metrics, render, sources
+from . import jobs, metrics, render, sources
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = ROOT / ".env"
@@ -224,8 +224,7 @@ def _format_scorecard_rows(snapshot: dict) -> list[dict[str, str]]:
     return out
 
 
-def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week: dict | None,
-                        fc_scores: dict | None, live_url: str | None,
+def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, live_url: str | None,
                         published_video: dict | None = None,
                         desk_editions: list[dict] | None = None) -> tuple[str, str]:
     sections = render.split_sections(narrative_text) if narrative_text else {}
@@ -238,14 +237,6 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
     safe_live_url = render.safe_http_url(live_url) if live_url else None
     week_url = f"{safe_live_url.rstrip('/')}/{week}/dashboard.html" if safe_live_url else None
     archive_url = f"{safe_live_url.rstrip('/')}/index.html" if safe_live_url else None
-
-    fc_calls_n = len((fc_week or {}).get("calls", []))
-    sm = (fc_scores or {}).get("summary") or {}
-    fc_line = f"{fc_calls_n} call(s) issued this week"
-    if sm.get("n"):
-        fc_line += f" · track record: {sm['n']} resolved ({round(sm['hit'] * 100)}% hit rate), {fc_scores.get('pending', 0)} pending"
-    elif fc_scores:
-        fc_line += f" · {fc_scores.get('pending', 0)} pending"
 
     text_lines = [
         f"Weekly Market Dashboard — {week} (as of {snapshot['asof']})",
@@ -341,8 +332,6 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
     text_lines.append("SCORECARD (Close | 1W | 1M)")
     for r in rows:
         text_lines.append(f"- {r['label']}: {r['close']} ({r['chg_1w']} 1W, {r['chg_1m']} 1M)")
-    if fc_calls_n or fc_scores:
-        text_lines += ["", f"Forecasts: {fc_line}"]
     text_lines += ["", "Experimental & educational analysis; not investment advice."]
 
     thesis_html = render.md_html(thesis_raw) if thesis_raw else "<p><em>No thesis narrative found.</em></p>"
@@ -361,7 +350,6 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
             f"&nbsp;&nbsp;<a href='{html.escape(archive_url)}' style='color:#2563eb'>Archive</a></p>"
         )
     deep_html = f"<p><strong>{html.escape(deep_heading)}</strong></p>" if deep_heading else ""
-    fc_html = f"<p style='color:#4b5563;font-size:14px'><strong>Forecasts:</strong> {html.escape(fc_line)}</p>" if (fc_calls_n or fc_scores) else ""
 
     html_body = (
         "<!doctype html><html><body style='font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1d2127;line-height:1.55;max-width:680px;margin:0 auto;padding:20px'>"
@@ -380,7 +368,6 @@ def _build_email_bodies(week: str, snapshot: dict, narrative_text: str, fc_week:
         "<th style='padding:6px 10px;border-bottom:2px solid #cbd5e1;text-align:right;color:#6b7280'>1M</th>"
         "</tr></thead>"
         f"<tbody>{rows_html}</tbody></table>"
-        f"{fc_html}"
         "<p style='margin-top:20px;color:#6b7280;font-size:12px'>Experimental &amp; educational analysis; not investment advice.</p>"
         "</body></html>"
     )
@@ -418,8 +405,6 @@ def send_email(
     if live_url is None:
         live_url = load_publish_state(state_path).get("url")
 
-    fc_week = forecast.load_week(snapshot["asof"])
-    fc_scores = forecast.load_scores()
     published_video = render.load_published_video(wd)
     loaded_desks = render.load_desk_editions(wd)
     desk_editions = []
@@ -441,7 +426,7 @@ def send_email(
             "published_video": render.load_published_video(wd, desk_id=did, embed_unlisted=False),
         })
     text_body, html_body = _build_email_bodies(
-        week, snapshot, narrative_text, fc_week, fc_scores, live_url,
+        week, snapshot, narrative_text, live_url,
         published_video=published_video,
         desk_editions=desk_editions or None,
     )

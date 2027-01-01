@@ -64,17 +64,25 @@ def rebased(weekly: pd.DataFrame, cols: list[str], labels: dict[str, str], weeks
 
 def bar_1w(rows: list[dict], group: str) -> go.Figure:
     rows = sorted((r for r in rows if r["group"] == group and r["chg_1w"] is not None), key=lambda r: r["chg_1w"])
+    xs = [float(r["chg_1w"]) for r in rows]
+    lo = min(xs) * 1.32 if xs and min(xs) < 0 else 0.0
+    hi = max(xs) * 1.24 if xs and max(xs) > 0 else 0.0
+    span = max(hi - lo, 1.0)
+    if xs and min(xs) < 0:
+        lo = min(lo, min(xs) - 0.14 * span)
+    if xs and max(xs) > 0:
+        hi = max(hi, max(xs) + 0.14 * span)
     fig = go.Figure(go.Bar(
-        x=[r["chg_1w"] for r in rows],
+        x=xs,
         y=[r["label"] for r in rows],
         orientation="h",
-        marker_color=[GREEN if r["chg_1w"] >= 0 else RED for r in rows],
-        text=[f"{r['chg_1w']:+.2f}%" for r in rows],
+        marker_color=[GREEN if v >= 0 else RED for v in xs],
+        text=[f"{v:+.2f}%" for v in xs],
         textposition="outside",
         cliponaxis=False,
     ))
-    return _base(fig, height=max(240, 29 * len(rows) + 52), margin=dict(l=170, r=58, t=12, b=32), hovermode=False,
-                 xaxis=dict(title="1W Δ, %", zeroline=True))
+    return _base(fig, height=max(240, 29 * len(rows) + 52), margin=dict(l=170, r=60, t=12, b=32), hovermode=False,
+                 xaxis=dict(title="1W Δ, %", zeroline=True, range=[lo, hi] if xs else None))
 
 
 SETUP_COLORS = {
@@ -101,6 +109,76 @@ def _extract_trail_xy(trail) -> list[tuple[float, float, str]]:
         if _finite(x) and _finite(y):
             out.append((float(x), float(y), lbl))
     return out
+
+
+def _scatter_label_positions(xs: list[float], ys: list[float]) -> list[str]:
+    """Assign non-overlapping Plotly `textposition` values across clustered scatter points & corners."""
+    n = len(xs)
+    if n == 0:
+        return []
+    xmin, xmax = min(xs), max(xs)
+    ymin, ymax = min(ys), max(ys)
+    xspan = (xmax - xmin) or 1.0
+    yspan = (ymax - ymin) or 1.0
+    nx = [(x - xmin) / xspan for x in xs]
+    ny = [(y - ymin) / yspan for y in ys]
+    candidates: list[tuple[str, float, float]] = [
+        ("top center", 0.0, 0.08),
+        ("bottom center", 0.0, -0.08),
+        ("middle right", 0.11, 0.0),
+        ("middle left", -0.11, 0.0),
+        ("top right", 0.09, 0.07),
+        ("top left", -0.09, 0.07),
+        ("bottom right", 0.09, -0.07),
+        ("bottom left", -0.09, -0.07),
+    ]
+    placed: list[tuple[float, float]] = []
+    positions: list[str] = []
+    for i in range(n):
+        px, py = nx[i], ny[i]
+        best_pos = "top center"
+        best_score = -1e9
+        for name, dx, dy in candidates:
+            lx, ly = px + dx, py + dy
+            # Penalize proximity to corner quadrant labels and plot edges.
+            score = 0.0
+            if lx < 0.02 or lx > 0.98:
+                score -= 0.45
+            if ly < 0.02 or ly > 0.98:
+                score -= 0.45
+            if (py > 0.78 and "top" in name) or (py < 0.22 and "bottom" in name):
+                score -= 0.35
+            if (px > 0.78 and "right" in name) or (px < 0.22 and "left" in name):
+                score -= 0.25
+            for j in range(n):
+                if j == i:
+                    continue
+                d_pt = ((lx - nx[j]) ** 2 + (ly - ny[j]) ** 2) ** 0.5
+                score += min(d_pt, 0.22) * 1.4
+                if d_pt < 0.09:
+                    score -= (0.09 - d_pt) * 8.0
+            for ox, oy in placed:
+                d_lb = ((lx - ox) ** 2 + (ly - oy) ** 2) ** 0.5
+                score += min(d_lb, 0.25) * 2.2
+                if d_lb < 0.14:
+                    score -= (0.14 - d_lb) * 12.0
+            if score > best_score:
+                best_score = score
+                best_pos = name
+        cd = next(c for c in candidates if c[0] == best_pos)
+        placed.append((px + cd[1], py + cd[2]))
+        positions.append(best_pos)
+    return positions
+
+
+def _padded_range(vals: list[float], pad: float = 0.18) -> list[float] | None:
+    if not vals:
+        return None
+    lo, hi = min(vals), max(vals)
+    span = hi - lo
+    if span <= 0:
+        span = max(abs(hi) * 0.2, 1.0)
+    return [lo - span * pad, hi + span * pad]
 
 
 def rotation(rows: list[dict], keys: list[str], trails: dict | None = None) -> go.Figure:
@@ -139,11 +217,16 @@ def rotation(rows: list[dict], keys: list[str], trails: dict | None = None) -> g
                 opacity=0.65, standoff=5,
             ))
 
+    pos_list = _scatter_label_positions([float(r["rs_13w"]) for r in pts], [float(r["rs_4w"]) for r in pts])
+    pos_by_key = {r["key"]: pos for r, pos in zip(pts, pos_list)}
+    x_rng = _padded_range([float(r["rs_13w"]) for r in pts], pad=0.16)
+    y_rng = _padded_range([float(r["rs_4w"]) for r in pts], pad=0.18)
+
     for setup in dict.fromkeys(r["setup"] for r in pts):
         grp = [r for r in pts if r["setup"] == setup]
         fig.add_scatter(
             x=[r["rs_13w"] for r in grp], y=[r["rs_4w"] for r in grp], mode="markers+text", name=setup,
-            text=[r["symbol"] for r in grp], textposition="top center", textfont=dict(size=10),
+            text=[r["symbol"] for r in grp], textposition=[pos_by_key[r["key"]] for r in grp], textfont=dict(size=10),
             marker=dict(size=10, color=SETUP_COLORS.get(setup, "#9ca3af"), line=dict(width=1, color="rgba(255,255,255,0.6)")),
             customdata=[
                 [r["label"], r.get("range_pctile") if _finite(r.get("range_pctile")) else float("nan")]
@@ -164,8 +247,8 @@ def rotation(rows: list[dict], keys: list[str], trails: dict | None = None) -> g
         fig, height=490, hovermode="closest", annotations=annotations,
         legend=dict(orientation="h", y=-0.20, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
         margin=dict(l=48, r=20, t=22, b=112),
-        xaxis=dict(title="RS 13w vs S&P 500, % pts", zeroline=True),
-        yaxis=dict(title="RS 4w vs S&P 500, % pts", zeroline=True),
+        xaxis=dict(title="RS 13w vs S&P 500, % pts", zeroline=True, range=x_rng),
+        yaxis=dict(title="RS 4w vs S&P 500, % pts", zeroline=True, range=y_rng),
     )
 
 
@@ -480,6 +563,15 @@ def cot_phase(positioning: list[dict]) -> go.Figure | None:
         "Long liquidation": ORANGE,
         "Fresh shorts": RED,
     }
+    all_xs = [float(p["chg_4w_pct_oi"]) for p in pts]
+    all_ys = [
+        -float(p["price_chg_4w"]) if (p.get("inverse_price") or p.get("key") == "jpy_lev") else float(p["price_chg_4w"])
+        for p in pts
+    ]
+    pos_list = _scatter_label_positions(all_xs, all_ys)
+    pos_by_key = {p["key"]: pos for p, pos in zip(pts, pos_list)}
+    x_rng = _padded_range(all_xs, pad=0.18)
+    y_rng = _padded_range(all_ys, pad=0.22)
     fig = go.Figure()
     for qname in dict.fromkeys(p.get("quadrant") or "Other" for p in pts):
         grp = [p for p in pts if (p.get("quadrant") or "Other") == qname]
@@ -492,7 +584,7 @@ def cot_phase(positioning: list[dict]) -> go.Figure | None:
             y=ys,
             mode="markers+text", name=qname,
             text=[p["key"].split("_")[0].upper() for p in grp],
-            textposition="top center", textfont=dict(size=10),
+            textposition=[pos_by_key[p["key"]] for p in grp], textfont=dict(size=10),
             marker=dict(size=10, color=q_colors.get(qname, SLATE)),
             customdata=[[p["label"], p.get("pctile_3y") if _finite(p.get("pctile_3y")) else float("nan"),
                          p.get("z_3y") if _finite(p.get("z_3y")) else float("nan"),
@@ -503,18 +595,18 @@ def cot_phase(positioning: list[dict]) -> go.Figure | None:
     annotations = [
         dict(xref="paper", yref="paper", x=x, y=y, text=t, showarrow=False, xanchor=ax, yanchor=ay, font=dict(size=9.5), opacity=0.55)
         for x, y, t, ax, ay in (
-            (1, 1, "FRESH LONGS (ΔOI+, P+)", "right", "top"),
-            (0, 1, "LONG LIQ. (ΔOI−, P+)", "left", "top"),
-            (1, 0, "SHORT COVER (ΔOI+, P−)", "right", "bottom"),
-            (0, 0, "FRESH SHORTS (ΔOI−, P−)", "left", "bottom"),
+            (1, 1.02, "FRESH LONGS (ΔOI+, P+)", "right", "bottom"),
+            (0, 1.02, "LONG LIQ. (ΔOI−, P+)", "left", "bottom"),
+            (1, -0.18, "SHORT COVER (ΔOI+, P−)", "right", "top"),
+            (0, -0.18, "FRESH SHORTS (ΔOI−, P−)", "left", "top"),
         )
     ]
     return _base(
-        fig, height=340, hovermode="closest", annotations=annotations,
-        margin=dict(l=52, r=20, t=24, b=64),
-        legend=dict(orientation="h", y=-0.22, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=10)),
-        xaxis=dict(title="4w Δ Net position, pts of OI", zeroline=True),
-        yaxis=dict(title="4w Δ Futures-dir. price, %", zeroline=True),
+        fig, height=390, hovermode="closest", annotations=annotations,
+        margin=dict(l=52, r=20, t=30, b=106),
+        legend=dict(orientation="h", y=-0.34, x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=10)),
+        xaxis=dict(title="4w Δ Net position, pts of OI", zeroline=True, range=x_rng),
+        yaxis=dict(title="4w Δ Futures-dir. price, %", zeroline=True, range=y_rng),
     )
 
 
@@ -611,7 +703,9 @@ def _recent_3row(rd: dict, labels: dict[str, str], events: list[dict]) -> go.Fig
 
 def recent_annotated(rd: dict, keys: list[str], labels: dict[str, str], events: list[dict]) -> go.Figure:
     """Last ~6 weeks daily: 3-row synchronized small multiples when rates/stress exist, else single-panel fallback."""
-    if rd and any(any(_finite(v) for v in (rd.get(k) or [])) for k in ("ust10", "ust2", "dxy")) and any(any(_finite(v) for v in (rd.get(k) or [])) for k in ("vix", "hy_oas")):
+    has_rates = any(any(_finite(v) for v in (rd.get(k) or [])) for k in ("ust10", "ust2", "dxy"))
+    has_stress = any(any(_finite(v) for v in (rd.get(k) or [])) for k in ("vix", "hy_oas"))
+    if rd and has_rates and has_stress:
         return _recent_3row(rd, labels, events)
     fig = go.Figure()
     x = rd.get("dates", [])
@@ -1093,7 +1187,11 @@ def breadth_internals(bi: dict | None) -> go.Figure | None:
         return None
     hist = bi.get("history_12w") or bi.get("history") or {}
     buckets = bi.get("buckets") or bi.get("groups") or {}
-    has_hist = bool(isinstance(hist, dict) and hist.get("dates") and (hist.get("pct_200d") or hist.get("pct_above_200d") or hist.get("values")))
+    has_hist = bool(
+        isinstance(hist, dict)
+        and hist.get("dates")
+        and (hist.get("pct_200d") or hist.get("pct_above_200d") or hist.get("values"))
+    )
     b_order = [("sectors", "Sectors"), ("industries", "Industries"), ("megacaps", "Mega-caps"), ("megacap_tech", "Mega-caps")]
     bar_items = [(k, lbl) for k, lbl in b_order if isinstance(buckets.get(k), dict)]
     if not has_hist and not bar_items:
@@ -1113,11 +1211,19 @@ def breadth_internals(bi: dict | None) -> go.Figure | None:
                             line=dict(color=TEAL, width=1.6, dash="dot"), row=1, col=1)
         fig.update_yaxes(title_text="% above MA", range=[0, 105], row=1, col=1)
         x_b = [lbl for _, lbl in bar_items]
-        fig.add_bar(x=x_b, y=[_bv(buckets[k], "pct_50d", "pct_above_50d") for k, _ in bar_items], name="> 50d", marker_color=TEAL, row=1, col=2)
-        fig.add_bar(x=x_b, y=[_bv(buckets[k], "pct_200d", "pct_above_200d") for k, _ in bar_items], name="> 200d", marker_color=BLUE, row=1, col=2)
+        fig.add_bar(
+            x=x_b, y=[_bv(buckets[k], "pct_50d", "pct_above_50d") for k, _ in bar_items],
+            name="> 50d", marker_color=TEAL, row=1, col=2,
+        )
+        fig.add_bar(
+            x=x_b, y=[_bv(buckets[k], "pct_200d", "pct_above_200d") for k, _ in bar_items],
+            name="> 200d", marker_color=BLUE, row=1, col=2,
+        )
         fig.update_yaxes(range=[0, 105], row=1, col=2)
-        return _base(fig, height=335, barmode="group", margin=dict(l=46, r=20, t=28, b=88),
-                     legend=dict(orientation="h", y=-0.24, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)))
+        return _base(
+            fig, height=335, barmode="group", margin=dict(l=46, r=20, t=28, b=88),
+            legend=dict(orientation="h", y=-0.24, yanchor="top", x=0, xanchor="left", bgcolor="rgba(0,0,0,0)", font=dict(size=10.5)),
+        )
 
     fig = go.Figure()
     if has_hist:
@@ -1172,13 +1278,23 @@ def build_all(snapshot: dict, weekly: pd.DataFrame, events: list[dict] | None = 
     if isinstance(liq, dict):
         # Allow top-level snapshot["sofr_rates"] to pass through into funding() cleanly without mutating snapshot.
         liq_view = liq if ("sofr_rates" in liq or not snapshot.get("sofr_rates")) else (liq | {"sofr_rates": snapshot["sofr_rates"]})
-        for name, fn in (("funding", funding), ("reserves_gdp", reserves_gdp), ("net_liquidity", net_liquidity), ("curve_2s10s", curve_2s10s)):
+        for name, fn in (
+            ("funding", funding),
+            ("reserves_gdp", reserves_gdp),
+            ("net_liquidity", net_liquidity),
+            ("curve_2s10s", curve_2s10s),
+        ):
             f = fn(liq_view)
             if f is not None:
                 figs[name] = f
     gfv = snapshot.get("gold_fv")
     if isinstance(gfv, dict):
-        for name, fn in (("gold_fv", gold_fv), ("gold_waterfall", gold_waterfall), ("gold_fv_level", gold_fv_level), ("gold_dxy", gold_dxy)):
+        for name, fn in (
+            ("gold_fv", gold_fv),
+            ("gold_waterfall", gold_waterfall),
+            ("gold_fv_level", gold_fv_level),
+            ("gold_dxy", gold_dxy),
+        ):
             f = fn(gfv)
             if f is not None:
                 figs[name] = f

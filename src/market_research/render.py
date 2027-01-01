@@ -24,7 +24,7 @@ import nh3
 import pandas as pd
 from jinja2 import Environment, FileSystemLoader, Undefined, select_autoescape
 
-from . import analytics, charts, forecast, schematic, storymap
+from . import analytics, charts, schematic, storymap
 
 SCORECARD = ["spx", "nifty", "ndx", "gold", "gdx", "ust10", "ust2", "dxy", "vix", "hy_oas"]
 MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"  # pinned; artifacts render natively
@@ -57,9 +57,9 @@ DESK_CHART_ALIASES: dict[str, str] = {
     "srf": "funding",
     "curve_2s10s": "curve_2s10s",
 }
-FLAGSHIP_CHART_IDS: tuple[str, ...] = ("regime_heatmap", "week_context", "z_dist", "corr_regimes")
+FLAGSHIP_CHART_IDS: tuple[str, ...] = ("week_context", "z_dist", "corr_regimes", "curve")
 PACK_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("Rates & Macro", "rates", ("fed_path", "curve", "curve_2s10s", "cot_phase")),
+    ("Rates & Macro", "rates", ("fed_path", "curve_2s10s", "cot_phase")),
     ("Credit & Vol", "credit-vol", ("credit", "vol_panel")),
     ("Liquidity & Funding", "liquidity", ("funding", "reserves_gdp", "net_liquidity")),
     ("Equities", "equities", ("equities", "breadth", "breadth_internals", "tech_1w", "tech_1y", "rotation")),
@@ -67,7 +67,7 @@ PACK_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "gold_real", "miners", "gdx_gold", "cot_gold_mm",
         "gold_fv", "gold_waterfall", "gold_fv_level", "gold_dxy", "gold_silver", "copper_gold",
     )),
-    ("Regime & Cross-Asset", "regime", ("regime_history", "corr")),
+    ("Cross-Asset", "", ("corr",)),
 )
 FONTS_DIR_NAME = "fonts"
 FONT_EXTS = frozenset({".woff2", ".ttf"})
@@ -666,49 +666,6 @@ def _thread_ribbons(threads: list[dict]) -> tuple[list[str], list[dict]]:
     return recent_weeks, enriched
 
 
-def _fc_accountability(fc: dict | None, fc_scores: dict | None, fc_last: list[dict]) -> dict | None:
-    if not fc_scores and not fc_last:
-        return None
-    sm = (fc_scores or {}).get("summary") or {}
-    by_driver = (fc_scores or {}).get("by_driver") or {}
-    weakest_driver = None
-    weakest_brier = None
-    for drv, stats in by_driver.items():
-        if isinstance(stats, dict) and stats.get("n") and _v(stats.get("brier")) is not None:
-            b = float(stats["brier"])
-            if weakest_brier is None or b > weakest_brier:
-                weakest_brier = b
-                weakest_driver = drv
-    last_hits = sum(1 for r in fc_last if r.get("hit")) if fc_last else None
-    tight_inv = 0
-    if isinstance(fc, dict):
-        for c in fc.get("calls") or []:
-            inv = str(c.get("invalidation") or "")
-            if inv and ("1σ" in inv or "sigma" in inv.lower() or "close " in inv.lower()):
-                tight_inv += 1
-    if not sm.get("n") and not fc_last:
-        return {
-            "total_n": 0,
-            "pending": (fc_scores or {}).get("pending", 0),
-            "last_hits": None,
-            "last_n": 0,
-            "active_calls": len((fc or {}).get("calls") or []),
-            "tight_inv": tight_inv,
-        }
-    return {
-        "total_n": int(sm.get("n") or 0),
-        "hit": _v(sm.get("hit")),
-        "skill_base": _v(sm.get("skill_base")),
-        "skill_mom": _v(sm.get("skill_mom")),
-        "pending": int((fc_scores or {}).get("pending") or 0),
-        "last_hits": last_hits,
-        "last_n": len(fc_last),
-        "weakest_driver": weakest_driver.replace("_", " ") if weakest_driver else None,
-        "weakest_brier": weakest_brier,
-        "tight_inv": tight_inv,
-    }
-
-
 # ---------------- week discovery ----------------
 def list_weeks(reports: Path) -> list[str]:
     if not reports.exists():
@@ -858,18 +815,6 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
     elif (fb := storymap.from_chains(sections.get("transmission", {}).get("raw", ""))):
         causal_src = storymap.chains_source(fb)  # older weeks: the Transmission chains as a graph
 
-    fc = forecast.load_week(snapshot["asof"])
-    fc_scores = forecast.load_scores()
-    fc_grid = []
-    if fc:
-        grid: dict[str, dict] = {}
-        for c in fc["calls"]:
-            grid.setdefault(c["key"], {"label": c["label"], "calls": {}})["calls"][c["horizon"]] = c
-        fc_grid = list(grid.items())
-    prev_asof = (pd.Timestamp(snapshot["asof"]) - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
-    fc_last = [r for r in (fc_scores or {}).get("resolved", []) if r.get("issued") == prev_asof and r["horizon"] == "1W"]
-    fc_acct = _fc_accountability(fc, fc_scores, fc_last)
-
     wow_ledger = snapshot.get("wow_ledger")
     if not isinstance(wow_ledger, list):
         wow_ledger = _wow_fallback(snapshot, prev_snap)
@@ -962,22 +907,44 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
     pack_charts_count = sum(len(g["charts"]) for g in pack_groups)
     flagship_present = [cid for cid in FLAGSHIP_CHART_IDS if cid in figs]
 
-    # Replace inline story shortcodes for charts already mounted in flagship/chart-pack to prevent duplicate IDs.
+    # Replace inline story shortcodes for charts already mounted in flagship/chart-pack/regime-charts to prevent duplicate IDs.
     dedup_story_html = dict(story.html)
     _sc_fig_re = re.compile(
         r'<figure class="chart-card"><figcaption>([^<]*)</figcaption>'
         r'(?:<div class="scroll">)?<div class="chart[^"]*" data-fig="([^"]+)"></div>(?:</div>)?</figure>'
     )
     flagship_set = set(flagship_present)
+    regime_chart_ids = [cid for cid in ("regime_heatmap", "regime_history") if cid in figs]
+    regime_chart_set = set(regime_chart_ids)
+    all_mounted = pack_seen | regime_chart_set
     for sid_k, raw_h in dedup_story_html.items():
         if "data-fig=" in raw_h:
             dedup_story_html[sid_k] = _sc_fig_re.sub(
                 lambda m: (
-                    f'<p class="muted" style="font-size:0.82rem"><em>Chart: <a href="#{"charts" if m.group(2) in flagship_set else "chart-pack"}">{m.group(1)}</a></em></p>'
-                    if m.group(2) in pack_seen else m.group(0)
+                    f'<p class="muted" style="font-size:0.82rem"><em>Chart: <a href="'
+                    f'{"#charts" if m.group(2) in flagship_set else ("#regime-charts" if m.group(2) in regime_chart_set else "#chart-pack")}'
+                    f'">{m.group(1)}</a></em></p>'
+                    if m.group(2) in all_mounted else m.group(0)
                 ),
                 raw_h,
             )
+
+    asof_ts = pd.Timestamp(snapshot["asof"])
+    spx_last = (by_key.get("spx") or {}).get("last_date")
+    is_ny_holiday_us_closed = bool(
+        asof_ts.month == 1 and asof_ts.day == 1 and spx_last and int(spx_last[:4]) < asof_ts.year
+    )
+    ytd_label = f"FY {spx_last[:4]}" if is_ny_holiday_us_closed else "YTD"
+    ytd_note = (
+        f"US markets were closed {snapshot['asof']}; US {ytd_label} columns reflect full-year {spx_last[:4]} through {spx_last}."
+        if is_ny_holiday_us_closed
+        else ""
+    )
+    exceptions = [
+        r for r in rows
+        if r["last_date"] != snapshot["asof"]
+        and not (is_ny_holiday_us_closed and r["last_date"] == spx_last)
+    ]
 
     ctx = dict(
         s=snapshot, groups=groups, group_labels=snapshot["groups"]["labels"], group_order=snapshot["groups"]["order"],
@@ -985,6 +952,7 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
         available_desks=available_desks, desk_video_ready=desk_video_ready,
         desk_ids=DESK_IDS, desk_meta=DESK_META, overview=overview,
         liq_pill_summary=liq_pill_summary,
+        ytd_label=ytd_label, ytd_note=ytd_note,
         flagship_charts=flagship_present,
         pack_groups=pack_groups,
         pack_charts_count=pack_charts_count,
@@ -997,7 +965,7 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
         regime=snapshot.get("regime"), flips={f["name"]: f for f in snapshot.get("regime_flips", [])},
         prev_regime=(snapshot.get("regime_history") or [{}, {}])[-2] if len(snapshot.get("regime_history") or []) > 1 else {},
         miners_beta=snapshot.get("miners_beta", {}),
-        exceptions=[r for r in rows if r["last_date"] != snapshot["asof"]],
+        exceptions=exceptions,
         story=dedup_story_html, thesis=md_inline(sections["thesis"]["raw"]) if "thesis" in sections else "",
         events=events, chains=parse_chains(sections.get("transmission", {}).get("raw", "")),
         deep_title=deep_title, used=story.used,
@@ -1021,22 +989,13 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
         plotly_url=charts.PLOTLYJS_URL, plotly_sri=charts.PLOTLYJS_SRI, unknown_shortcodes=story.unknown_shortcodes,
         mind_src=mind_src, causal_src=causal_src, causal_events=causal_events, causal_mapped=bool(smap.get("causal")),
         mermaid_url=MERMAID_URL, mermaid_sri=MERMAID_SRI,
-        fc=fc, fc_grid=fc_grid, fc_scores=fc_scores, fc_last=fc_last, fc_acct=fc_acct,
-        fc_horizons=list(forecast.HORIZONS), fc_conf=forecast.confidence,
     )
     dash_ids = set(flagship_present) | set(pack_seen)
-    regime_chart_ids = [cid for cid in ("regime_heatmap", "regime_history") if cid in figs]
     fig_json = {k: charts.to_json(charts.apply_editorial_theme(f)) for k, f in figs.items() if k in dash_ids}
     regime_fig_json = {k: charts.to_json(charts.apply_editorial_theme(f)) for k, f in figs.items() if k in regime_chart_ids}
     ctx["regime_charts"] = regime_chart_ids
     ctx["regime_fig_json"] = regime_fig_json
     return tpl, fig_json, ctx, snapshot, figs, desk_editions
-
-
-def _build_week_context(week_dir: Path, template_dir: Path, playbook: Path | None = None):
-    """Build Jinja template, serialized charts, and context dict for a week directory."""
-    tpl, fig_json, ctx, _snap, _figs, _desks = _build_week_bundle(week_dir, template_dir, playbook)
-    return tpl, fig_json, ctx
 
 
 def _sibling_desk_href(reports: Path, week: str | None, desk_id: str) -> str | None:
@@ -1501,8 +1460,9 @@ def _build_desk_context(
         prev_week_href=_sibling_desk_href(reports, ctx["prev_week"], desk_id),
         next_week_href=_sibling_desk_href(reports, ctx["next_week"], desk_id),
         archive_href="../index.html",
-        fc_scores=ctx["fc_scores"],
         liquidity=ctx["liquidity"],
+        ytd_label=ctx["ytd_label"],
+        ytd_note=ctx["ytd_note"],
         sofr_rates=ctx["sofr_rates"],
         plotly_url=charts.PLOTLYJS_URL,
         plotly_sri=charts.PLOTLYJS_SRI,

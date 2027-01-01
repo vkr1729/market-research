@@ -1,0 +1,111 @@
+{#- Shared head metadata, inline SVG favicon, self-hosted fonts, neutral tokens & topbar CSS -#}
+{%- set _force_light = force_light|default(false) -%}
+{%- if standalone|default(true) -%}
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232F5D50'/%3E%3Cpath d='M6 22l6-7 5 4 9-10' fill='none' stroke='%23FFFFFF' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+{%- endif -%}
+<style>
+@font-face {
+  font-family: "Noto Serif Display";
+  src: url("../fonts/NotoSerifDisplay-Regular.woff2") format("woff2");
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif Display";
+  src: url("../fonts/NotoSerifDisplay-Bold.woff2") format("woff2");
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("../fonts/NotoSerif-Regular.woff2") format("woff2");
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("../fonts/NotoSerif-Bold.woff2") format("woff2");
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("../fonts/NotoSerif-Italic.woff2") format("woff2");
+  font-weight: 400; font-style: italic; font-display: swap;
+}
+@font-face {
+  font-family: "Lato";
+  src: url("../fonts/Lato-Regular.woff2") format("woff2");
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Lato";
+  src: url("../fonts/Lato-Bold.woff2") format("woff2");
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Lato";
+  src: url("../fonts/Lato-Italic.woff2") format("woff2");
+  font-weight: 400; font-style: italic; font-display: swap;
+}
+:root {
+  color-scheme: light;
+  --bg: #F8F9FA; --card: #FFFFFF; --tile: #F1F3F5; --fg: #111827; --muted: #5B6270;
+  --border: #E5E7EB; --border-strong: #CBD2DB; --grid: rgba(17, 24, 39, 0.08);
+  --accent: #2F5D50; --accent-soft: #EBF1EF; --accent-fg: #FFFFFF;
+  --up: #2F5D50; --dn: #A64632; --steel: #355C7D; --ochre: #8B5E26; --plum: #6B4C6E;
+  --ok-bg: #EBF1EF; --ok-bd: #BDD0C9; --bad-bg: #F8ECE9; --bad-bd: #E2BEB6;
+  --warn-bg: #F6F1E8; --warn-fg: #8B5E26; --warn-bd: #DFCEB4;
+  --chip: #EDF2F6; --chip-fg: #355C7D;
+  --heat-md: rgba(91, 98, 112, 0.07); --heat-hi: rgba(166, 70, 50, 0.09);
+  --shadow: 0 1px 2px rgba(17, 24, 39, 0.04);
+  /* Unified semantic aliases used by desk.html.j2 */
+  --canvas: var(--bg); --surface: var(--tile); --rule: var(--border);
+  --ink: var(--fg); --deviation: var(--dn); --deviation-tint: var(--bad-bg);
+  --font-display: "Noto Serif Display", Georgia, "Iowan Old Style", serif;
+  --font-serif: "Noto Serif", Georgia, "Iowan Old Style", serif;
+  --font-sans: "Lato", system-ui, -apple-system, sans-serif;
+}
+{% if not _force_light %}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0F1115; --card: #161920; --tile: #1E222B; --fg: #E6E8EC; --muted: #9AA2B1;
+    --border: #2A2F3A; --border-strong: #3D4454; --grid: rgba(230, 232, 236, 0.09);
+    --accent: #6DA896; --accent-soft: #1B2A26; --accent-fg: #0F1115;
+    --up: #6DA896; --dn: #D97A64; --steel: #6FA0C7; --ochre: #D2A25E; --plum: #A984AD;
+    --ok-bg: #1B2A26; --ok-bd: #355249; --bad-bg: #2B1F1C; --bad-bd: #5D3C34;
+    --warn-bg: #272219; --warn-fg: #D2A25E; --warn-bd: #57482E;
+    --chip: #1C2530; --chip-fg: #6FA0C7;
+    --heat-md: rgba(154, 162, 177, 0.08); --heat-hi: rgba(217, 122, 100, 0.13);
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0F1115; --card: #161920; --tile: #1E222B; --fg: #E6E8EC; --muted: #9AA2B1;
+  --border: #2A2F3A; --border-strong: #3D4454; --grid: rgba(230, 232, 236, 0.09);
+  --accent: #6DA896; --accent-soft: #1B2A26; --accent-fg: #0F1115;
+  --up: #6DA896; --dn: #D97A64; --steel: #6FA0C7; --ochre: #D2A25E; --plum: #A984AD;
+  --ok-bg: #1B2A26; --ok-bd: #355249; --bad-bg: #2B1F1C; --bad-bd: #5D3C34;
+  --warn-bg: #272219; --warn-fg: #D2A25E; --warn-bd: #57482E;
+  --chip: #1C2530; --chip-fg: #6FA0C7;
+  --heat-md: rgba(154, 162, 177, 0.08); --heat-hi: rgba(217, 122, 100, 0.13);
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+{% endif %}
+/* Shared navigation bar */
+.topbar { border-bottom: 1px solid var(--border); padding: 13px 0 11px; margin-bottom: 24px; font-family: var(--font-sans); }
+.nav-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.desk-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; min-width: 0; }
+.desk-nav a { text-decoration: none; color: var(--muted); font-weight: 400; padding: 3px 0; border-bottom: 2px solid transparent; white-space: nowrap; }
+.desk-nav a:hover { color: var(--accent); }
+.desk-nav a[aria-current="page"] { color: var(--fg); font-weight: 700; border-bottom-color: var(--accent); }
+.desk-nav .brand-link { color: var(--fg); font-weight: 700; margin-right: 4px; }
+.theme-btn { border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 7px; padding: 4px 9px; font-size: 13px; cursor: pointer; flex-shrink: 0; }
+.theme-btn:hover { border-color: var(--accent); }
+.util-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.util-row a { color: var(--muted); text-decoration: none; }
+.util-row a:hover { color: var(--accent); text-decoration: underline; }
+@media (max-width: 640px) {
+  .nav-row { align-items: flex-start; gap: 6px 10px; }
+  .desk-nav { flex: 1 1 0; gap: 4px 12px; font-size: 12.5px; }
+  .util-row { gap: 4px 10px; font-size: 11.5px; }
+}
+</style>

@@ -13,17 +13,13 @@ import pandas as pd
 import pytest
 import requests
 
-from market_research import forecast, jobs, publish, render
+from market_research import jobs, publish, render
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "src" / "market_research" / "templates"
 
 
-def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_path, monkeypatch, sample_w48):
-    fc_dir = tmp_path / "forecasts"
-    fc_dir.mkdir()
-    (fc_dir / "scores.json").write_text(json.dumps({"summary": {"n": 0}, "pending": 1}))
-    monkeypatch.setattr(forecast, "FORECASTS", fc_dir)
+def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_path, sample_w48):
     reports = tmp_path / "reports"
     w48 = reports / "2026-W48"
     shutil.copytree(sample_w48, w48)
@@ -210,7 +206,7 @@ def test_deploy_vercel_blocks_symlinks_quotes_project_and_gates_sso(tmp_path, mo
 def test_build_email_bodies_rejects_unsafe_live_url_and_sanitizes_html():
     snap = {"asof": "2026-11-27", "regime": {"label": "Mixed", "score": 0}, "instruments": []}
     nar = "## Thesis\nHello <script>alert(1)</script> [click](javascript:alert(2))\n"
-    plain, html_body = publish._build_email_bodies("2026-W48", snap, nar, None, None, "javascript:alert(3)")
+    plain, html_body = publish._build_email_bodies("2026-W48", snap, nar, "javascript:alert(3)")
     assert "javascript:" not in html_body and "<script>" not in html_body
     assert "javascript:alert(3)" not in plain
 
@@ -768,15 +764,17 @@ def test_cli_video_assets_defaults_to_opening_horizon(tmp_path, monkeypatch):
 
 def test_cli_video_build_end_to_end_and_flags(tmp_path, monkeypatch, capsys):
     from market_research import cli
-    from market_research.video import align as valign, audio_mix, bundle as vbundle, config as vcfg, script_check, tts as vtts
+    from market_research.video import align as valign, audio_mix, bundle as vbundle, config as vcfg, script_check, storyboard_check, tts as vtts
 
     reports = tmp_path / "reports"
     w48 = reports / "2026-W48"
-    vdir = w48 / "video"
+    (w48 / "desks").mkdir(parents=True)
+    (w48 / "desks" / "liquidity.json").write_text(json.dumps(_minimal_desk_json("2026-W48")), encoding="utf-8")
+    vdir = w48 / "video" / "desks" / "liquidity"
     vdir.mkdir(parents=True)
     (w48 / "snapshot.json").write_text("{}")
-    (vdir / "video_script.json").write_text(json.dumps({
-        "acts": [{"act": 1, "beats": [{"beat_id": "a1_b1", "layout": "D", "veo_theme": "opening_horizon"}]}],
+    (vdir / "storyboard.json").write_text(json.dumps({
+        "schema_version": "4.0", "desk_id": "liquidity", "week": "2026-W48", "scenes": [],
     }))
     (vdir / "tts_manifest.json").write_text(json.dumps({"turns": []}))
     (vdir / "words.json").write_text("[]")
@@ -792,12 +790,17 @@ def test_cli_video_build_end_to_end_and_flags(tmp_path, monkeypatch, capsys):
         models=vcfg.ModelsConfig(), voices=vcfg.VoicesConfig(), episode=vcfg.EpisodeConfig(fps=24),
         cache=vcfg.CacheConfig(), youtube=vcfg.YouTubeConfig(), gcp_profiles=(),
     ))
-    monkeypatch.setattr(script_check, "check_script_file", lambda *a, **kw: ([], []))
+    monkeypatch.setattr(script_check, "check_desk_json_compliance", lambda *a, **kw: [])
+    monkeypatch.setattr(script_check, "compile_desk_script", lambda *a, **kw: {
+        "acts": [{"act": 1, "beats": [{"beat_id": "a1_b1", "layout": "D", "veo_theme": "opening_horizon"}]}],
+    })
+    monkeypatch.setattr(script_check, "validate_script", lambda *a, **kw: ([], []))
+    monkeypatch.setattr(storyboard_check, "check_storyboard_file", lambda *a, **kw: ([], []))
     tts_calls = []
     monkeypatch.setattr(vtts, "synthesize_script_turns", lambda *a, **kw: tts_calls.append(1) or {"cache_hits": 0, "cache_misses": 1, "turns": []})
     whisper_flags = []
     monkeypatch.setattr(valign, "align_manifest", lambda m, d, c, use_whisper=True: whisper_flags.append(use_whisper) or {"duration_in_frames": 240})
-    monkeypatch.setattr(vbundle, "build_episode_bundle", lambda *a, **kw: {"schema_version": "1.0", "week": "2026-W48"})
+    monkeypatch.setattr(vbundle, "build_desk_bundle", lambda *a, **kw: {"schema_version": "1.0", "week": "2026-W48"})
     monkeypatch.setattr(audio_mix, "build_final_mix", lambda t, d, **_kw: (d / "mix.wav").write_bytes(b"wav") and (d / "mix.wav"))
 
     run_cmds = []
@@ -818,18 +821,25 @@ def test_cli_video_build_end_to_end_and_flags(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(cli.subprocess, "run", _fake_run)
 
-    with pytest.raises(SystemExit) as exc:
+    # Legacy non-desk weekly Episode build is retired and fails closed.
+    with pytest.raises(SystemExit) as exc_legacy:
         cli.main(["video-build", "--asof", "2026-11-27", "--skip-tts", "--no-whisper"])
+    assert exc_legacy.value.code == 1
+    assert "retired" in capsys.readouterr().out.lower()
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["video-build", "--desk", "liquidity", "--asof", "2026-11-27", "--skip-tts", "--no-whisper"])
     assert exc.value.code == 0
     assert tts_calls == []
     assert whisper_flags == [False]
-    assert (tmp_path / "video" / "public" / "episode" / "episode_bundle.json").exists()
-    props = json.loads((tmp_path / "video" / "out" / "props.json").read_text())
+    assert (tmp_path / "video" / "public" / "episode" / "liquidity" / "episode_bundle.json").exists()
+    props = json.loads((tmp_path / "video" / "out" / "desks" / "liquidity" / "props.json").read_text())
     assert props["totalFrames"] == 240
     assert props["bundle"]["week"] == "2026-W48"
     assert props["availableVeo"] == ["opening_horizon"]
     assert (vdir / "final.mp4").read_bytes() == b"final"
     remotion_cmd = next(c[0] for c in run_cmds if c[0][0] == "npx")
+    assert remotion_cmd[4] == "DeskStoryboard"
     assert "--muted" in remotion_cmd and "--codec=h264" in remotion_cmd and "--crf=19" in remotion_cmd
     assert "--pixel-format=yuv420p" in remotion_cmd and "--color-space=bt709" in remotion_cmd
     ffmpeg_cmd = next(c[0] for c in run_cmds if c[0][0] == "ffmpeg")
@@ -841,7 +851,7 @@ def test_cli_video_build_end_to_end_and_flags(tmp_path, monkeypatch, capsys):
     (vdir / "final.mp4").unlink()
     durations["mix.wav"] = "10.20"
     with pytest.raises(SystemExit) as exc:
-        cli.main(["video-build", "--asof", "2026-11-27", "--skip-tts", "--skip-render"])
+        cli.main(["video-build", "--desk", "liquidity", "--asof", "2026-11-27", "--skip-tts", "--skip-render"])
     assert exc.value.code == 1
     assert "Duration mismatch" in capsys.readouterr().out
     assert not (vdir / "final.mp4").exists()
@@ -849,18 +859,18 @@ def test_cli_video_build_end_to_end_and_flags(tmp_path, monkeypatch, capsys):
     # --audio-only stops after staging (no render/mux; ffprobe only probes Veo duration metadata)
     run_cmds.clear()
     with pytest.raises(SystemExit) as exc:
-        cli.main(["video-build", "--asof", "2026-11-27", "--skip-tts", "--audio-only"])
+        cli.main(["video-build", "--desk", "liquidity", "--asof", "2026-11-27", "--skip-tts", "--audio-only"])
     assert exc.value.code == 0
     assert not any(c[0][0] in ("npx", "ffmpeg") for c in run_cmds)
 
     # --act 1 renders preview only (no mux)
     run_cmds.clear()
     with pytest.raises(SystemExit) as exc:
-        cli.main(["video-build", "--asof", "2026-11-27", "--skip-tts", "--act", "1"])
+        cli.main(["video-build", "--desk", "liquidity", "--asof", "2026-11-27", "--skip-tts", "--act", "1"])
     assert exc.value.code == 0
-    assert (tmp_path / "video" / "out" / "preview_act1.mp4").exists()
+    assert (tmp_path / "video" / "out" / "desks" / "liquidity" / "preview_act1.mp4").exists()
     assert not any(c[0][0] == "ffmpeg" for c in run_cmds)
-    assert json.loads((tmp_path / "video" / "out" / "props.json").read_text())["onlyAct"] == "1"
+    assert json.loads((tmp_path / "video" / "out" / "desks" / "liquidity" / "props.json").read_text())["onlyAct"] == "1"
 
 
 def test_cli_video_publish_safety_flags_and_thumbnail_fallback(tmp_path, monkeypatch, capsys):
@@ -934,16 +944,18 @@ def test_cli_video_build_real_ffmpeg_mux_smoke(tmp_path, monkeypatch):
     import subprocess
 
     from market_research import cli
-    from market_research.video import align as valign, audio_mix, bundle as vbundle, config as vcfg, script_check
+    from market_research.video import align as valign, audio_mix, bundle as vbundle, config as vcfg, script_check, storyboard_check
 
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         pytest.skip("ffmpeg/ffprobe not installed")
 
     reports = tmp_path / "reports"
     w48 = reports / "2026-W48"
-    vdir = w48 / "video"
+    (w48 / "desks").mkdir(parents=True)
+    (w48 / "desks" / "liquidity.json").write_text(json.dumps(_minimal_desk_json("2026-W48")), encoding="utf-8")
+    vdir = w48 / "video" / "desks" / "liquidity"
     vdir.mkdir(parents=True)
-    raw_mp4 = tmp_path / "video" / "out" / "raw_video.mp4"
+    raw_mp4 = tmp_path / "video" / "out" / "desks" / "liquidity" / "raw_video.mp4"
     raw_mp4.parent.mkdir(parents=True)
     mix_wav = vdir / "mix.wav"
 
@@ -965,7 +977,9 @@ def test_cli_video_build_real_ffmpeg_mux_smoke(tmp_path, monkeypatch):
     )
 
     (w48 / "snapshot.json").write_text("{}")
-    (vdir / "video_script.json").write_text(json.dumps({"acts": [{"act": 1, "beats": []}]}))
+    (vdir / "storyboard.json").write_text(json.dumps({
+        "schema_version": "4.0", "desk_id": "liquidity", "week": "2026-W48", "scenes": [],
+    }))
     (vdir / "tts_manifest.json").write_text(json.dumps({"turns": []}))
     (vdir / "words.json").write_text("[]")
 
@@ -975,13 +989,16 @@ def test_cli_video_build_real_ffmpeg_mux_smoke(tmp_path, monkeypatch):
         models=vcfg.ModelsConfig(), voices=vcfg.VoicesConfig(), episode=vcfg.EpisodeConfig(fps=24),
         cache=vcfg.CacheConfig(), youtube=vcfg.YouTubeConfig(), gcp_profiles=(),
     ))
-    monkeypatch.setattr(script_check, "check_script_file", lambda *a, **kw: ([], []))
+    monkeypatch.setattr(script_check, "check_desk_json_compliance", lambda *a, **kw: [])
+    monkeypatch.setattr(script_check, "compile_desk_script", lambda *a, **kw: {"acts": [{"act": 1, "beats": []}]})
+    monkeypatch.setattr(script_check, "validate_script", lambda *a, **kw: ([], []))
+    monkeypatch.setattr(storyboard_check, "check_storyboard_file", lambda *a, **kw: ([], []))
     monkeypatch.setattr(valign, "align_manifest", lambda *a, **kw: {"duration_in_frames": 6})
-    monkeypatch.setattr(vbundle, "build_episode_bundle", lambda *a, **kw: {"schema_version": "1.0", "week": "2026-W48"})
+    monkeypatch.setattr(vbundle, "build_desk_bundle", lambda *a, **kw: {"schema_version": "1.0", "week": "2026-W48"})
     monkeypatch.setattr(audio_mix, "build_final_mix", lambda _t, _d, **_kw: mix_wav)
 
     with pytest.raises(SystemExit) as exc:
-        cli.main(["video-build", "--asof", "2026-11-27", "--skip-tts", "--skip-render", "--no-whisper"])
+        cli.main(["video-build", "--desk", "liquidity", "--asof", "2026-11-27", "--skip-tts", "--skip-render", "--no-whisper"])
     assert exc.value.code == 0
     final_mp4 = vdir / "final.mp4"
     assert final_mp4.exists() and final_mp4.stat().st_size > 0
@@ -1045,12 +1062,7 @@ def _minimal_desk_json(week: str = "2026-W48") -> dict:
     }
 
 
-def test_desk_edition_render_public_fonts_thumbs_and_unlisted_gate(tmp_path, monkeypatch, caplog, sample_w48):
-    fc_dir = tmp_path / "forecasts"
-    fc_dir.mkdir()
-    (fc_dir / "scores.json").write_text(json.dumps({"summary": {"n": 1, "hit": 1.0}, "pending": 0}), encoding="utf-8")
-    monkeypatch.setattr(forecast, "FORECASTS", fc_dir)
-
+def test_desk_edition_render_public_fonts_thumbs_and_unlisted_gate(tmp_path, caplog, sample_w48):
     reports = tmp_path / "reports"
     w48 = reports / "2026-W48"
     shutil.copytree(sample_w48, w48)
@@ -1097,7 +1109,7 @@ def test_desk_edition_render_public_fonts_thumbs_and_unlisted_gate(tmp_path, mon
     local_desk = (w48 / "liquidity.html").read_text(encoding="utf-8")
     assert 'src="video/desks/liquidity/video_thumb.jpg"' in local_desk
     assert "Unlisted Preview" in local_desk
-    assert 'href="../forecasts.html"' in local_desk
+    assert "forecasts.html" not in local_desk
     assert 'id="yt-facade"' in local_desk
 
     # Public render gates unlisted desk video while keeping legacy weekly thumb, copies fonts, strips leaks.
@@ -1389,9 +1401,11 @@ def test_dashboard_v4_editorial_dark_theme_flagship_and_chart_pack(tmp_path, sam
     assert m_pack is not None
     pack_html = dash.split('id="chart-pack"', 1)[1].split("</details>", 1)[0]
     assert int(m_pack.group(1)) == len(_re.findall(r'data-fig="([^"]+)"', pack_html))
-    assert sum(len(cids) for _, _, cids in render.PACK_GROUPS) == 27
+    assert sum(len(cids) for _, _, cids in render.PACK_GROUPS) == 25
     fig_ids = _re.findall(r'data-fig="([^"]+)"', dash)
     assert len(fig_ids) == len(set(fig_ids)), f"Duplicate chart IDs: {fig_ids}"
+    assert 'data-fig="regime_heatmap"' not in dash and 'data-fig="regime_history"' not in dash
+    assert 'data-fig="curve"' in dash
 
     # Dark-mode Plotly remap + theme-sync on <details> reopen + mobile r >= 58 + beforeprint.
     assert "LIGHT_TO_DARK_HEX" in dash and "LIGHT_TO_DARK_RGB" in dash
@@ -1438,8 +1452,6 @@ def test_desk_prev_week_fallback_and_email_desk_editions(tmp_path, sample_w48):
         "2026-W49",
         snap49,
         "## Thesis\nCalm week.\n",
-        None,
-        None,
         "https://weekly-market-dashboard.vercel.app",
         desk_editions=[
             {
@@ -1471,6 +1483,66 @@ def test_desk_prev_week_fallback_and_email_desk_editions(tmp_path, sample_w48):
     assert "abc123DEF45" not in plain and "abc123DEF45" not in html_body
     assert "xyz987UVW12" in plain and "video_thumb_rates.jpg" in html_body
     assert "Georgia" in html_body and "javascript:" not in html_body and "forecasts.html" not in html_body
+
+
+def test_phase3_nav_regime_pruning_and_w53_holiday_ytd(tmp_path, sample_w48):
+    import re as _re
+    from market_research import liquidity as liq_mod, metrics
+
+    # 1. Nav order (Regime last), score-free Overview pills, warnings above footer, pruned regime.html.
+    reports = tmp_path / "reports"
+    w48 = reports / "2026-W48"
+    shutil.copytree(sample_w48, w48)
+    snap = json.loads((w48 / "snapshot.json").read_text(encoding="utf-8"))
+    snap["warnings"] = ["Synthetic warning line"]
+    snap["asof"] = "2027-01-01"
+    snap["week"] = "2026-W53"
+    for r in snap["instruments"]:
+        if r.get("key") == "spx":
+            r["last_date"] = "2026-12-31"
+        elif r.get("key") == "ndx":
+            r["last_date"] = "2026-12-31"
+        elif r.get("key") == "dxy":
+            r["last_date"] = "2026-12-18"
+    (w48 / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+    (w48 / "desks").mkdir()
+    (w48 / "desks" / "liquidity.json").write_text(json.dumps(_minimal_desk_json("2026-W53")), encoding="utf-8")
+
+    render.render_week(w48, TEMPLATES, ROOT / "content" / "playbook.md")
+    dash = (w48 / "dashboard.html").read_text(encoding="utf-8")
+    reg = (w48 / "regime.html").read_text(encoding="utf-8")
+    desk = (w48 / "liquidity.html").read_text(encoding="utf-8")
+
+    for html_doc in (dash, reg, desk):
+        nav = html_doc.split('class="desk-nav"', 1)[1].split("</nav>", 1)[0]
+        links = _re.findall(r">([^<]+)</a>", nav)
+        assert links[-1] == "Regime", links
+
+    assert 'data-fig="regime_heatmap"' not in dash and 'data-fig="regime_history"' not in dash
+    assert 'data-fig="regime_heatmap"' in reg and 'data-fig="regime_history"' in reg
+
+    pill_row = dash.split('class="pill-row"', 1)[1].split("</div>\n", 1)[0]
+    assert "REGIME" not in pill_row.upper() and "Equities / Vol" in dash
+    assert dash.index('class="warn"') < dash.index("<footer")
+
+    for dropped in ("Day by Day", "Prior Watch Scorecard", "Levels on Watch", "forecasts.html"):
+        assert dropped not in reg, dropped
+    assert "FY 2026" in reg and "US markets were closed 2027-01-01" in reg
+    # US holiday close (2026-12-31) excluded from exceptions; genuinely stale series (2026-12-18) kept.
+    exc_line = reg.split("Series whose last print differs from reference session:", 1)[1].split("</li>", 1)[0]
+    assert "2026-12-31" not in exc_line and "2026-12-18" in exc_line
+
+    # 2. Metrics & gold_inr FY 2026 anchor on 2026-W53 (asof=2027-01-01, US last close 2026-12-31).
+    idx = pd.bdate_range("2025-12-31", "2026-12-31")
+    s_us = pd.Series([100.0 + i * 0.1 for i in range(len(idx))], index=idx)
+    asof = pd.Timestamp("2027-01-01")
+    m = metrics.instrument_metrics(s_us, s_us.resample("W-FRI").last(), "price", asof)
+    assert m["last_date"] == "2026-12-31"
+    assert m["chg_ytd"] > 10.0  # full-year 2026 return vs 2025-12-31, NOT 0.00%
+
+    s_fx = pd.Series([84.0] * len(idx), index=idx)
+    gi = liq_mod._gold_inr_returns(s_us, s_fx, asof)
+    assert gi is not None and gi["usd_ytd"] > 10.0 and gi["inr_ytd"] > 10.0
 
 
 def test_weekly_playlist_bar_and_archive_link_validation(tmp_path, caplog, sample_w48):

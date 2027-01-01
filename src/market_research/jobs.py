@@ -41,7 +41,6 @@ REPORTS = ROOT / "reports"
 JOBS = REPORTS / ".jobs"
 PROMPT = ROOT / "prompts" / "weekly_refresh.md"
 PULSE_PROMPT = ROOT / "prompts" / "pulse.md"
-FORECAST_PROMPT = ROOT / "prompts" / "forecast.md"
 STORY_FILES = ("narrative.md", "watch.json", "threads.json", "map.json", "overview.json", "desks/*.json")
 GUARDED_DIRS = ("src", "prompts", "config", "content", "scripts", "tests", "benchmarks", "forecasts", ".agents", ".claude")
 GUARDED_TOP = ("pyproject.toml", "uv.lock", "CLAUDE.md", "README.md", ".gitignore", ".env.example", ".python-version")
@@ -68,8 +67,7 @@ def load_settings(path: Path | None = None) -> dict:
     accounts = [a for a in agy["accounts"] if a not in FORBIDDEN_AGY_ACCOUNTS]
     if not accounts or any(not isinstance(a, str) or not AGY_ACCOUNT_RE.match(a) for a in accounts):
         raise ValueError(f"agy.accounts must list agyN accounts (e.g. agy1), got {agy['accounts']!r}")
-    fc = {"enabled": True} | cfg.get("forecast", {})
-    return {"claude": claude, "agy": agy | {"accounts": accounts}, "forecast": fc}
+    return {"claude": claude, "agy": agy | {"accounts": accounts}}
 
 
 def enabled_agents(cfg: dict | None = None) -> dict[str, bool]:
@@ -86,12 +84,11 @@ MAX_FIX_ROUNDS = 2
 _SAFE_MR_SUBCOMMANDS = (
     "facts", "check", "render",
     "pulse-facts", "pulse-check", "pulse-render",
-    "forecast-facts", "forecast-check",
     "resolve",
 )
 BLOCKED_MR_SUBCOMMANDS: tuple[str, ...] = (
     "publish", "email", "auto-weekly", "fetch", "pulse-fetch",
-    "forecast-fetch", "forecast-issue", "forecast-score", "serve", "open",
+    "serve", "open",
     "video-assets", "video-build", "video-publish", "video-flip", "video-weekly-playlist",
 )
 _BLOCKED_MR_SUBCOMMANDS = BLOCKED_MR_SUBCOMMANDS
@@ -327,7 +324,7 @@ def guarded_files() -> set[Path]:
             if entry.is_symlink() or entry.is_file():
                 files.add(entry)
     if REPORTS.exists():
-        week_guarded = (*STORY_FILES, "pulse.md", "snapshot.json", "weekly_closes.csv", "forecast_inputs.json")
+        week_guarded = (*STORY_FILES, "pulse.md", "snapshot.json", "weekly_closes.csv")
         pulse_guarded = ("pulse.md", "map.json", "snapshot.json")
         for w in REPORTS.iterdir():
             if w.is_symlink():
@@ -740,8 +737,6 @@ def run(job_id: str) -> None:
 
             write_status(job_id, phase="rendering")
             _mr(job_id, "render", "--asof", asof)
-            if cfg["forecast"]["enabled"]:
-                run_forecast_stage(job_id, agent, used, week, asof)
             write_status(job_id, state="done", phase="done", finished=now(), finished_ts=time.time(),
                          url=f"/{week}/dashboard.html")
         except Exception as exc:  # noqa: BLE001
@@ -757,48 +752,6 @@ def run(job_id: str) -> None:
     finally:
         if threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGTERM, prev_handler)
-
-
-def run_forecast_stage(job_id: str, agent: str, account: str | None, week: str, asof: str) -> None:
-    """Experimental forecasts after the story is done. A failure here never fails the weekly job."""
-    wdir = REPORTS / week
-    draft = wdir / "forecast.json"
-    try:
-        write_status(job_id, phase="forecasting")
-        _mr(job_id, "forecast-fetch", "--asof", asof)
-        prompt = FORECAST_PROMPT.read_text().replace("{WEEK}", week).replace("{ASOF}", asof)
-        guard = Guard(job_id, {draft})
-        t0 = time.time()
-        try:
-            ok, why = run_agent(job_id, agent, prompt, account, "forecasting", timeout_s=PULSE_TIMEOUT_S)
-        finally:
-            guard.enforce()
-        if not ok or not (draft.exists() and draft.stat().st_mtime > t0):
-            raise JobFailed(f"no forecast.json written ({why})")
-        res = _mr(job_id, "forecast-check", "--asof", asof, check=False)
-        if res.returncode != 0:
-            errors = _check_error_lines(res)
-            fix = (f"reports/{week}/forecast.json fails validation. Fix every error below, editing only that file and "
-                   f"following prompts/forecast.md. Then run `uv run mr forecast-check --asof {asof}` until it reports "
-                   "0 errors.\n\n" + "\n".join(errors))
-            try:
-                ok, why = run_agent(job_id, agent, fix, account, "fixing forecasts", timeout_s=PULSE_TIMEOUT_S)
-            finally:
-                guard.enforce()
-            if not ok:
-                raise JobFailed(f"forecast fix failed ({why})")
-            _mr(job_id, "forecast-check", "--asof", asof)
-        _mr(job_id, "forecast-issue", "--asof", asof)
-        write_status(job_id, forecast="issued")
-    except Exception as exc:  # noqa: BLE001
-        _log(job_id, f"forecast stage skipped: {exc}")
-        write_status(job_id, forecast=f"skipped: {str(exc)[:300]}")
-    finally:
-        for cmd in (("forecast-score", "--asof", asof), ("render", "--asof", asof)):
-            try:
-                _mr(job_id, *cmd, check=False)
-            except Exception as exc:  # noqa: BLE001
-                _log(job_id, f"forecast cleanup error ({cmd[0]}): {exc}")
 
 
 def build_pulse_prompt(snap: dict) -> str:

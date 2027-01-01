@@ -731,8 +731,8 @@ def contradictions(snapshot: dict) -> list[dict]:
     kre_stress = (kre_rsi is not None and kre_rsi <= 30) or kre.get("setup") == "Breaking down"
     itb_stress = itb.get("setup") == "Breaking down"
     if hy_tight and (kre_stress or itb_stress):
-        who = " & ".join(p for p, ok in ((f"KRE RSI {kre_rsi:.0f}" if kre_rsi is not None and kre_rsi <= 30 else f"KRE {kre.get('setup')}", kre_stress),
-                                         ("ITB Breaking down", itb_stress)) if ok)
+        kre_lbl = f"KRE RSI {kre_rsi:.0f}" if (kre_rsi is not None and kre_rsi <= 30) else f"KRE {kre.get('setup')}"
+        who = " & ".join(p for p, ok in ((kre_lbl, kre_stress), ("ITB Breaking down", itb_stress)) if ok)
         hy_txt = f"HY OAS {hy_1m:+.0f}bp/1M" if (hy_1m is not None and hy_1m <= -10) else f"HY OAS {hy_1w:+.0f}bp/1W"
         flags.append({
             "label": "Credit calm vs domestic cyclicals",
@@ -890,14 +890,23 @@ def wow_ledger(snapshot: dict, prev_snapshot: dict | None) -> list[dict]:
             parts.append(f"real {dr_bp:+.0f}bp")
         if db_bp is not None:
             parts.append(f"BE {db_bp:+.0f}bp")
+        matched_note = ""
+        if dr_bp is not None and db_bp is not None and u_c is not None and u_p is not None:
+            ust_bp = round((u_c - u_p) * 100.0)
+            matched_bp = round(dr_bp + db_bp)
+            if abs(matched_bp - ust_bp) >= 1:
+                matched_note = f" (matched-close {matched_bp:+.0f}bp)"
         if u_note:
             parts.append(u_note)
+        note_str = " / ".join(parts)
+        if matched_note:
+            note_str = f"{note_str}{matched_note}" if note_str else matched_note.strip()
         rows.append(_led_row(
             "10Y nominal",
             f"{u_p:.2f}%" if u_p is not None else "–",
             f"{u_c:.2f}%" if u_c is not None else "–",
             u_d,
-            " / ".join(parts),
+            note_str,
         ))
 
     # Fed path terminal month (match identical contract month only; avoid rollover slope drift)

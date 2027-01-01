@@ -492,9 +492,6 @@ unit = "price"
 featured = ["gold", "gdx", "spx", "nifty", "googl"]
 rows = ["gold", "gld", "gdx", "spx", "nifty", "usdinr", "nvda", "msft", "aapl", "googl", "amzn", "meta", "orcl", "lly", "nvo"]
 
-[forecast]
-keys = ["spx", "ust10"]
-
 [diversification]
 base = ["spx", "nifty", "gold"]
 candidates = ["spx", "nifty", "gold", "sx5e", "n225", "kospi", "hsi", "eem", "rut", "ief", "gdx"]

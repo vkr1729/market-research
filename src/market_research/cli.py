@@ -281,11 +281,10 @@ def cmd_prompt(kind: str, value: str | None) -> int:
     if kind == "weekly":
         prev = metrics.iso_week_label(asof - pd.Timedelta(days=7))
         print(jobs.build_prompt(week, a, prev, (REPORTS / prev / "narrative.md").exists()))
-    elif kind in ("editor", "forecast"):
-        src = jobs.EDITOR_PROMPT if kind == "editor" else jobs.FORECAST_PROMPT
-        print(src.read_text().replace("{WEEK}", week).replace("{ASOF}", a))
+    elif kind == "editor":
+        print(jobs.EDITOR_PROMPT.read_text().replace("{WEEK}", week).replace("{ASOF}", a))
     else:
-        raise SystemExit("usage: mr prompt weekly|editor|forecast|pulse [--asof YYYY-MM-DD]")
+        raise SystemExit("usage: mr prompt weekly|editor|pulse [--asof YYYY-MM-DD]")
     return 0
 
 
@@ -326,37 +325,6 @@ def cmd_pulse(sub: str, value: str | None) -> int:
         print(f"pulse {pdir.name}: {len(errors)} error(s), {len(warnings)} warning(s)")
         return 1 if errors else 0
     print(f"Wrote {pulse.render(pdir, TEMPLATES).relative_to(ROOT)}")
-    return 0
-
-
-def cmd_forecast(sub: str, asof: pd.Timestamp) -> int:
-    """Experimental forecasts: inputs → agent draft → check → issue (frozen) → score + scorecard page."""
-    from . import forecast
-    wd = week_dir(asof)
-    if sub == "fetch":
-        forecast.fetch(asof)
-        return 0
-    if sub == "facts":
-        inputs = read_json(wd / "forecast_inputs.json")
-        if inputs is None:
-            raise SystemExit(f"No forecast inputs for {wd.name}; run `mr forecast-fetch` first.")
-        print(forecast.facts_text(inputs, forecast.load_scores()))
-        return 0
-    if sub == "check":
-        errors, warnings = forecast.check(wd)
-        for w in warnings:
-            print(f"WARN  {w}")
-        for e in errors:
-            print(f"ERROR {e}")
-        print(f"forecast {wd.name}: {len(errors)} error(s), {len(warnings)} warning(s)")
-        return 1 if errors else 0
-    if sub == "issue":
-        forecast.issue(wd)
-        return 0
-    scores = forecast.score(asof)
-    page = forecast.render_scorecard(scores, read_json(wd / "forecast_inputs.json"), TEMPLATES, REPORTS / "forecasts.html")
-    sm = scores.get("summary", {})
-    print(f"Scored {sm.get('n', 0)} resolved call(s), {scores.get('pending', 0)} pending · wrote {page.relative_to(ROOT)}")
     return 0
 
 
@@ -696,26 +664,17 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
                 storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
                 composition = "DeskStoryboard"
             else:
-                composition = "DeskEssay"
+                print(
+                    f"ERROR Missing {_display_path(sb_path)} — legacy DeskEssay composition has been retired; "
+                    "DeskStoryboard requires storyboard.json."
+                )
+                return 1
         else:
-            desk_json = None
-            script_path = vdir / "video_script.json"
-            if not script_path.exists():
-                print(f"ERROR Missing {_display_path(script_path)}")
-                return 1
-            errors, warnings = script_check.check_script_file(script_path, snap_path, cfg.episode)
-            for w in warnings:
-                print(f"WARN  {w}")
-            if errors:
-                for e in errors:
-                    print(f"ERROR {e}")
-                return 1
-            script = json.loads(script_path.read_text(encoding="utf-8"))
-            ep_cfg = cfg.episode
-            max_tts_calls = None
-            bed_opt = None
-            sfx_style = "whoosh"
-            composition = "Episode"
+            print(
+                "ERROR Legacy weekly Episode composition has been retired; "
+                "pass --desk <slug> with storyboard.json for DeskStoryboard."
+            )
+            return 1
 
         if only_act is not None:
             if not re.fullmatch(r"[A-Za-z0-9_-]+", only_act):
@@ -1095,14 +1054,13 @@ def parse_asof(value: str | None) -> pd.Timestamp:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mr", description="Weekly market research dashboard")
     parser.add_argument("command", choices=["fetch", "render", "weekly", "facts", "check", "serve", "open", "resolve",
-                                            "score", "pulse-fetch", "pulse-facts", "pulse-check", "pulse-render", "forecast-fetch",
-                                            "forecast-facts", "forecast-check", "forecast-issue", "forecast-score", "prompt",
+                                            "score", "pulse-fetch", "pulse-facts", "pulse-check", "pulse-render", "prompt",
                                             "verify", "publish", "email", "auto-weekly",
                                             "video-prompt", "video-check", "video-bundle",
                                             "video-assets", "video-build", "video-publish", "video-flip", "video-weekly-playlist",
                                             "video-context"])
     parser.add_argument("urls", nargs="*", help="For `mr resolve`: grounding-redirect URLs to resolve. "
-                                                "For `mr prompt`: weekly | editor | forecast | pulse")
+                                                "For `mr prompt`: weekly | editor | pulse")
     parser.add_argument("--asof", help="Week-ending date, YYYY-MM-DD (default: last completed trading week's Friday). "
                                        "For pulse-*: the session date (default: latest completed New York session)")
     parser.add_argument("--port", type=int, default=8777, help="Port for `mr serve` / `mr open` (default 8777)")
@@ -1173,8 +1131,6 @@ def main(argv: list[str] | None = None) -> None:
     if args.command.startswith("pulse-"):
         raise SystemExit(cmd_pulse(args.command[6:], args.asof))
     asof = parse_asof(args.asof)
-    if args.command.startswith("forecast-"):
-        raise SystemExit(cmd_forecast(args.command[9:], asof))
     if args.command.startswith("video-"):
         raise SystemExit(cmd_video(args.command[6:], asof, args=args))
     if args.command == "facts":

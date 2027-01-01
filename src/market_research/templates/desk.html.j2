@@ -1,84 +1,15 @@
 {#- Editorial desk essay template — v4.1 quiet modern-minimal light theme -#}
 {%- from "_macros.html.j2" import gloss, liq_kpi_row, liq_signals_table, liq_path_8w, liq_two_factors_note -%}
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light">
 <title>{{ desk_title }} — {{ s.week }}</title>
+{%- set force_light = true -%}
+{% include "_partials/_head_meta.html.j2" %}
 <style>
-@font-face {
-  font-family: "Noto Serif Display";
-  src: url("../fonts/NotoSerifDisplay-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Noto Serif Display";
-  src: url("../fonts/NotoSerifDisplay-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Noto Serif";
-  src: url("../fonts/NotoSerif-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Noto Serif";
-  src: url("../fonts/NotoSerif-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Noto Serif";
-  src: url("../fonts/NotoSerif-Italic.woff2") format("woff2");
-  font-weight: 400;
-  font-style: italic;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Lato";
-  src: url("../fonts/Lato-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Lato";
-  src: url("../fonts/Lato-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Lato";
-  src: url("../fonts/Lato-Italic.woff2") format("woff2");
-  font-weight: 400;
-  font-style: italic;
-  font-display: swap;
-}
-:root {
-  color-scheme: light;
-  --canvas: #F8F9FA;
-  --surface: #F1F3F5;
-  --card: #FFFFFF;
-  --rule: #E5E7EB;
-  --ink: #111827;
-  --muted: #5B6270;
-  --accent: #2F5D50;
-  --deviation: #A64632;
-  --deviation-tint: #F8ECE9;
-  --font-display: "Noto Serif Display", Georgia, "Iowan Old Style", "Lato", serif;
-  --font-serif: "Noto Serif", Georgia, "Iowan Old Style", "Lato", serif;
-  --font-sans: "Lato", system-ui, -apple-system, sans-serif;
-}
 * { box-sizing: border-box; }
 html { background: var(--canvas); color: var(--ink); scroll-behavior: smooth; }
 body {
@@ -101,49 +32,6 @@ sup.pre--stale { color: var(--deviation); }
   max-width: 820px;
   margin: 0 auto;
   padding: 0 max(18px, env(safe-area-inset-left, 0px)) 64px max(18px, env(safe-area-inset-right, 0px));
-}
-.topbar {
-  border-bottom: 1px solid var(--rule);
-  padding: 14px 0 12px;
-  margin-bottom: 30px;
-  font-family: var(--font-sans);
-  font-size: 13px;
-}
-.desk-nav {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-}
-.desk-nav a {
-  text-decoration: none;
-  color: var(--muted);
-  font-weight: 400;
-  padding: 3px 0;
-  border-bottom: 2px solid transparent;
-}
-.desk-nav a:hover { color: var(--accent); }
-.desk-nav a[aria-current="page"] {
-  color: var(--ink);
-  font-weight: 700;
-  border-bottom-color: var(--accent);
-}
-.desk-nav .brand-link {
-  color: var(--ink);
-  font-weight: 700;
-  margin-right: 6px;
-}
-.week-nav {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--rule);
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 .masthead {
@@ -563,22 +451,11 @@ footer {
 </head>
 <body>
 <div class="page">
-  <header class="topbar">
-    <nav class="desk-nav" aria-label="Desk navigation">
-      <a class="brand-link" href="dashboard.html">Overview</a>
-      <a href="regime.html">Regime</a>
-      {% for did in desk_ids %}
-      <a href="{% if did in available_desks %}{{ did }}.html{% else %}dashboard.html#{{ desk_meta[did].anchor }}{% endif %}"{% if did == desk_id %} aria-current="page"{% endif %}>{{ desk_meta[did].title }}</a>
-      {% endfor %}
-    </nav>
-    <div class="week-nav">
-      {% if prev_week %}<a href="{{ prev_week_href }}">← {{ prev_week }}</a>{% endif %}
-      <a href="{{ archive_href }}">Archive</a>
-      {% if mode == 'local' and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
-      {% if next_week %}<a href="{{ next_week_href }}">{{ next_week }} →</a>{% endif %}
-      <span>{{ s.week }} · as of {{ s.asof }}</span>
-    </div>
-  </header>
+  {%- set active_page = desk_id -%}
+  {%- set show_theme_toggle = false -%}
+  {%- set nav_prev_href = prev_week_href -%}
+  {%- set nav_next_href = next_week_href -%}
+  {% include "_partials/_topbar.html.j2" %}
 
   <main>
     <div class="masthead">
@@ -724,9 +601,10 @@ footer {
           {% for it in sec['items'] %}<span class="kpi"><span class="kl">{{ it.label }}</span><b>{{ it.value }}</b></span>{% endfor %}
         </div>
         {% elif sec.kind == 'inst' %}
+        {% if 'ytd' in sec.cols and ytd_note is defined and ytd_note %}<p class="score-delta">{{ ytd_note }}</p>{% endif %}
         <div class="scroll">
           <table>
-            <thead><tr><th>Instrument</th>{% for c in sec.cols %}<th>{{ {'last':'Last','1w':'1W','z':'z','1m':'1M','3m':'3M','ytd':'YTD','v200':'vs 200d'}[c] }}</th>{% endfor %}</tr></thead>
+            <thead><tr><th>Instrument</th>{% for c in sec.cols %}<th>{{ {'last':'Last','1w':'1W','z':'z','1m':'1M','3m':'3M','ytd':ytd_label|default('YTD'),'v200':'vs 200d'}[c] }}</th>{% endfor %}</tr></thead>
             <tbody>
               {% for r in sec.rows %}
               <tr>
@@ -800,53 +678,9 @@ footer {
 {% for id, f in desk_figs.items() %}<script type="application/json" id="fig-{{ id }}">{{ f|safe }}</script>
 {% endfor %}
 {% if desk_figs %}
-<script src="{{ plotly_url }}" integrity="{{ plotly_sri }}" crossorigin="anonymous"></script>
-<script>
-(function () {
-  var nodes = document.querySelectorAll("[data-fig]");
-  if (!window.Plotly) {
-    nodes.forEach(function (el) { el.textContent = "Charts need an internet connection to load plotly.js."; el.className += " placeholder"; });
-    return;
-  }
-  function draw(el) {
-    if (el.dataset.drawn) {
-      if (el.clientWidth && Plotly.Plots && Plotly.Plots.resize) Plotly.Plots.resize(el);
-      return;
-    }
-    var scriptEl = document.getElementById("fig-" + el.dataset.fig);
-    if (!scriptEl) return;
-    var fig = JSON.parse(scriptEl.textContent);
-    if (!el.clientWidth) return;
-    el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
-    var layout = Object.assign({}, fig.layout || {});
-    if (el.clientWidth < 520 && layout.margin) {
-      layout.margin = Object.assign({}, layout.margin, {
-        l: Math.min(layout.margin.l || 48, 46),
-        r: Math.max(layout.margin.r || 58, 58)
-      });
-    }
-    Plotly.newPlot(el, fig.data, layout, { responsive: true, displayModeBar: false });
-    el.dataset.drawn = "1";
-  }
-  nodes.forEach(draw);
-  document.querySelectorAll("details.data").forEach(function (d) {
-    d.addEventListener("toggle", function () { if (d.open) d.querySelectorAll("[data-fig]").forEach(draw); });
-  });
-  var savedOpen = [];
-  window.addEventListener("beforeprint", function () {
-    savedOpen = [];
-    document.querySelectorAll("details.data").forEach(function (d) {
-      savedOpen.push([d, d.open]);
-      d.open = true;
-    });
-    document.querySelectorAll("[data-fig]").forEach(draw);
-  });
-  window.addEventListener("afterprint", function () {
-    savedOpen.forEach(function (pair) { pair[0].open = pair[1]; });
-    savedOpen = [];
-  });
-})();
-</script>
+{%- set plotly_force_light = true -%}
+{%- set plotly_wire_sync = false -%}
+{% include "_partials/_plotly_theme.html.j2" %}
 {% endif %}
 {% if desk_video %}
 <script>

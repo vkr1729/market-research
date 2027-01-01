@@ -28,7 +28,7 @@ Convert a **verified `context_pack.json` + approved `desks/<desk_id>.json` (`spo
 {
   "schema_version": "4.0",
   "desk_id": "liquidity",
-  "week": "2026-W52",
+  "week": "<WEEK>",
   "fps": 24,
   "scenes": [
     {
@@ -60,11 +60,11 @@ Convert a **verified `context_pack.json` + approved `desks/<desk_id>.json` (`spo
     }
   ],
   "end_slate": {
-    "title": "Liquidity & Funding · 2026-W52",
-    "url": "weekly-market-dashboard.vercel.app/2026-W52/liquidity.html",
-    "data_dates_summary": "NY Fed Dec 23–24 · H.4.1 Dec 16 · Q3 2026 GDP",
+    "title": "<Desk Label> · <WEEK>",
+    "url": "weekly-market-dashboard.vercel.app/<WEEK>/<desk_id>.html",
+    "data_dates_summary": "<Source dates · H.4.1 <date> · <GDP quarter>>",
     "sources": [
-      { "name": "NY Fed Reference Rates (SOFR / TGCR)", "date": "2026-12-23" }
+      { "name": "NY Fed Reference Rates (SOFR / TGCR)", "date": "<YYYY-MM-DD>" }
     ]
   }
 }
@@ -79,7 +79,7 @@ Convert a **verified `context_pack.json` + approved `desks/<desk_id>.json` (`spo
 3. **One idea per scene & progressive disclosure:** Aim for **`6–8` scenes total** (`hook_title` + `5–6` content scenes + `end_slate`). Never leave a scene visually frozen for `> 18–22s` without a meaningful `reveal` step.
 4. **Synced chapter bar:** `chapter` updates the single top-bar label automatically (`""` on `hook_title` — NEVER `"Cold Open"` or `"SECTION 2"`).
 5. **No spoiler on `hook_title`:** Headline is `<= 7` words posing the tension/question; forbid `"normal"`, `"zero"`, `"no breach"`, `"stays calm"`.
-6. **Zero floating chrome:** Put **all** release dates, BEA notes, and citations on `end_slate` (and never include unused sources like `H.15 UST Yields` on Liquidity). Never emit `2026-07-01 stamp`, `frozen`, `Archive · 2026-W52`, or raw JSON paths (`liquidity.series`, `.accepted_b[`).
+6. **Zero floating chrome:** Put **all** release dates, BEA notes, and citations on `end_slate` (and never include unused sources like `H.15 UST Yields` on Liquidity). Never emit `2026-07-01 stamp`, `frozen`, `Archive · <WEEK>`, or raw JSON paths (`liquidity.series`, `.accepted_b[`).
 7. **Single precision everywhere:** Follow `prompts/style_guide.md` (`15 bp`, `4.19%`, `$1.0B`, `$0`, `$3.24T` — NEVER `$3.241B` or mixing `15.0 bp` vs `15 bp`!).
-8. **Calibrated focus:** Inactive elements stay neutral stone/slate (`#5C6166` / `#E2E0DB`); muted rust (`#8C3B2B`) appears **strictly** on true deviations or the active highlight of a `> trigger` / `breach` note — never hijacking attention on calm scenes.
-9. **Zero unverified claims:** Every point, marker, and date in `props` comes strictly from `context_pack.json` / `snapshot.json` (e.g., never invent forward auction dates, tax-receipt attributions, or `Dec 23` SRF offering rates absent from `snapshot.json`).
+8. **Calibrated focus:** Inactive elements stay neutral stone/slate (`#5B6270` / `#E5E7EB`); muted terracotta (`#A64632`) appears **strictly** on true deviations or the active highlight of a `> trigger` / `breach` note — never hijacking attention on calm scenes.
+9. **Zero unverified claims:** Every point, marker, and date in `props` comes strictly from `context_pack.json` / `snapshot.json` (e.g., never invent forward auction dates, tax-receipt attributions, or historical per-day SRF offering rates absent from `snapshot.json`). Note ISO week edge cases: e.g., `2027-01-01` is **`2026-W53`**, NOT `2027-W01`.

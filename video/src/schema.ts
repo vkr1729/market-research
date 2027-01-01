@@ -62,11 +62,6 @@ export const WordTimingSchema = z.object({
   beat_id: z.string().optional(),
 });
 
-export const SeriesSchema = z.object({
-  dates: z.array(z.string()),
-  values: z.array(z.number().nullable()),
-});
-
 export const InstrumentSchema = z.object({
   key: z.string(),
   label: z.string().nullable().optional(),

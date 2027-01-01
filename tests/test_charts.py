@@ -111,3 +111,39 @@ def test_multi_series_dash_diversity_and_bottom_legends():
     assert themed["layout"]["legend"]["yanchor"] == "top"
     assert themed["layout"]["legend"]["y"] < 0
     assert [t["line"]["dash"] for t in themed["data"]] == dashes
+
+
+def test_cot_phase_and_rotation_label_separation_and_wow_note():
+    from market_research import analytics
+
+    pts = [
+        {"key": "copper_mm", "label": "Copper", "chg_4w_pct_oi": 1.0, "price_chg_4w": 2.0, "price_unit": "price", "quadrant": "Fresh longs"},
+        {"key": "jpy_lev", "label": "JPY", "chg_4w_pct_oi": 1.05, "price_chg_4w": -2.02, "price_unit": "price", "quadrant": "Fresh longs", "inverse_price": True},
+        {"key": "es_lev", "label": "ES", "chg_4w_pct_oi": -2.0, "price_chg_4w": 3.0, "price_unit": "price", "quadrant": "Long liquidation"},
+        {"key": "dxy_lev", "label": "DXY", "chg_4w_pct_oi": 5.0, "price_chg_4w": 3.0, "price_unit": "price", "quadrant": "Fresh longs"},
+    ]
+    cfig = charts.cot_phase(pts)
+    assert cfig is not None
+    positions = [pos for tr in cfig.data for pos in (tr.textposition if isinstance(tr.textposition, (list, tuple)) else [tr.textposition])]
+    assert len(set(positions)) >= 2
+    assert cfig.layout.xaxis.range is not None and cfig.layout.yaxis.range is not None
+
+    rrows = [
+        {"key": "xlf", "label": "Financials", "symbol": "XLF", "setup": "Uptrend", "rs_4w": 1.0, "rs_13w": 2.0},
+        {"key": "iyt", "label": "Transports", "symbol": "IYT", "setup": "Uptrend", "rs_4w": 1.02, "rs_13w": 2.03},
+        {"key": "xme", "label": "Metals", "symbol": "XME", "setup": "Lagging", "rs_4w": -1.0, "rs_13w": -2.0},
+        {"key": "gdx", "label": "Miners", "symbol": "GDX", "setup": "Lagging", "rs_4w": -1.01, "rs_13w": -2.02},
+    ]
+    rfig = charts.rotation(rrows, ["xlf", "iyt", "xme", "gdx"])
+    rpos = [pos for tr in rfig.data for pos in (tr.textposition if isinstance(tr.textposition, (list, tuple)) else [tr.textposition])]
+    assert len(set(rpos)) >= 2
+
+    # wow_ledger 10Y row flags matched-close offset when Fri-to-Fri delta differs from decomp_10y sum.
+    snap = {
+        "instruments": [{"key": "ust10", "last": 5.04, "chg_1w": 6.0, "unit": "yield"}],
+        "decomp_10y": {"real_bp": 1.0, "breakeven_bp": 4.0},
+    }
+    prev_snap = {"instruments": [{"key": "ust10", "last": 4.98, "unit": "yield"}]}
+    led = analytics.wow_ledger(snap, prev_snap)
+    row_10y = next(r for r in led if r["metric"] == "10Y nominal")
+    assert "(matched-close +5bp)" in row_10y["note"]

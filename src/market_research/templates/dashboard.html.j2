@@ -1,4 +1,4 @@
-{#- True Front Page — v5 Neutral Editorial Light/Dark Dashboard -#}
+{#- True Front Page — Neutral Editorial Light/Dark Dashboard -#}
 {%- from "_macros.html.j2" import gloss -%}
 {% if standalone %}<!doctype html>
 <html lang="en">
@@ -8,74 +8,9 @@
 {% endif -%}
 <title>Weekly Market Dashboard — {{ s.week }}</title>
 <meta name="claude:viewport-fit-sides" content="cover">
+{%- set force_light = false -%}
+{% include "_partials/_head_meta.html.j2" %}
 <style>
-@font-face {
-  font-family: "Noto Serif Display";
-  src: url("../fonts/NotoSerifDisplay-Regular.woff2") format("woff2");
-  font-weight: 400; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "Noto Serif Display";
-  src: url("../fonts/NotoSerifDisplay-Bold.woff2") format("woff2");
-  font-weight: 700; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "Noto Serif";
-  src: url("../fonts/NotoSerif-Regular.woff2") format("woff2");
-  font-weight: 400; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "Noto Serif";
-  src: url("../fonts/NotoSerif-Bold.woff2") format("woff2");
-  font-weight: 700; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "Lato";
-  src: url("../fonts/Lato-Regular.woff2") format("woff2");
-  font-weight: 400; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "Lato";
-  src: url("../fonts/Lato-Bold.woff2") format("woff2");
-  font-weight: 700; font-style: normal; font-display: swap;
-}
-:root {
-  --bg: #F8F9FA; --card: #FFFFFF; --tile: #F1F3F5; --fg: #111827; --muted: #5B6270;
-  --border: #E5E7EB; --border-strong: #CBD2DB; --grid: rgba(17, 24, 39, 0.08);
-  --accent: #2F5D50; --accent-soft: #EBF1EF; --accent-fg: #FFFFFF;
-  --up: #2F5D50; --dn: #A64632; --steel: #355C7D; --ochre: #8B5E26; --plum: #6B4C6E;
-  --ok-bg: #EBF1EF; --ok-bd: #BDD0C9; --bad-bg: #F8ECE9; --bad-bd: #E2BEB6;
-  --warn-bg: #F6F1E8; --warn-fg: #8B5E26; --warn-bd: #DFCEB4;
-  --chip: #EDF2F6; --chip-fg: #355C7D;
-  --shadow: 0 1px 2px rgba(17, 24, 39, 0.04);
-  --font-display: "Noto Serif Display", Georgia, "Iowan Old Style", serif;
-  --font-serif: "Noto Serif", Georgia, "Iowan Old Style", serif;
-  --font-sans: "Lato", system-ui, -apple-system, sans-serif;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #0F1115; --card: #161920; --tile: #1E222B; --fg: #E6E8EC; --muted: #9AA2B1;
-    --border: #2A2F3A; --border-strong: #3D4454; --grid: rgba(230, 232, 236, 0.09);
-    --accent: #6DA896; --accent-soft: #1B2A26; --accent-fg: #0F1115;
-    --up: #6DA896; --dn: #D97A64; --steel: #6FA0C7; --ochre: #D2A25E; --plum: #A984AD;
-    --ok-bg: #1B2A26; --ok-bd: #355249; --bad-bg: #2B1F1C; --bad-bd: #5D3C34;
-    --warn-bg: #272219; --warn-fg: #D2A25E; --warn-bd: #57482E;
-    --chip: #1C2530; --chip-fg: #6FA0C7;
-    --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-    color-scheme: dark;
-  }
-}
-:root[data-theme="dark"] {
-  --bg: #0F1115; --card: #161920; --tile: #1E222B; --fg: #E6E8EC; --muted: #9AA2B1;
-  --border: #2A2F3A; --border-strong: #3D4454; --grid: rgba(230, 232, 236, 0.09);
-  --accent: #6DA896; --accent-soft: #1B2A26; --accent-fg: #0F1115;
-  --up: #6DA896; --dn: #D97A64; --steel: #6FA0C7; --ochre: #D2A25E; --plum: #A984AD;
-  --ok-bg: #1B2A26; --ok-bd: #355249; --bad-bg: #2B1F1C; --bad-bd: #5D3C34;
-  --warn-bg: #272219; --warn-fg: #D2A25E; --warn-bd: #57482E;
-  --chip: #1C2530; --chip-fg: #6FA0C7;
-  --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  color-scheme: dark;
-}
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.56 var(--font-sans); -webkit-font-smoothing: antialiased; }
@@ -88,20 +23,6 @@ abbr.g { text-decoration: none; border-bottom: 1px dotted var(--border-strong); 
   padding-left: max(18px, env(safe-area-inset-left, 0px));
   padding-right: max(18px, env(safe-area-inset-right, 0px));
 }
-
-/* ---- Single-row top navigation ---- */
-.topbar { border-bottom: 1px solid var(--border); padding: 13px 0 11px; margin-bottom: 24px; }
-.nav-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-.desk-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; }
-.desk-nav a { text-decoration: none; color: var(--muted); font-weight: 400; padding: 3px 0; border-bottom: 2px solid transparent; white-space: nowrap; }
-.desk-nav a:hover { color: var(--accent); }
-.desk-nav a[aria-current="page"] { color: var(--fg); font-weight: 700; border-bottom-color: var(--accent); }
-.desk-nav .brand-link { color: var(--fg); font-weight: 700; margin-right: 4px; }
-.theme-btn { border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 7px; padding: 4px 9px; font-size: 13px; cursor: pointer; flex-shrink: 0; }
-.theme-btn:hover { border-color: var(--accent); }
-.util-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.util-row a { color: var(--muted); text-decoration: none; }
-.util-row a:hover { color: var(--accent); text-decoration: underline; }
 
 /* ---- Smart Brevity Hero ---- */
 .masthead { margin: 0 0 22px; }
@@ -121,7 +42,7 @@ h1 { font-family: var(--font-display); font-size: clamp(1.85rem, 3.6vw, 2.7rem);
 .scard.s-mid { border-top-color: var(--muted); }
 .scard.s-neg { border-top-color: var(--dn); }
 .scard .sk { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-.scard .sv { font-size: 1.05rem; font-weight: 700; line-height: 1.25; margin: 4px 0 2px; }
+.scard .sv { font-size: 1.05rem; font-weight: 700; line-height: 1.25; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
 .scard .sd { font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .scard .sl { font-size: 0.78rem; margin-top: 7px; }
 .pip { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
@@ -148,7 +69,7 @@ h1 { font-family: var(--font-display); font-size: clamp(1.85rem, 3.6vw, 2.7rem);
 .playlist-bar .pl-meta { font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .playlist-bar .pl-cta { font-size: 0.82rem; font-weight: 700; color: var(--accent); white-space: nowrap; }
 
-/* ---- Flagship Charts, Story Maps & Chart Pack ---- */
+/* ---- Flagship Charts, Full-Width Story Maps & Chart Pack ---- */
 .flagship-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 0 0 22px; }
 .flagship-grid > * { min-width: 0; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
@@ -159,23 +80,36 @@ h1 { font-family: var(--font-display); font-size: clamp(1.85rem, 3.6vw, 2.7rem);
 .chart-wide { min-width: 600px; }
 .scroll { overflow-x: auto; max-width: 100%; }
 
-.mm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 0 0 22px; }
-.mm-card { min-width: 0; }
-.mm-card pre.mermaid { margin: 0; background: transparent; font: inherit; text-align: center; white-space: pre; overflow-x: auto; max-width: 100%; }
+.mm-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin: 0 0 22px; }
+.mm-card { min-width: 0; padding: 14px 16px 12px; }
+.mm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.mm-head figcaption { margin: 0; font-size: 0.9rem; }
+.mm-expand { font: inherit; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--tile); border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+.mm-expand:hover { color: var(--accent); border-color: var(--accent); }
+.mm-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; padding-bottom: 4px; }
+.mm-card pre.mermaid { margin: 0; background: transparent; font: inherit; text-align: center; white-space: pre; min-width: 0; }
 .mm-card svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
-pre.mermaid g.section-root circle { fill: var(--accent) !important; stroke: var(--accent) !important; }
-pre.mermaid g.section-root, pre.mermaid g.section-root * { color: var(--accent-fg) !important; fill: var(--accent-fg) !important; }
-pre.mermaid g.event > rect, pre.mermaid g.event > polygon { fill: var(--tile) !important; stroke: var(--muted) !important; }
-pre.mermaid g.channel > rect, pre.mermaid g.channel > polygon { fill: var(--chip) !important; stroke: var(--steel) !important; }
-pre.mermaid g.up > rect, pre.mermaid g.up > polygon { fill: var(--ok-bg) !important; stroke: var(--up) !important; }
-pre.mermaid g.down > rect, pre.mermaid g.down > polygon { fill: var(--bad-bg) !important; stroke: var(--dn) !important; }
-pre.mermaid g.flat > rect, pre.mermaid g.flat > polygon { fill: var(--tile) !important; stroke: var(--border-strong) !important; }
-pre.mermaid g.mindmap-node path, pre.mermaid g.mindmap-node rect, pre.mermaid g.mindmap-node circle, pre.mermaid g.mindmap-node polygon { fill: var(--tile) !important; stroke: var(--border-strong) !important; }
-pre.mermaid g.mindmap-node.section-root path, pre.mermaid g.mindmap-node.section-root rect, pre.mermaid g.mindmap-node.section-root circle { fill: var(--accent) !important; stroke: var(--accent) !important; }
-pre.mermaid g.mindmap-node.section-root text, pre.mermaid g.mindmap-node.section-root span { fill: var(--accent-fg) !important; color: var(--accent-fg) !important; }
-pre.mermaid g.mindmap-node text, pre.mermaid g.mindmap-node span, pre.mermaid .edgeLabel { color: var(--fg) !important; fill: var(--fg) !important; }
-pre.mermaid path.edge, pre.mermaid .edgePaths path { stroke: var(--muted) !important; }
-pre.mermaid g.node text, pre.mermaid g.node span { color: var(--fg) !important; fill: var(--fg) !important; }
+.mm-lightbox { width: min(96vw, 1360px); max-width: 96vw; max-height: 92vh; padding: 0; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--card); color: var(--fg); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35); }
+.mm-lightbox::backdrop { background: rgba(15, 17, 21, 0.68); }
+.mm-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); font-weight: 700; font-size: 0.9rem; }
+.mm-lightbox-close { font: inherit; font-size: 13px; font-weight: 600; color: var(--fg); background: var(--tile); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.mm-lightbox-close:hover { border-color: var(--accent); color: var(--accent); }
+.mm-lightbox-body { padding: 16px; overflow: auto; max-height: calc(92vh - 54px); background: var(--card); }
+.mm-lightbox-body svg { width: 100% !important; max-width: none !important; height: auto !important; display: block; margin: 0 auto; }
+
+/* Mermaid v11 overrides covering stadium paths, hexagons, rects, circles & nested label-containers (inline + lightbox) */
+:is(pre.mermaid, .mm-lightbox-body) g.section-root :is(path, rect, circle, polygon, .label-container) { fill: var(--accent) !important; stroke: var(--accent) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.section-root :is(text, tspan, span, div, p) { color: var(--accent-fg) !important; fill: var(--accent-fg) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.event :is(.label-container, path, rect, polygon, circle) { fill: var(--tile) !important; stroke: var(--muted) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.channel :is(.label-container, path, rect, polygon, circle) { fill: var(--chip) !important; stroke: var(--steel) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.up :is(.label-container, path, rect, polygon, circle) { fill: var(--ok-bg) !important; stroke: var(--up) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.down :is(.label-container, path, rect, polygon, circle) { fill: var(--bad-bg) !important; stroke: var(--dn) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.flat :is(.label-container, path, rect, polygon, circle) { fill: var(--tile) !important; stroke: var(--border-strong) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.mindmap-node :is(.label-container, path, rect, circle, polygon) { fill: var(--tile) !important; stroke: var(--border-strong) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.mindmap-node.section-root :is(.label-container, path, rect, circle, polygon) { fill: var(--accent) !important; stroke: var(--accent) !important; }
+:is(pre.mermaid, .mm-lightbox-body) g.mindmap-node.section-root :is(text, tspan, span, div, p) { fill: var(--accent-fg) !important; color: var(--accent-fg) !important; }
+:is(pre.mermaid, .mm-lightbox-body) :is(g.mindmap-node, g.node) :is(text, tspan, span, p), :is(pre.mermaid, .mm-lightbox-body) .edgeLabel { color: var(--fg) !important; fill: var(--fg) !important; }
+:is(pre.mermaid, .mm-lightbox-body) path.edge, :is(pre.mermaid, .mm-lightbox-body) .edgePaths path { stroke: var(--muted) !important; }
 .mm-js pre.mermaid:not([data-processed="true"]) { visibility: hidden; min-height: 180px; }
 .mm-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.76rem; color: var(--muted); margin: 8px 0 0; }
 .mm-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; border: 1px solid; }
@@ -190,7 +124,7 @@ details.chart-pack[open] > summary { margin-bottom: 12px; padding-bottom: 8px; b
 .pack-head a { font-size: 0.8rem; }
 
 .video-band { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 0 0 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px; box-shadow: var(--shadow); }
-.warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-bd); border-radius: 10px; padding: 9px 14px; margin: 0 0 14px; font-size: 0.86rem; }
+.warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-bd); border-radius: 10px; padding: 9px 14px; margin: 18px 0 0; font-size: 0.86rem; }
 .warn summary { cursor: pointer; font-weight: 700; }
 .placeholder { color: var(--muted); font-style: italic; }
 .muted { color: var(--muted); }
@@ -209,16 +143,11 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
 
 @media (max-width: 960px) {
   .desk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .flagship-grid, .grid2, .mm-grid { grid-template-columns: minmax(0, 1fr); }
+  .flagship-grid, .grid2 { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
   .pill-row, .desk-grid { grid-template-columns: minmax(0, 1fr); }
   .brief-card { padding: 15px 16px; }
-  .nav-row { flex-wrap: nowrap; align-items: center; gap: 8px; }
-  .desk-nav { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; gap: 12px; padding-bottom: 2px; scrollbar-width: none; }
-  .desk-nav::-webkit-scrollbar { display: none; }
-  .theme-btn { flex: 0 0 auto; }
-  .util-row { flex-wrap: wrap; gap: 4px 10px; }
 }
 @media print {
   @page { margin: 12mm; }
@@ -230,42 +159,22 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
     --chip: #EDF2F6; --chip-fg: #355C7D; color-scheme: light !important;
   }
   body { background: #F8F9FA !important; color: #111827 !important; font-size: 9.5pt; }
-  .topbar, .theme-btn{% if mode == 'local' %}, #refresh, #pulse-banner{% endif %} { display: none !important; }
+  .topbar, .theme-btn, .mm-expand{% if mode == 'local' %}, #refresh, #pulse-banner{% endif %} { display: none !important; }
   .chart-card, .brief-card, .scard, .desk-card, .mm-card { break-inside: avoid; page-break-inside: avoid; box-shadow: none; }
   a { color: #111827; text-decoration: none; }
-  .scroll { overflow: visible; }
+  .scroll, .mm-scroll { overflow: visible; }
 }
 </style>
 {% if standalone %}</head>
 <body>
 {% endif -%}
 <div class="wrap">
-  <header class="topbar">
-    <div class="nav-row">
-      <nav class="desk-nav" aria-label="Primary navigation">
-        <a class="brand-link" href="dashboard.html" aria-current="page">Overview</a>
-        <a href="regime.html">Regime</a>
-        {% for did in desk_ids %}
-        <a href="{% if did in available_desks %}{{ did }}.html{% else %}regime.html{% endif %}">{{ desk_meta[did].title }}</a>
-        {% endfor %}
-      </nav>
-      {% if mode != 'artifact' %}<button type="button" class="theme-btn" id="theme-toggle" title="Toggle light/dark theme" aria-label="Toggle theme">◐</button>{% endif %}
-    </div>
-    <div class="util-row">
-      <span>{{ s.week }} · Week ending {{ s.asof }}</span>
-      {% if prev_week %}<a href="{{ week_href.format(w=prev_week) }}" data-nav="prev">← {{ prev_week }}</a>{% endif %}
-      <a href="{{ archive_href }}">Archive</a>
-      {% if mode == 'local' and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
-      {% if next_week %}<a href="{{ week_href.format(w=next_week) }}" data-nav="next">{{ next_week }} →</a>{% endif %}
-    </div>
-  </header>
+  {%- set active_page = 'overview' -%}
+  {%- set show_theme_toggle = (mode != 'artifact') -%}
+  {% include "_partials/_topbar.html.j2" %}
 
   <main>
     {% if mode == 'local' %}<div id="pulse-banner" data-asof="{{ s.asof }}" hidden></div>{% endif %}
-    {% if s.warnings or unknown_shortcodes %}
-    <details class="warn"><summary>{{ (s.warnings|length) + (unknown_shortcodes|length) }} data / story warning(s)</summary>
-      <ul>{% for w in s.warnings %}<li>{{ w }}</li>{% endfor %}{% for u in unknown_shortcodes %}<li>Unknown chart shortcode: {{ u }}</li>{% endfor %}</ul></details>
-    {% endif %}
 
     <section id="onepage" aria-label="Weekly overview">
       <div class="masthead">
@@ -298,32 +207,20 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
       {% endif %}
 
       <div class="pill-row">
-        {% if regime and regime.score is defined and regime.score is not none %}
-        {% set r_tone = 'pos' if regime.score >= 3 else ('neg' if regime.score <= -3 else 'mid') %}
-        <div class="scard s-{{ r_tone }}">
+        {% set spx = by_key.get('spx') %}
+        {% set vix = by_key.get('vix') %}
+        {% if spx or vix %}
+        {% set eq_tone = 'pos' if (spx and spx.chg_1w is not none and spx.chg_1w > 0) else ('neg' if (spx and spx.chg_1w is not none and spx.chg_1w < 0) else 'mid') %}
+        <div class="scard s-{{ eq_tone }}">
           <div>
-            <div class="sk"><span class="pip {{ r_tone }}"></span>Regime</div>
-            <div class="sv">{{ regime.label }}</div>
-            <div class="sd">{{ '%+d'|format(regime.score|int) }}/±{{ regime.max }}{% if prev_regime and prev_regime.score is defined and prev_regime.score is not none %} · Δ {{ '%+d'|format((regime.score - prev_regime.score)|int) }}{% endif %}</div>
+            <div class="sk"><span class="pip {{ eq_tone }}"></span>Equities / Vol</div>
+            <div class="sv">{% if spx %}SPX {{ spx|level }}{% else %}VIX {{ vix|level }}{% endif %}</div>
+            <div class="sd">{% if spx %}{{ spx.chg_1w|chg(spx.unit) }} 1W{% endif %}{% if spx and vix %} · {% endif %}{% if vix %}VIX {{ vix.last|num(1) }}{% endif %}</div>
           </div>
-          <div class="sl"><a href="regime.html">Regime &amp; signals →</a></div>
+          <div class="sl">{% if 'equities' in available_desks %}<a href="equities.html">equities →</a>{% else %}<a href="#charts">signals →</a>{% endif %}</div>
         </div>
         {% endif %}
-        {% if liquidity %}
-        {% set liq_cls = 'ample' if 'Ample' in liquidity.label else ('tight' if 'Tight' in liquidity.label else ('mixed' if 'Mixed' in liquidity.label else 'incomplete')) %}
-        {% set l_tone = 'pos' if liq_cls == 'ample' else ('neg' if liq_cls == 'tight' else 'mid') %}
-        <div class="scard s-{{ l_tone }}">
-          <div>
-            <div class="sk"><span class="pip {{ l_tone }}"></span>Liquidity</div>
-            <div class="sv">{{ liquidity.label }}</div>
-            <div class="sd" title="Regime = equity/credit trend &amp; stress; Liquidity = funding plumbing cushion underneath.{% if liquidity.missing %} Missing: {{ liquidity.missing|join(', ') }}.{% endif %}">
-              {% if liq_pill_summary %}{{ liq_pill_summary }}{% elif liquidity.unavailable %}{{ liquidity.available }}/4 feeds{% else %}Funding plumbing{% endif %}
-              {% if liquidity.missing %}<span style="display:none">Missing: {{ liquidity.missing|join(', ') }}.</span>{% endif %}
-            </div>
-          </div>
-          <div class="sl">{% if 'liquidity' in available_desks %}<a href="liquidity.html">liquidity →</a>{% else %}<a href="regime.html#liquidity-status">liquidity</a>{% endif %}</div>
-        </div>
-        {% endif %}
+
         {% if liquidity and liquidity.curve_regime %}
         {% set cr = liquidity.curve_regime %}
         {% set c_tone = 'neg' if cr.inverted else ('pos' if cr.spread_bp is defined and cr.spread_bp is not none and cr.spread_bp >= 25 else 'mid') %}
@@ -333,7 +230,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
             <div class="sv">{{ cr.spread_bp|num(0) }} bp</div>
             <div class="sd">{{ cr.shape }}{% if cr.d3m_bp is defined and cr.d3m_bp is not none %} · 3M {{ '%+.0f'|format(cr.d3m_bp) }} bp{% endif %}</div>
           </div>
-          <div class="sl">{% if 'rates' in available_desks %}<a href="rates.html">rates →</a>{% else %}<a href="#chart-pack">curve →</a>{% endif %}</div>
+          <div class="sl">{% if 'rates' in available_desks %}<a href="rates.html">rates →</a>{% else %}<a href="#charts">curve →</a>{% endif %}</div>
         </div>
         {% elif by_key.get('us2s10s') %}
         {% set u210 = by_key.get('us2s10s') %}
@@ -343,7 +240,23 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
             <div class="sv">{{ u210|level }}</div>
             <div class="sd">1W {{ u210.chg_1w|chg(u210.unit) }}</div>
           </div>
-          <div class="sl">{% if 'rates' in available_desks %}<a href="rates.html">rates →</a>{% else %}<a href="#chart-pack">curve →</a>{% endif %}</div>
+          <div class="sl">{% if 'rates' in available_desks %}<a href="rates.html">rates →</a>{% else %}<a href="#charts">curve →</a>{% endif %}</div>
+        </div>
+        {% endif %}
+
+        {% if liquidity %}
+        {% set liq_cls = 'ample' if 'Ample' in liquidity.label else ('tight' if 'Tight' in liquidity.label else ('mixed' if 'Mixed' in liquidity.label else 'incomplete')) %}
+        {% set l_tone = 'pos' if liq_cls == 'ample' else ('neg' if liq_cls == 'tight' else 'mid') %}
+        <div class="scard s-{{ l_tone }}">
+          <div>
+            <div class="sk"><span class="pip {{ l_tone }}"></span>Liquidity</div>
+            <div class="sv">{{ liquidity.label }}</div>
+            <div class="sd" title="Funding plumbing cushion underneath equity and credit markets.{% if liquidity.missing %} Missing: {{ liquidity.missing|join(', ') }}.{% endif %}">
+              {% if liq_pill_summary %}{{ liq_pill_summary }}{% elif liquidity.unavailable %}{{ liquidity.available }}/4 feeds{% else %}Funding plumbing{% endif %}
+              {% if liquidity.missing %}<span style="display:none">Missing: {{ liquidity.missing|join(', ') }}.</span>{% endif %}
+            </div>
+          </div>
+          <div class="sl">{% if 'liquidity' in available_desks %}<a href="liquidity.html">liquidity →</a>{% else %}<a href="regime.html#liquidity-status">liquidity</a>{% endif %}</div>
         </div>
         {% endif %}
       </div>
@@ -396,14 +309,20 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
       <div class="mm-grid">
         {% if mind_src %}
         <figure class="chart-card mm-card">
-          <figcaption>The week at a glance</figcaption>
-          <pre class="mermaid">{{ mind_src }}</pre>
+          <div class="mm-head">
+            <figcaption>The week at a glance</figcaption>
+            {% if mode != 'artifact' %}<button type="button" class="mm-expand" data-mm-expand aria-label="Expand mind map">Expand ⤢</button>{% endif %}
+          </div>
+          <div class="mm-scroll"><pre class="mermaid">{{ mind_src }}</pre></div>
         </figure>
         {% endif %}
         {% if causal_src %}
         <figure class="chart-card mm-card">
-          <figcaption>{% if causal_mapped %}Causal transmission graph (1W moves){% else %}Transmission chains{% endif %}</figcaption>
-          <pre class="mermaid">{{ causal_src }}</pre>
+          <div class="mm-head">
+            <figcaption>{% if causal_mapped %}Causal transmission graph (1W moves){% else %}Transmission chains{% endif %}</figcaption>
+            {% if mode != 'artifact' %}<button type="button" class="mm-expand" data-mm-expand aria-label="Expand transmission graph">Expand ⤢</button>{% endif %}
+          </div>
+          <div class="mm-scroll"><pre class="mermaid">{{ causal_src }}</pre></div>
           <p class="mm-legend">
             <span><i style="background:var(--tile);border-color:var(--muted)"></i>Event</span>
             <span><i style="background:var(--chip);border-color:var(--steel)"></i>Channel</span>
@@ -427,7 +346,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
             <h4>{{ grp.title }} <span class="muted">({{ grp.charts|length }})</span></h4>
             {% if grp.desk_id == 'regime' %}
             <a href="regime.html">Open Regime &amp; Signals →</a>
-            {% elif grp.desk_id in available_desks %}
+            {% elif grp.desk_id and grp.desk_id in available_desks %}
             <a href="{{ grp.desk_id }}.html">Open {{ desk_meta[grp.desk_id].title }} desk →</a>
             {% endif %}
           </div>
@@ -464,232 +383,34 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
 
     {% if mode == 'local' %}<div id="refresh" hidden></div>{% endif %}
 
+    {% if s.warnings or unknown_shortcodes %}
+    <details class="warn"><summary>{{ (s.warnings|length) + (unknown_shortcodes|length) }} data / story warning(s)</summary>
+      <ul>{% for w in s.warnings %}<li>{{ w }}</li>{% endfor %}{% for u in unknown_shortcodes %}<li>Unknown chart shortcode: {{ u }}</li>{% endfor %}</ul></details>
+    {% endif %}
+
     <footer>
       <span>Generated {{ s.generated_at }}</span>
       <a href="regime.html">Regime &amp; Signals</a>
       <a href="{{ archive_href }}">Archive</a>
-      {% if mode == 'local' and fc_scores %}<a href="../forecasts.html">Scorecard</a>{% endif %}
     </footer>
   </main>
 </div>
 
+{% if (mind_src or causal_src) and mode != 'artifact' %}
+<dialog class="mm-lightbox" id="mm-lightbox" aria-label="Expanded diagram">
+  <div class="mm-lightbox-bar">
+    <span id="mm-lightbox-title">Diagram</span>
+    <button type="button" class="mm-lightbox-close" id="mm-lightbox-close">Close (Esc)</button>
+  </div>
+  <div class="mm-lightbox-body" id="mm-lightbox-body"></div>
+</dialog>
+{% endif %}
+
 {% for id, f in figs.items() %}<script type="application/json" id="fig-{{ id }}">{{ f|safe }}</script>
 {% endfor %}
-<script src="{{ plotly_url }}" integrity="{{ plotly_sri }}" crossorigin="anonymous"></script>
-<script>
-(function () {
-  var nodes = document.querySelectorAll("[data-fig]");
-  if (!window.Plotly) {
-    nodes.forEach(function (el) { el.textContent = "Charts need an internet connection to load plotly.js."; el.className += " placeholder"; });
-    return;
-  }
-  function isDarkMode() {
-    var t = document.documentElement.getAttribute("data-theme");
-    return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  }
-  function currentTheme() { return isDarkMode() ? "dark" : "light"; }
-  var LIGHT_TO_DARK_HEX = {
-    "#2f5d50": "#6DA896", "#4a8070": "#84BAAB", "#355c7d": "#6FA0C7",
-    "#a64632": "#D97A64", "#c46b57": "#E09582", "#7d2e22": "#B85C4D",
-    "#8b5e26": "#D2A25E", "#9a6b2f": "#D2A25E", "#6b4c6e": "#A984AD",
-    "#5b6270": "#9AA2B1", "#111827": "#E6E8EC", "#e5e7eb": "#2A2F3A",
-    "#f1f3f5": "#1E222B", "#f8f9fa": "#0F1115", "#ffffff": "#161920",
-    "#3d4f44": "#6DA896", "#8c3b2b": "#D97A64", "#5c6166": "#9AA2B1",
-    "#808488": "#9AA2B1", "#eceae4": "#2A2F3A", "#e2e0db": "#2A2F3A",
-    "#1e2022": "#E6E8EC", "#f3f2ef": "#1E222B", "#fafaf8": "#0F1115"
-  };
-  var LIGHT_TO_DARK_RGB = {
-    "47,93,80": "109,168,150", "74,128,112": "132,186,171",
-    "53,92,125": "111,160,199", "166,70,50": "217,122,100",
-    "196,107,87": "224,149,130", "139,94,38": "210,162,94",
-    "154,107,47": "210,162,94", "107,76,110": "169,132,173",
-    "91,98,112": "154,162,177", "248,249,250": "22,25,32",
-    "61,79,68": "109,168,150", "140,59,43": "217,122,100",
-    "92,97,102": "154,162,177", "128,132,136": "154,162,177",
-    "250,250,248": "22,25,32"
-  };
-  function remapColor(val, dark) {
-    if (!dark || typeof val !== "string") return val;
-    var low = val.trim().toLowerCase();
-    if (LIGHT_TO_DARK_HEX[low]) return LIGHT_TO_DARK_HEX[low];
-    var m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(low);
-    if (m) {
-      var key = m[1] + "," + m[2] + "," + m[3];
-      if (LIGHT_TO_DARK_RGB[key]) {
-        return m[4] !== undefined ? "rgba(" + LIGHT_TO_DARK_RGB[key] + "," + m[4] + ")" : "rgb(" + LIGHT_TO_DARK_RGB[key] + ")";
-      }
-    }
-    return val;
-  }
-  function remapTree(node, dark) {
-    if (!dark || node == null) return node;
-    if (typeof node === "string") return remapColor(node, dark);
-    if (Array.isArray(node)) {
-      for (var i = 0; i < node.length; i++) node[i] = remapTree(node[i], dark);
-      return node;
-    }
-    if (typeof node === "object") {
-      Object.keys(node).forEach(function (k) {
-        if (k === "color" || k === "fillcolor" || k === "bgcolor" || k === "arrowcolor" || k === "gridcolor" || k === "linecolor" || k === "zerolinecolor" || k === "colorscale") {
-          node[k] = remapTree(node[k], dark);
-        } else if (node[k] && typeof node[k] === "object") {
-          remapTree(node[k], dark);
-        }
-      });
-    }
-    return node;
-  }
-  function tok(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-  function themed(layout, width, fid, dark) {
-    var fg = tok("--fg"), grid = tok("--grid"), muted = tok("--muted");
-    layout.font = Object.assign({}, layout.font, { color: fg, family: "Lato, system-ui, -apple-system, sans-serif" });
-    layout.xaxis = layout.xaxis || {}; layout.yaxis = layout.yaxis || {};
-    Object.keys(layout).forEach(function (k) {
-      if (/^[xy]axis\d*$/.test(k)) {
-        Object.assign(layout[k], { gridcolor: grid, zerolinecolor: muted, linecolor: grid, automargin: true });
-        if (layout[k].title) {
-          var titleObj = typeof layout[k].title === "string" ? { text: layout[k].title } : layout[k].title;
-          layout[k].title = Object.assign({}, titleObj, { font: { color: muted, size: 11 } });
-        }
-      }
-    });
-    (layout.annotations || []).forEach(function (a) {
-      a.font = Object.assign({}, a.font, { color: fg });
-      if (a.bgcolor) a.bgcolor = remapColor(a.bgcolor, dark);
-      if (a.arrowcolor) a.arrowcolor = remapColor(a.arrowcolor, dark);
-    });
-    (layout.shapes || []).forEach(function (s) {
-      if (s.line && s.line.color) s.line.color = remapColor(s.line.color, dark);
-      if (s.fillcolor) s.fillcolor = remapColor(s.fillcolor, dark);
-    });
-    if (width < 520 && layout.margin) {
-      layout.margin.l = Math.min(layout.margin.l, fid === "regime_heatmap" ? 110 : 46);
-      layout.margin.r = Math.max(layout.margin.r || 58, 58);
-    }
-    return layout;
-  }
-  function shortLabels(fig, width) {
-    if (width >= 520) return;
-    fig.data.forEach(function (t) {
-      if (t.type === "bar" && t.orientation === "h" && t.y) {
-        t.y = t.y.map(function (s) { var m = /\(([^)]+)\)$/.exec(s); return m ? m[1] : s; });
-      }
-    });
-  }
-  var drawn = [], byId = {};
-  var syncPairs = [["equities", "breadth"], ["gold_real", "miners"]];
-  var syncing = false;
-  function wireSync(el) {
-    var fid = el.dataset.fig;
-    var peers = [];
-    syncPairs.forEach(function (pair) {
-      if (pair[0] === fid) peers.push(pair[1]);
-      else if (pair[1] === fid) peers.push(pair[0]);
-    });
-    if (!peers.length || !el.on) return;
-    el.on("plotly_hover", function (ev) {
-      if (syncing || !ev || !ev.points || !ev.points.length) return;
-      var xval = ev.points[0].x;
-      syncing = true;
-      peers.forEach(function (pid) {
-        var peer = byId[pid];
-        if (peer && peer.data && peer.data.length && peer.clientWidth && Plotly.Fx && Plotly.Fx.hover) {
-          try { Plotly.Fx.hover(peer, [{ curveNumber: 0, xval: xval }]); } catch (e) {}
-        }
-      });
-      syncing = false;
-    });
-    el.on("plotly_unhover", function () {
-      if (syncing) return;
-      syncing = true;
-      peers.forEach(function (pid) {
-        var peer = byId[pid];
-        if (peer && Plotly.Fx && Plotly.Fx.unhover) {
-          try { Plotly.Fx.unhover(peer); } catch (e) {}
-        }
-      });
-      syncing = false;
-    });
-  }
-  function buildFig(fid, width) {
-    var scriptEl = document.getElementById("fig-" + fid);
-    if (!scriptEl) return null;
-    var fig = JSON.parse(scriptEl.textContent);
-    var dark = isDarkMode();
-    shortLabels(fig, width);
-    remapTree(fig.data, dark);
-    fig.layout = themed(fig.layout || {}, width, fid, dark);
-    return fig;
-  }
-  function draw(el) {
-    var theme = currentTheme();
-    if (el.dataset.drawn === "1") {
-      if (el.clientWidth) {
-        if (el.dataset.theme !== theme) {
-          var rfig = buildFig(el.dataset.fig, el.clientWidth);
-          if (rfig) {
-            el.style.height = ((rfig.layout && rfig.layout.height) || 300) + "px";
-            Plotly.react(el, rfig.data, rfig.layout);
-            el.dataset.theme = theme;
-          }
-        }
-        if (Plotly.Plots && Plotly.Plots.resize) Plotly.Plots.resize(el);
-      }
-      return;
-    }
-    var width = el.clientWidth;
-    if (!width) return;
-    var fig = buildFig(el.dataset.fig, width);
-    if (!fig) return;
-    el.style.height = ((fig.layout && fig.layout.height) || 300) + "px";
-    Plotly.newPlot(el, fig.data, fig.layout, { responsive: true, displayModeBar: false });
-    el.dataset.drawn = "1";
-    el.dataset.theme = theme;
-    byId[el.dataset.fig] = el;
-    drawn.push(el);
-    wireSync(el);
-  }
-  nodes.forEach(draw);
-  document.querySelectorAll("details").forEach(function (d) {
-    d.addEventListener("toggle", function () {
-      if (!d.open) return;
-      d.querySelectorAll("[data-fig]").forEach(draw);
-    });
-  });
-  var savedOpen = [];
-  window.addEventListener("beforeprint", function () {
-    savedOpen = [];
-    document.querySelectorAll("details").forEach(function (d) {
-      if (d.querySelector("[data-fig]")) {
-        savedOpen.push([d, d.open]);
-        d.open = true;
-      }
-    });
-    document.querySelectorAll("[data-fig]").forEach(draw);
-  });
-  window.addEventListener("afterprint", function () {
-    savedOpen.forEach(function (pair) { pair[0].open = pair[1]; });
-    savedOpen = [];
-  });
-  function retheme() {
-    var theme = currentTheme();
-    drawn.forEach(function (el) {
-      var width = el.clientWidth;
-      if (!width) return;
-      var fig = buildFig(el.dataset.fig, width);
-      if (fig) {
-        Plotly.react(el, fig.data, fig.layout);
-        el.dataset.theme = theme;
-      }
-    });
-  }
-  if (window.matchMedia) {
-    var mq = window.matchMedia("(prefers-color-scheme: dark)");
-    if (mq.addEventListener) mq.addEventListener("change", retheme);
-  }
-  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-})();
-</script>
+{%- set plotly_force_light = false -%}
+{%- set plotly_wire_sync = true -%}
+{% include "_partials/_plotly_theme.html.j2" %}
 {% if mode != 'artifact' %}
 <script>
 (function () {
@@ -713,13 +434,64 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
   if (!window.mermaid) { els.forEach(function (el) { el.textContent = "Diagrams need an internet connection to load mermaid.js."; el.style.whiteSpace = "normal"; }); return; }
   document.documentElement.classList.add("mm-js");
   els.forEach(function (el) { el.dataset.src = el.textContent; });
+  var dlg = document.getElementById("mm-lightbox");
+  var dlgTitle = document.getElementById("mm-lightbox-title");
+  var dlgBody = document.getElementById("mm-lightbox-body");
+  var dlgClose = document.getElementById("mm-lightbox-close");
+  var activeSvg = null, originParent = null;
+  function restoreSvg() {
+    if (activeSvg && originParent) originParent.appendChild(activeSvg);
+    activeSvg = null; originParent = null;
+  }
+  if (dlg) {
+    document.querySelectorAll("[data-mm-expand]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var card = btn.closest(".mm-card");
+        var pre = card && card.querySelector("pre.mermaid");
+        var svg = pre && pre.querySelector("svg");
+        if (!svg) return;
+        restoreSvg();
+        originParent = pre; activeSvg = svg;
+        var cap = card.querySelector("figcaption");
+        if (dlgTitle) dlgTitle.textContent = cap ? cap.textContent : "Diagram";
+        dlgBody.appendChild(svg);
+        if (dlg.showModal) dlg.showModal();
+        else dlg.setAttribute("open", "");
+      });
+    });
+    if (dlgClose) dlgClose.addEventListener("click", function () { dlg.close(); });
+    dlg.addEventListener("close", restoreSvg);
+    dlg.addEventListener("click", function (ev) { if (ev.target === dlg) dlg.close(); });
+  }
   function dark() {
     var t = document.documentElement.getAttribute("data-theme");
     return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
   }
+  var DARK_CLASSDEFS = {
+    event: "classDef event fill:#1E222B,stroke:#9AA2B1,color:#E6E8EC",
+    channel: "classDef channel fill:#1C2530,stroke:#6FA0C7,color:#E6E8EC",
+    up: "classDef up fill:#1B2A26,stroke:#6DA896,color:#E6E8EC",
+    down: "classDef down fill:#2B1F1C,stroke:#D97A64,color:#E6E8EC",
+    flat: "classDef flat fill:#1E222B,stroke:#3D4454,color:#E6E8EC",
+    mech_fundamental: "classDef mech_fundamental stroke:#6FA0C7,stroke-width:2.5px",
+    mech_positioning: "classDef mech_positioning stroke:#D2A25E,stroke-width:2.5px,stroke-dasharray:4 2",
+    mech_policy: "classDef mech_policy stroke:#A984AD,stroke-width:3px",
+    mech_geopolitical: "classDef mech_geopolitical stroke:#D97A64,stroke-width:2.5px,stroke-dasharray:2 2"
+  };
+  function themedSrc(src, isDark) {
+    if (!isDark) return src;
+    return src.replace(/^(\s*)classDef\s+([a-z_]+)\s+.*$/gm, function (line, indent, cls) {
+      return DARK_CLASSDEFS[cls] ? indent + DARK_CLASSDEFS[cls] : line;
+    });
+  }
   function draw() {
-    els.forEach(function (el) { el.removeAttribute("data-processed"); el.textContent = el.dataset.src; });
+    if (dlg && dlg.open) dlg.close();
+    restoreSvg();
     var isDark = dark();
+    els.forEach(function (el) {
+      el.removeAttribute("data-processed");
+      el.textContent = themedSrc(el.dataset.src, isDark);
+    });
     mermaid.initialize({
       startOnLoad: false, securityLevel: "strict", theme: "base",
       fontFamily: "Lato, system-ui, -apple-system, sans-serif",

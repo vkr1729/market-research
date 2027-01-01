@@ -809,10 +809,6 @@ rows = ["gold", "gld", "gdx", "spx", "nifty", "usdinr",
         "nvda", "msft", "aapl", "googl", "amzn", "meta", "avgo", "tsm", "orcl", "amd",
         "lly", "nvo"]
 
-# Experimental forecasts (prompts/forecast.md): one call per asset and horizon (1W, 1M, 3M, 1Y), scored later.
-[forecast]
-keys = ["spx", "ndx", "nifty", "gold", "gdx", "googl", "ust10", "dxy", "usdinr", "wti"]
-
 # Diversification lens: candidate markets vs configured base exposures.
 [diversification]
 base = ["spx", "nifty", "gold"]

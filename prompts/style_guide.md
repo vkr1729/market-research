@@ -9,8 +9,8 @@ Shared editorial contract for **all 6 weekly macro desks** (`equities`, `rates`,
 Inspired by `anti-slop`'s protect-list seam: when pruning or polishing, **preserve** these qualities — never sanitize them into bland corporate mush:
 1. **Specific tension & causal verbs:** *"Repo tails pulled apart"*, *"rolled off"*, *"drains"*, *"clears"*, *"breached"*.
 2. **Proportional honesty caveats (spoken once, plainly):**
-   - Reporting offsets (`Dec 23` repo vs `Dec 24` SRF quote) and market segmentation (non-dealers lack SRF access; minimum-bid stigma).
-   - Historical vs routine context (`15 bp` sits below `Dec 10`'s `28 bp` and last year-end's `$74.6B` SRF peak).
+   - Reporting offsets (`<date>` repo vs `<date+1>` SRF quote) and market segmentation (non-dealers lack SRF access; minimum-bid stigma).
+   - Historical vs routine context (`15 bp` sits below recent 30d highs like `28 bp` and prior year-end SRF peaks like `$74.6B`).
    - Data lags (`Q3 2026 GDP` — never say `"2026-07-01 stamp"`).
    - Non-forecast arithmetic (`"illustrative, not a forecast"`, stated **once** — never repeated 3×!).
 3. **Falsifiable numeric triggers** bound strictly to `snapshot.json` macro/index/spread thresholds.
@@ -38,11 +38,11 @@ Use **one** display format everywhere so `video_thumb.jpg`, `storyboard.json`, R
 
 Status badges MUST match actual 1y and seasonal/turn history — **never cry wolf** on routine prints:
 
-| Badge | Rule | Example (`2026-W52` Liquidity) |
+| Badge | Rule | Illustrative Example (Liquidity) |
 |---|---|---|
-| **`● Normal`** (`#3D4F44`) | `< 60th pct` of 1y history, OR well inside neutral/ample zone | `Reserves/GDP 9.06%` vs `< 8%` · `Ex-turn SRF $0` vs `≥ $1B` · `13w Net Liq +$55B` vs `±$165B` |
-| **`◐ Mild drift`** (`#5C6166`) | `60th–90th pct`, OR inside neutral band approaching an edge / routine seasonal friction | `SOFR−IORB +2 bp` 5d regular-day med vs `> +5 bp` · `SOFR tail disp 15 bp` (`73rd pct`, below `Dec 10`'s `28 bp`!) |
-| **`▲ Deviation`** (`#8C3B2B` + `#F6ECE9` tint) | `> 90th pct` **AND** meaningfully unusual vs recent 30d/prior-turn peak, **OR** beyond a live trigger | Reserved for true outliers (never a `15 bp` print 13 days after `28 bp`!) |
+| **`● Normal`** (`#2F5D50`) | `< 60th pct` of 1y history, OR well inside neutral/ample zone | `Reserves/GDP 9.06%` vs `< 8%` · `Ex-turn SRF $0` vs `≥ $1B` · `13w Net Liq +$55B` vs `±$165B` |
+| **`◐ Mild drift`** (`#5B6270`) | `60th–90th pct`, OR inside neutral band approaching an edge / routine seasonal friction | `SOFR−IORB +2 bp` 5d regular-day med vs `> +5 bp` · `SOFR tail disp 15 bp` (`73rd pct`, below recent `28 bp` max!) |
+| **`▲ Deviation`** (`#A64632` + `#F8ECE9` tint) | `> 90th pct` **AND** meaningfully unusual vs recent 30d/prior-turn peak, **OR** beyond a live trigger | Reserved for true outliers (never a `15 bp` print shortly after `28 bp`!) |
 
 Include a 1-line rubric note inside `<details>` so readers see how badges are calibrated.
 
@@ -64,10 +64,11 @@ Include a 1-line rubric note inside `<details>` so readers see how badges are ca
 ## 5. `COMPLIANCE_BANS` & Zero-Leak Hygiene (Hard Errors)
 
 - **Zero personal framing:** never `"your watchlist"`, `"your holdings"`, `"your core trio"`, `"your portfolio"`, `"US holdings"`, `"India-based holders"`, `"my position"`, `"my book"`, `"my holdings"`.
-- **Zero forecasts / predictions / advice:** never cite `forecast.json`, never write `"wrong if"`, `"base case"`, `"% odds"`, `"we expect ... to"` (incl. **`"we expect a spike on Dec 31"`**!), `"odds of ..."`, `"implied probability"`, `"buy signal"`, `"sell signal"`, `"price target"`, `"entry level"`, `"stop-loss at"`, `"watch above/below $<n>"`, or trade verbs (`buy`/`sell`/`add`/`trim`/`hedge`/`short`).
+- **Zero forecasts / predictions / advice:** never cite `forecast.json`, never write `"wrong if"`, `"base case"`, `"% odds"`, `"we expect ... to"` (incl. **`"we expect a spike on turn date"`**!), `"odds of ..."`, `"implied probability"`, `"buy signal"`, `"sell signal"`, `"price target"`, `"entry level"`, `"stop-loss at"`, `"watch above/below $<n>"`, or trade verbs (`buy`/`sell`/`add`/`trim`/`hedge`/`short`).
 - **Zero boilerplate disclaimers** on desk pages, video Cold Open, `EndSlate`, spoken audio, or desk YouTube descriptions (`disclosure.spoken_line == ""`, `containsSyntheticMedia: true` on YouTube API only).
 - **Zero score hero above the fold** (`+1/4`, `0/4`, `"score"` live strictly inside `<details>` with a 1-line `score_delta_note` explaining what flipped!).
-- **Zero pipeline leaks in public HTML/video:** never show `2026-07-01 stamp`, `Cold Open`, `SECTION 2`, `frozen`, `Archive · 2026-W52`, `Generated ... UTC`, `(MACRO / INDEX / SPREAD ONLY)`, or raw JSON paths (`liquidity.series.srf.accepted_b[493]`).
+- **Zero pipeline leaks in public HTML/video:** never show `2026-07-01 stamp`, `Cold Open`, `SECTION 2`, `frozen`, `Archive · <WEEK>`, `Generated ... UTC`, `(MACRO / INDEX / SPREAD ONLY)`, `(P-prelim)` (use **`(P)`**), or raw JSON paths (`liquidity.series.srf.accepted_b[493]`).
+- **ISO week & holiday rollover:** `2027-01-01` belongs to **`2026-W53`** (NOT `2027-W01`); US equity/Treasury closes remain on `2026-12-31`, so label annual return columns **`FY 2026`** when `asof` is a Jan 1 US holiday.
 
 ---
 

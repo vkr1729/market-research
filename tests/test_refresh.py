@@ -26,7 +26,7 @@ def reports(tmp_path, monkeypatch, sample_w48, sample_bench):
         shutil.copyfile(sample_bench / f, rep / "2026-W48" / f)
     cfg = tmp_path / "refresh.toml"
     cfg.write_text('[claude]\nenabled = true\nmodel = "opus"\neffort = "max"\neditor_pass = false\n'
-                   '[agy]\naccounts = ["agy1"]\neditor_pass = true\n[forecast]\nenabled = true\n',
+                   '[agy]\naccounts = ["agy1"]\neditor_pass = true\n',
                    encoding="utf-8")
     monkeypatch.setattr(jobs, "SETTINGS", cfg)
     monkeypatch.setattr(jobs, "REPORTS", rep)
@@ -162,7 +162,7 @@ def fake_runner(reports, monkeypatch, tmp_path, sample_bench):
     calls["settings"] = reports.parent / "refresh.toml"
     calls["settings"].write_text(
         '[claude]\nenabled = true\nmodel = "opus"\neffort = "max"\neditor_pass = false\n'
-        '[agy]\naccounts = ["agy1"]\neditor_pass = true\n[forecast]\nenabled = false\n',
+        '[agy]\naccounts = ["agy1"]\neditor_pass = true\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(jobs, "SETTINGS", calls["settings"])
@@ -189,7 +189,7 @@ def test_job_success_claude(fake_runner):
 def test_job_agy_falls_back_to_second_account(fake_runner):
     fake_runner["settings"].write_text(
         '[claude]\nenabled = true\nmodel = "opus"\neffort = "max"\neditor_pass = false\n'
-        '[agy]\naccounts = ["agy4", "agy1"]\neditor_pass = true\n[forecast]\nenabled = false\n',
+        '[agy]\naccounts = ["agy4", "agy1"]\neditor_pass = true\n',
         encoding="utf-8",
     )
     fake_runner["fail_first"] = True
@@ -244,7 +244,7 @@ def test_agent_commands_are_scoped(tmp_path, monkeypatch):
 
 def test_agent_run_blocks_privileged_cli_commands(monkeypatch):
     monkeypatch.setenv("MR_AGENT_RUN", "1")
-    for blocked in ("publish", "email", "auto-weekly", "fetch", "forecast-issue", "serve", "open"):
+    for blocked in ("publish", "email", "auto-weekly", "fetch", "serve", "open"):
         with pytest.raises(SystemExit, match="MR_AGENT_RUN=1"):
             cli.main([blocked])
 
@@ -394,7 +394,7 @@ def test_pid_alive_rejects_non_runner_pid():
 
 def test_fallback_restores_backup_between_accounts(reports, monkeypatch, tmp_path, sample_bench):
     (reports.parent / "refresh.toml").write_text(
-        '[claude]\nenabled = true\n[agy]\naccounts = ["agy4", "agy1"]\neditor_pass = false\n[forecast]\nenabled = false\n',
+        '[claude]\nenabled = true\n[agy]\naccounts = ["agy4", "agy1"]\neditor_pass = false\n',
         encoding="utf-8",
     )
     w48 = reports / "2026-W48"
@@ -421,22 +421,6 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS"}}}}))
     jobs.run(jid)
     assert jobs.read_status(jid)["state"] == "done"
     assert (w48 / "watch.json").read_text() != '{"dirty": true}'
-
-
-def test_forecast_cleanup_timeout_does_not_revert_weekly(reports, monkeypatch):
-    def fake_mr(jid, *args, check=True):
-        if args[0] == "forecast-fetch":
-            raise subprocess.TimeoutExpired(args, 10)
-        if args[0] in ("forecast-score", "render"):
-            raise subprocess.TimeoutExpired(args, 10)
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(jobs, "_mr", fake_mr)
-    jid = "t-fc-cleanup"
-    jobs.job_dir(jid).mkdir(parents=True)
-    jobs.write_status(jid, id=jid)
-    jobs.run_forecast_stage(jid, "agy", "agy1", "2026-W48", "2026-11-27")
-    assert jobs.read_status(jid)["forecast"].startswith("skipped:")
 
 
 def test_jobs_mr_and_main_entrypoint(reports, monkeypatch):

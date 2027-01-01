@@ -33,7 +33,7 @@ MERMAID_RESERVED = {
     "classdef", "class", "click", "style", "linkstyle", "direction",
 }
 GROUNDING = "vertexaisearch.cloud.google.com"
-HOLDINGS_BRANCH = re.compile(r"\b(your|holding|holdings|watchlist|portfolio)\b", re.I)
+HOLDINGS_BRANCH = re.compile(r"\b(your|holding|holdings|watchlist|portfolio|key\s+markets)\b", re.I)
 INVERSE = {"vix", "vix3m"}  # fear gauges: a fall is the risk-on colour
 TYPED_MOVE = re.compile(r"[+\-−]\d+(?:\.\d+)?\s?(?:%|bp)")
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")

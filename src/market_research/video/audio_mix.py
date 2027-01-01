@@ -136,24 +136,6 @@ def _generate_ambient_pad_array(total_samples: int, *, sample_rate: int = 48000)
     return stereo.astype(np.float32)
 
 
-def generate_ambient_bed(out_wav: Path, *, total_samples: int, sample_rate: int = 48000) -> Path:
-    """Write a deterministic offline numpy warm ambient pad bed (zero network, zero Content ID)."""
-    pad = _generate_ambient_pad_array(total_samples, sample_rate=sample_rate)
-    pcm = np.clip(np.round(pad * 32767.0), -32768, 32767).astype("<i2")
-    out_wav.parent.mkdir(parents=True, exist_ok=True)
-    tmp_wav = out_wav.with_name(f".{out_wav.stem}.{os.getpid()}.bed.tmp.wav")
-    try:
-        with wave.open(str(tmp_wav), "wb") as wf:
-            wf.setnchannels(2)
-            wf.setsampwidth(2)
-            wf.setframerate(sample_rate)
-            wf.writeframes(pcm.tobytes())
-        os.replace(tmp_wav, out_wav)
-        return out_wav
-    finally:
-        tmp_wav.unlink(missing_ok=True)
-
-
 def build_bed_envelope(
     timeline: dict[str, Any],
     *,
