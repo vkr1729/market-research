@@ -1,0 +1,17 @@
+[autopilot]
+mode = "shadow"            # "live" at the end of Phase 3
+min_desks = 4              # one or two desks may be missing
+min_quota_pct = 15
+
+[models]
+writer = ""                # empty: agy.model in refresh.toml
+reviewer = "gemini-helium-xhigh"   # not the writer's model, so the two are less likely to share a mistake
+
+[video]
+enabled = false            # true at the end of Phase 7
+alert_at_sgd = [8.00, 12.50]       # a message only; spending never shortens or stops a video
+max_takes = 3              # a line is never bought more often than this, whatever goes wrong
+default_plate = "atrium_dawn"
+
+[video.plates]             # opening clips that already exist on disk; the autopilot never buys new ones
+# liquidity = "atrium_dawn"

@@ -171,7 +171,7 @@ if mode == "tamper":
 if mode == "fail":
     sys.exit(3)
 story.write_text("## Bottom line\nok\n")
-print(json.dumps({"type": "result", "is_error": False}))
+print(json.dumps({"event": "result", "result": {"status": "SUCCESS"}}))
 """
 
 
@@ -272,7 +272,7 @@ def test_pulse_refused_when_week_is_complete(monkeypatch, tmp_path):
     cfg.write_text('[claude]\nenabled = true\n[agy]\naccounts = ["agy1"]\n', encoding="utf-8")
     monkeypatch.setattr(jobs, "SETTINGS", cfg)
     monkeypatch.setattr(jobs, "JOBS", tmp_path / ".jobs")
-    monkeypatch.setattr(jobs, "is_busy", lambda: False)
+    monkeypatch.setattr(jobs, "is_busy", lambda **_kw: False)
     with pytest.raises(ValueError, match="week is complete"):
         jobs.start("agy", pd.Timestamp("2026-11-27"), kind="pulse")
 

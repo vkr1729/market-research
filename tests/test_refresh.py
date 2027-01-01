@@ -137,6 +137,7 @@ for f in ("narrative.md", "watch.json", "threads.json", "map.json"):
     shutil.copyfile(src / f, dst / f)
 print(json.dumps({"type": "tool_use"}))
 print(json.dumps({"type": "result", "is_error": False}))
+print(json.dumps({"event": "result", "result": {"status": "SUCCESS"}}))
 """
 
 
@@ -389,8 +390,8 @@ def test_run_agent_timeout_kills_hanging_process_and_parses_non_dict_result(tmp_
     bad_res = tmp_path / "bad_res.py"
     bad_res.write_text('import json; print(json.dumps({"event": "result", "result": "string-not-dict"}))\n', encoding="utf-8")
     monkeypatch.setattr(jobs, "agent_command", lambda a, p, acct, m=None, **_kw: ([sys.executable, str(bad_res)], {}))
-    ok, _ = jobs.run_agent(jid, "agy", "PROMPT", "agy1", "ok")
-    assert ok
+    ok, reason = jobs.run_agent(jid, "agy", "PROMPT", "agy1", "ok")
+    assert not ok and reason
 
 
 def test_initial_weekly_failure_cleans_partial_drafts_and_fallback_restores_backup(fake_runner, reports, monkeypatch):

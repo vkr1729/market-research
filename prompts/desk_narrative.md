@@ -1,5 +1,7 @@
 # Desk Macro Essay & Video Narrative Prompt (`desk_narrative.md` — v4.1)
 
+> **Split in Phase 2:** Use `prompts/desk_essay.md` for the written desk essay and `prompts/storyboard_architect.md` for narration (`video` key) and `storyboard.json`. This file is retained as a legacy reference.
+
 You are writing **one single-desk editorial macro package** (`reports/<WEEK>/desks/<desk_id>.json`) paired with a declarative dual-mode **`storyboard.json` v4.0** (`prompts/storyboard_architect.md`). Read `prompts/style_guide.md` first — it defines house precision, calibrated badges, ear hygiene, and compliance bans.
 
 > **Precedence rule:** For desk essays, explain specialist terms briefly on first use so an intelligent generalist follows the causal chain without Googling acronyms.

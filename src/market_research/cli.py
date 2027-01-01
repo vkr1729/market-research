@@ -1068,12 +1068,50 @@ def _require_friday(asof: pd.Timestamp) -> pd.Timestamp:
     return asof
 
 
+def cmd_video_diagrams(asof: pd.Timestamp, desk: str | None) -> int:
+    from .video import config as vcfg
+
+    desk_id = _resolve_desk_slug(desk, vcfg.DESK_IDS)
+    if not desk_id:
+        print("ERROR Pass --desk <id> to `mr video-diagrams`.")
+        return 1
+    wd = week_dir(asof)
+    sb_path = wd / "video" / "desks" / desk_id / "storyboard.json"
+    svg_dir = wd / "video" / "desks" / desk_id / "svgs"
+    if not sb_path.is_file():
+        print(f"ERROR Missing {sb_path}")
+        return 1
+    vroot = ROOT / "video"
+    out_dir = vroot / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".cjs", dir=out_dir, delete=False) as tmp:
+        bundle_js = Path(tmp.name)
+    try:
+        esbuild = vroot / "node_modules" / ".bin" / "esbuild"
+        r1 = subprocess.run(
+            [str(esbuild), "scripts/export_blog_svgs.tsx", "--bundle", "--platform=node",
+             "--format=cjs", f"--outfile={bundle_js}"],
+            cwd=vroot, capture_output=True, text=True, timeout=180,
+        )
+        if r1.returncode != 0:
+            print(r1.stdout + r1.stderr, end="")
+            return r1.returncode
+        r2 = subprocess.run(["node", str(bundle_js), str(sb_path), str(svg_dir)],
+                            cwd=vroot, capture_output=True, text=True, timeout=180)
+        print(r2.stdout + r2.stderr, end="")
+        return r2.returncode
+    finally:
+        bundle_js.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mr", description="Weekly market research dashboard")
-    parser.add_argument("command", choices=["fetch", "render", "weekly", "facts", "check", "serve", "open", "resolve",
+    parser.add_argument("command", choices=["fetch", "render", "weekly", "facts", "check", "desk-check", "serve", "open", "resolve",
                                             "score", "pulse-fetch", "pulse-facts", "pulse-check", "pulse-render", "prompt",
-                                            "verify", "publish", "email", "auto-weekly",
-                                            "video-prompt", "video-check", "video-bundle",
+                                            "verify", "publish", "email", "auto-weekly", "autopilot", "doctor",
+                                            "video-prompt", "video-check", "video-bundle", "video-diagrams",
                                             "video-assets", "video-build", "video-publish", "video-flip", "video-weekly-playlist",
                                             "video-context"])
     parser.add_argument("urls", nargs="*", help="For `mr resolve`: grounding-redirect URLs to resolve. "
@@ -1101,6 +1139,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--resolution", choices=["720p", "1080p"], help="Veo clip resolution (default: 720p)")
     parser.add_argument("--flip-privacy", choices=["private", "unlisted", "public"], help="Flip existing published video privacy via videos.list->update in `mr video-publish`")
     parser.add_argument("--bench", default="2026-W48-opus", help="Benchmark folder name under benchmarks/ for `mr score`")
+    parser.add_argument("--all", action="store_true", help="Check all desks in `mr desk-check`")
+    parser.add_argument("--tick", action="store_true", help="Run one tick of `mr autopilot`")
+    parser.add_argument("--status", action="store_true", help="Show status of `mr autopilot`")
+    parser.add_argument("--shadow", action="store_true", help="Run `mr autopilot` in shadow mode (no publish/email/paid voice/upload)")
+    parser.add_argument("--from", dest="from_stage", help="Reset a stage in `mr autopilot`")
+    parser.add_argument("--adopt", dest="adopt_stage", help="Adopt files on disk for a stage in `mr autopilot`")
+    parser.add_argument("--report-crash", action="store_true", help="Send a crash alert for `mr autopilot`")
+    parser.add_argument("--agent", action="store_true", help="Run Phase 2.1 live agent checks in `mr doctor`")
     args = parser.parse_args(argv)
     if os.environ.get("MR_AGENT_RUN") == "1" and args.command in AGENT_BLOCKED_COMMANDS:
         raise SystemExit(f"`mr {args.command}` is blocked during agent runs (MR_AGENT_RUN=1).")
@@ -1136,21 +1182,59 @@ def main(argv: list[str] | None = None) -> None:
         info = publish.send_email(parse_asof(args.asof))
         print(f"Emailed {info['week']} summary to {', '.join(info['recipients'])}")
         return
+    if args.command == "doctor":
+        from . import doctor
+        if args.agent:
+            res = doctor.check_agent()
+            for row in res:
+                print(f"{row['status']:4s}  {row['check']:22s}  {row['detail']}")
+            raise SystemExit(0 if all(r["status"] == "PASS" for r in res) else 1)
+        print("Use --agent for Phase 2.1 agent checks (full doctor arrives in Phase 3).")
+        return
+    if args.command == "autopilot":
+        from . import autopilot_runner
+        if args.report_crash:
+            raise SystemExit(autopilot_runner.report_crash())
+        asof_d = _require_friday(parse_asof(args.asof)).date() if args.asof else None
+        if args.status:
+            print(autopilot_runner.format_status(asof_d, shadow=True if args.shadow else None))
+            return
+        res = autopilot_runner.tick(
+            asof=asof_d,
+            shadow=True if args.shadow else None,
+            from_stage=args.from_stage,
+            adopt_stage=args.adopt_stage,
+        )
+        print(json.dumps(res, indent=2, default=str))
+        return
     if args.command == "auto-weekly":
-        from . import publish
-        asof = _require_friday(parse_asof(args.asof))
-        res = publish.auto_weekly(asof=asof, force=args.force, project=args.project)
-        if res["status"] == "skipped":
-            print(f"Skipped {res['week']}: {res['reason']}")
-        elif res["status"] == "emailed":
-            print(f"Emailed {res['week']} to {', '.join(res['recipients'])}")
-        else:
-            print(f"Auto-published {res['week']} ({res['job_id']}) to {res['url']}; "
-                  f"emailed {', '.join(res['recipients'])}")
+        from . import autopilot_runner
+        asof_d = _require_friday(parse_asof(args.asof)).date() if args.asof else None
+        res = autopilot_runner.tick(asof=asof_d, shadow=True if args.shadow else None)
+        print(json.dumps(res, indent=2, default=str))
         return
     if args.command.startswith("pulse-"):
         raise SystemExit(cmd_pulse(args.command[6:], args.asof))
     asof = _require_friday(parse_asof(args.asof))
+    if args.command == "video-diagrams":
+        raise SystemExit(cmd_video_diagrams(asof, args.desk))
+    if args.command == "desk-check":
+        from . import desks as desks_mod
+        from .render import DESK_IDS
+        wd = week_dir(asof)
+        targets = list(DESK_IDS) if args.all else ([args.desk] if args.desk else [])
+        if not targets:
+            raise SystemExit("Pass --desk <id> or --all to `mr desk-check`.")
+        bad = 0
+        for did in targets:
+            errs, warns = desks_mod.check_desk(wd, did)
+            for w in warns:
+                print(f"WARN  {w}")
+            for e in errs:
+                print(f"ERROR {e}")
+            bad += len(errs)
+            print(f"{wd.name}/{did}: {len(errs)} error(s), {len(warns)} warning(s)")
+        raise SystemExit(1 if bad else 0)
     if args.command.startswith("video-"):
         raise SystemExit(cmd_video(args.command[6:], asof, args=args))
     if args.command == "facts":

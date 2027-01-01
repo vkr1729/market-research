@@ -83,3 +83,14 @@ Convert a **verified `context_pack.json` + approved `desks/<desk_id>.json` (`spo
 7. **Single precision everywhere:** Follow `prompts/style_guide.md` (`15 bp`, `4.19%`, `$1.0B`, `$0`, `$3.24T` — NEVER `$3.241B` or mixing `15.0 bp` vs `15 bp`!).
 8. **Calibrated focus:** Inactive elements stay neutral stone/slate (`#5B6270` / `#E5E7EB`); muted terracotta (`#A64632`) appears **strictly** on true deviations or the active highlight of a `> trigger` / `breach` note — never hijacking attention on calm scenes.
 9. **Zero unverified claims:** Every point, marker, and date in `props` comes strictly from `context_pack.json` / `snapshot.json` (e.g., never invent forward auction dates, tax-receipt attributions, or historical per-day SRF offering rates absent from `snapshot.json`). Note ISO week edge cases: e.g., `2027-01-01` is **`2026-W53`**, NOT `2027-W01`.
+
+---
+
+## 4. Narration Rules (moved from `desk_narrative.md`)
+
+- **No hard word or runtime cap** — follow the natural storyline (*e.g., ~2.5 min for a calm desk, 5–10 min for a dense Equities week*). Engagement is the only pacing rule.
+- **Edit only `video` in `reports/<WEEK>/desks/<DESK>.json` and write `storyboard.json`.** Never alter the essay fields.
+- **Active 5-act arc (hook first, verdict last):** `hook_title` question (`6–8s`, zero spoiler) → mechanism (`flow_waterfall`) → historical context (`annotated_series`) → bounds/tails (`corridor_whisker`) → staggered releases & upcoming turn (`release_timeline`) → verdict & thresholds (`threshold_scorecard`) → `"Sources are linked below."` + `6s` `end_slate`.
+- **Zero disclaimers & zero score hero:** `video.disclosure = { "educational_only": true, "synthetic_media": true, "signoff_url": "weekly-market-dashboard.vercel.app", "spoken_line": "" }`.
+- **Ear hygiene (`Kore`, `en-IN`):** apply `config/video.toml` `[episode.pronounce_hints]` and `prompts/style_guide.md` §4 (`SOFR`, alternate `"regular-day"` / `"routine"`).
+- **Keep one idea per scene** (soft nudge at `> 140w` per beat so visuals keep moving).
