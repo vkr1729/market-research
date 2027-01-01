@@ -697,6 +697,48 @@ footer {
     </details>
     {% endif %}
 
+    {% if desk_week_ahead %}
+    <section class="sources-section" aria-label="Week ahead for {{ desk_title }}">
+      <h3>Week Ahead (SGT first)</h3>
+      <ul class="source-list">
+        {% for day in desk_week_ahead %}
+          {% for ev in day.events %}
+          <li>
+            <span class="muted">{{ day.label }}{% if ev.sgt_time %} {{ ev.sgt_time }}{% endif %}</span> —
+            {% if ev.source_url %}<a href="{{ ev.source_url }}" rel="noopener noreferrer">{{ ev.title }}</a>{% else %}{{ ev.title }}{% endif %}
+            {% if ev.et_time %}<span class="muted">({{ ev.et_time }}{% if ev.usual %}, usual time{% endif %})</span>{% endif %}
+            <span class="muted">· {{ ev.source_name }}</span>
+          </li>
+          {% endfor %}
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
+    {% if desk_id == 'rates' and auction_results %}
+    <section class="sources-section" aria-label="Last week's Treasury auctions">
+      <h3>Last Week&rsquo;s Treasury Auctions</h3>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Date</th><th>Security</th><th>High Yield</th><th>BTC</th><th>Size ($B)</th><th>Indirect</th><th>Dealer</th></tr></thead>
+          <tbody>
+            {% for a in auction_results %}
+            <tr>
+              <td class="muted">{{ a.date }}</td>
+              <td><b>{{ a.security }}</b></td>
+              <td>{% if a.high_yield_pct is not none %}{{ '%.3f%%'|format(a.high_yield_pct) }}{% else %}–{% endif %}</td>
+              <td>{% if a.bid_to_cover is not none %}{{ '%.2fx'|format(a.bid_to_cover) }}{% else %}–{% endif %}</td>
+              <td>{% if a.size_bn is not none %}{{ '%.1f'|format(a.size_bn) }}{% else %}–{% endif %}</td>
+              <td>{% if a.indirect_pct is not none %}{{ '%.1f%%'|format(a.indirect_pct) }}{% else %}–{% endif %}</td>
+              <td>{% if a.dealer_pct is not none %}{{ '%.1f%%'|format(a.dealer_pct) }}{% else %}–{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+
     {% if desk_sources %}
     <section class="sources-section" aria-label="Sources">
       <h3>Sources</h3>

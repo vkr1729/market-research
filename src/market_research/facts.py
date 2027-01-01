@@ -248,6 +248,24 @@ def facts_text(s: dict) -> str:
             lvl_s = _f(w.get("level"), fmt_lvl) if isinstance(w.get("level"), (int, float)) else str(w.get("level"))
             out.append(f"- {w['label']}: {w['result']} (level {lvl_s}, week close {_f(w.get('close'), fmt_lvl)}, "
                        f"extreme {_f(w.get('extreme'), fmt_lvl)})")
+    wa = s.get("week_ahead")
+    if isinstance(wa, dict) and wa.get("events"):
+        out.append("")
+        out.append(f"## Week ahead ({wa.get('start', '')} to {wa.get('end', '')}; Singapore time first)")
+        for ev in wa["events"]:
+            when = ev.get("starts_sgt") or ev.get("date_et") or ""
+            usual = " (usual time)" if ev.get("time_is_usual") else ""
+            out.append(f"- [{ev.get('id')}] {when}{usual} · {ev.get('title')} ({ev.get('desk')}; {ev.get('source_name')})")
+    ar_rows = s.get("auction_results") or []
+    if ar_rows:
+        out.append("")
+        out.append("## Last week's Treasury auctions (no free tail source; never state a tail)")
+        for a in ar_rows:
+            out.append(
+                f"- {a.get('date')} {a.get('security')}: yield {_f(a.get('high_yield_pct'), '{:.3f}%')}, "
+                f"BTC {_f(a.get('bid_to_cover'), '{:.2f}x')}, size ${_f(a.get('size_bn'), '{:.1f}')}B, "
+                f"indirect {_f(a.get('indirect_pct'), '{:.1f}%')}, dealer {_f(a.get('dealer_pct'), '{:.1f}%')}"
+            )
     if s.get("warnings"):
         out.append("")
         out.append("## Data warnings")
