@@ -120,6 +120,19 @@ def _known_numbers(s: dict) -> set[str]:
     return vals
 
 
+CORE_KEYS = ("spx", "ndx", "vix", "ust2", "ust10", "real10", "hy_oas", "gold", "dxy")
+MAX_MISSING_SERIES = 5
+
+
+def data_blockers(snapshot: dict) -> list[str]:
+    have = {r["key"] for r in snapshot.get("instruments", [])}
+    out = [f"core series missing: {k}" for k in CORE_KEYS if k not in have]
+    n = sum(str(w).startswith("No data for ") for w in snapshot.get("warnings", []))
+    if n > MAX_MISSING_SERIES:
+        out.append(f"{n} series have no data (limit {MAX_MISSING_SERIES})")
+    return out
+
+
 def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     snap_path = week_dir / "snapshot.json"
@@ -133,6 +146,7 @@ def check_week(week_dir: Path) -> tuple[list[str], list[str]]:
     except (json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
         return [f"{week_dir.name}: invalid snapshot.json ({exc})"], []
     by_key = {r["key"]: r for r in s.get("instruments", [])}
+    errors.extend(data_blockers(s))
 
     # ---- narrative ----
     nar = week_dir / "narrative.md"

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,6 +23,7 @@ import requests
 
 from . import analytics, metrics, sources
 from .metrics import change, classify_setup, setup_metrics, technicals, value_on_or_before
+from .us_calendar import is_us_market_holiday
 
 ROOT = Path(__file__).resolve().parents[2]
 REPORTS = ROOT / "reports"
@@ -66,53 +67,6 @@ MAX_FIGURES_PER_LINE = 10
 NY_TZ = ZoneInfo("America/New_York")
 
 
-def _observed(d: date) -> date:
-    if d.weekday() == 5:
-        return d - timedelta(days=1)
-    if d.weekday() == 6:
-        return d + timedelta(days=1)
-    return d
-
-
-def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
-    first = date(year, month, 1)
-    offset = (weekday - first.weekday()) % 7
-    return first + timedelta(days=offset + 7 * (n - 1))
-
-
-def _easter_sunday(year: int) -> date:
-    a = year % 19
-    b, c = divmod(year, 100)
-    d, e = divmod(b, 4)
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = divmod(c, 4)
-    ell = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * ell) // 451
-    month, day = divmod(h + ell - 7 * m + 114, 31)
-    return date(year, month, day + 1)
-
-
-def _is_us_market_holiday(ts: pd.Timestamp) -> bool:
-    d = ts.date()
-    y = d.year
-    holidays = {
-        _observed(date(y, 1, 1)),
-        _observed(date(y + 1, 1, 1)),  # Jan 1 next year observed on Dec 31 if Sat
-        _nth_weekday(y, 1, 0, 3),      # MLK Day
-        _nth_weekday(y, 2, 0, 3),      # Presidents' Day
-        _easter_sunday(y) - timedelta(days=2),  # Good Friday
-        _nth_weekday(y, 5, 0, 5) if (_nth_weekday(y, 5, 0, 5)).month == 5 else _nth_weekday(y, 5, 0, 4),  # Memorial Day
-        _observed(date(y, 7, 4)),      # Independence Day
-        _nth_weekday(y, 9, 0, 1),      # Labor Day
-        _nth_weekday(y, 11, 3, 4),     # Thanksgiving
-        _observed(date(y, 6, 19)) if y >= 2021 else date(y, 12, 25),  # Juneteenth
-        _observed(date(y, 12, 25)),    # Christmas
-    }
-    return d in holidays
-
-
 # ---------------- dates ----------------
 def pulse_asof(now: datetime | None = None) -> pd.Timestamp:
     """Date of the latest completed New York session (close + 30 min), skipping weekends and US holidays."""
@@ -123,7 +77,7 @@ def pulse_asof(now: datetime | None = None) -> pd.Timestamp:
     d = pd.Timestamp(now.date())
     if now.time() < time(16, 30):
         d -= pd.Timedelta(days=1)
-    while d.weekday() >= 5 or _is_us_market_holiday(d):
+    while d.weekday() >= 5 or is_us_market_holiday(d):
         d -= pd.Timedelta(days=1)
     return d
 
@@ -136,7 +90,7 @@ def unavailable(asof: pd.Timestamp) -> str | None:
     """Why a pulse can't be built for this date (None if it can)."""
     if asof.weekday() >= 4:
         return "the week is complete — use the weekly refresh"
-    if _is_us_market_holiday(asof):
+    if is_us_market_holiday(asof):
         return f"{asof:%Y-%m-%d} is a US market holiday"
     return None
 

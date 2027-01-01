@@ -221,8 +221,8 @@ def cmd_fetch(asof: pd.Timestamp) -> Path:
     out = week_dir(asof)
     verify.save_baseline("weekly", out.name, ROOT)
     out.mkdir(parents=True, exist_ok=True)
-    weekly.round(4).to_csv(out / "weekly_closes.csv", index_label="week_ending")
-    (out / "snapshot.json").write_text(json.dumps(snapshot, indent=1))
+    _write_atomic(out / "weekly_closes.csv", weekly.round(4).to_csv(index_label="week_ending"))
+    _write_atomic(out / "snapshot.json", json.dumps(snapshot, indent=1))
 
     print(f"Wrote {out.relative_to(ROOT)}/snapshot.json and weekly_closes.csv")
     if patched:
@@ -1042,12 +1042,29 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
     return 1
 
 
+def _write_atomic(path: Path, text: str) -> None:
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp",
+                                     encoding="utf-8", delete=False) as tmp:
+        tmp.write(text)
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, path)
+
+
 def parse_asof(value: str | None) -> pd.Timestamp:
     if not value:
         return metrics.default_asof()
     asof = pd.Timestamp(value).normalize()
     if asof.weekday() >= 5:  # weekend -> that week's Friday
         asof -= pd.Timedelta(days=asof.weekday() - 4)
+    return asof
+
+
+def _require_friday(asof: pd.Timestamp) -> pd.Timestamp:
+    if asof.weekday() != 4:
+        raise SystemExit(f"--asof {asof:%Y-%m-%d} is a {asof:%A}; weekly commands require a Friday (or weekend).")
     return asof
 
 
@@ -1083,6 +1100,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--duration", type=int, choices=[4, 6, 8], help="Veo clip duration in seconds (4|6|8)")
     parser.add_argument("--resolution", choices=["720p", "1080p"], help="Veo clip resolution (default: 720p)")
     parser.add_argument("--flip-privacy", choices=["private", "unlisted", "public"], help="Flip existing published video privacy via videos.list->update in `mr video-publish`")
+    parser.add_argument("--bench", default="2026-W48-opus", help="Benchmark folder name under benchmarks/ for `mr score`")
     args = parser.parse_args(argv)
     if os.environ.get("MR_AGENT_RUN") == "1" and args.command in AGENT_BLOCKED_COMMANDS:
         raise SystemExit(f"`mr {args.command}` is blocked during agent runs (MR_AGENT_RUN=1).")
@@ -1120,17 +1138,19 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "auto-weekly":
         from . import publish
-        asof = parse_asof(args.asof)
+        asof = _require_friday(parse_asof(args.asof))
         res = publish.auto_weekly(asof=asof, force=args.force, project=args.project)
         if res["status"] == "skipped":
             print(f"Skipped {res['week']}: {res['reason']}")
+        elif res["status"] == "emailed":
+            print(f"Emailed {res['week']} to {', '.join(res['recipients'])}")
         else:
             print(f"Auto-published {res['week']} ({res['job_id']}) to {res['url']}; "
                   f"emailed {', '.join(res['recipients'])}")
         return
     if args.command.startswith("pulse-"):
         raise SystemExit(cmd_pulse(args.command[6:], args.asof))
-    asof = parse_asof(args.asof)
+    asof = _require_friday(parse_asof(args.asof))
     if args.command.startswith("video-"):
         raise SystemExit(cmd_video(args.command[6:], asof, args=args))
     if args.command == "facts":
@@ -1140,7 +1160,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(cmd_check(asof))
     if args.command == "score":
         from .score import score_text
-        bench = ROOT / "benchmarks" / "2026-W48-opus"
+        bench = ROOT / "benchmarks" / args.bench
         print(score_text(week_dir(asof), bench if bench.exists() else None))
         return
     print(f"Week {metrics.iso_week_label(asof)} (as of {asof:%Y-%m-%d})")

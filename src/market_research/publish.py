@@ -11,6 +11,7 @@ import os
 import smtplib
 import socket
 import ssl
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, time as dt_time, timezone
@@ -91,8 +92,7 @@ def _clear_sso_protection(session: requests.Session, project_ref: str, params: d
         json={"ssoProtection": None},
         timeout=30,
     )
-    patch.raise_for_status()
-    return True
+    return patch.ok  # the site is already live; do not fail the run over this
 
 
 def deploy_vercel(
@@ -126,7 +126,18 @@ def deploy_vercel(
 
     should_clear_sso = (project_name == DEFAULT_VERCEL_PROJECT) if clear_sso is None else clear_sso
 
+    from requests.adapters import HTTPAdapter
+    from urllib3.util.retry import Retry
+
+    upload_retry = Retry(
+        total=4, connect=4, read=4, backoff_factor=1.5,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset({"GET", "HEAD", "POST"}),
+    )
+    no_retry = Retry(total=0)
     with requests.Session() as session:
+        if hasattr(session, "mount"):
+            session.mount("https://", HTTPAdapter(max_retries=upload_retry))
         session.headers["Authorization"] = f"Bearer {token}"
 
         manifest: list[dict] = []
@@ -148,6 +159,8 @@ def deploy_vercel(
             up.raise_for_status()
             manifest.append({"file": rel, "sha": sha1, "size": len(data)})
 
+        if hasattr(session, "mount"):
+            session.mount("https://", HTTPAdapter(max_retries=no_retry))
         dep_resp = session.post(
             f"{VERCEL_API}/v13/deployments",
             params=params,
@@ -164,6 +177,8 @@ def deploy_vercel(
         deploy_id = deploy["id"]
         project_ref = deploy.get("projectId") or project_name
 
+        if hasattr(session, "mount"):
+            session.mount("https://", HTTPAdapter(max_retries=upload_retry))
         sso_cleared = _clear_sso_protection(session, project_ref, params) if should_clear_sso else False
 
         deadline = time.monotonic() + timeout_s
@@ -195,9 +210,21 @@ def deploy_vercel(
         "latest_week": latest_week,
         "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(state, indent=2) + "\n")
+    _write_json_atomic(state_path, state)
     return state
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp",
+                                     encoding="utf-8", delete=False) as tmp:
+        tmp.write(json.dumps(data, indent=2) + "\n")
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, path)
+
+
+def _update_state(path: Path, **kv) -> None:
+    _write_json_atomic(path, load_publish_state(path) | kv)
 
 
 def load_publish_state(state_path: Path = STATE_FILE) -> dict:
@@ -405,7 +432,7 @@ def send_email(
     if live_url is None:
         live_url = load_publish_state(state_path).get("url")
 
-    published_video = render.load_published_video(wd)
+    published_video = render.load_published_video(wd, embed_unlisted=False)
     loaded_desks = render.load_desk_editions(wd)
     desk_editions = []
     for did in render.DESK_IDS:
@@ -481,18 +508,17 @@ def lagged_us_closes(asof: pd.Timestamp, universe: Path = UNIVERSE) -> list[str]
     us = [i for i in instruments if i.source == "yf"
           and (i.group in metrics.US_EQUITY_GROUPS or i.key == "gld")]
     close = sources.fetch_yahoo(us, asof - pd.Timedelta(days=14), asof)
-    spx = close["spx"].dropna() if "spx" in close else pd.Series(dtype=float)
-    if spx.empty or spx.index[-1] != asof:
-        return []  # no US session on `asof` (or index itself missing): nothing to compare against
-    lagged = []
+    from .us_calendar import last_us_session
+
+    expected = last_us_session(asof)
+    lagged, dead = [], []
     for inst in us:
         s = close[inst.key].dropna() if inst.key in close else pd.Series(dtype=float)
-        if s.empty:
-            continue
-        last = s.index[-1]
-        if last < asof and (asof - last).days <= metrics.STALE_DAYS:
+        if s.empty or (expected - s.index[-1]).days > metrics.STALE_DAYS:
+            (lagged if inst.key in ("spx", "ndx", "spy", "gld") else dead).append(inst.symbol)
+        elif s.index[-1] < expected:
             lagged.append(inst.symbol)
-    return lagged
+    return lagged + (dead if len(dead) > 2 else [])  # tolerate a couple of delisted tickers
 
 
 def wait_for_fresh_closes(asof: pd.Timestamp, checks: int = FRESHNESS_CHECKS,
@@ -597,6 +623,10 @@ def auto_weekly(
                 }
             pub_state = load_publish_state(state_path)
             if (reports / week / "narrative.md").exists() and pub_state.get("latest_week") == week:
+                if pub_state.get("emailed_week") != week:
+                    info = send_email(target, live_url=pub_state.get("url"), reports_dir=reports, state_path=state_path)
+                    _update_state(state_path, emailed_week=week)
+                    return {"status": "emailed", "week": week, "recipients": info["recipients"]}
                 return {
                     "status": "skipped",
                     "reason": "already refreshed and published",
@@ -604,26 +634,38 @@ def auto_weekly(
                     "url": pub_state.get("url"),
                 }
 
+        from . import check
+
+        reusable_job = None
+        if not force and (reports / week / "narrative.md").exists():
+            done_jobs = [j for j in jobs.list_jobs() if j.get("week") == week and j.get("state") == "done"]
+            if done_jobs and not check.check_week(reports / week)[0]:
+                reusable_job = done_jobs[-1]["id"]
+
         if not wait_for_network():
             raise RuntimeError("Network unavailable after wake/startup readiness check")
-        wait_for_fresh_closes(target)
-
-        job = jobs.create_weekly_job(asof=target, agent="agy", confirm_rebuild=True)
-        jobs.run(job["id"])
-        status = jobs.read_status(job["id"])
-        if not status or status.get("state") != "done":
-            err = (status or {}).get("error") or "weekly refresh job did not reach state='done'"
-            raise RuntimeError(err)
+        if reusable_job:
+            job_id = reusable_job
+        else:
+            wait_for_fresh_closes(target)
+            job = jobs.create_weekly_job(asof=target, agent="agy", confirm_rebuild=True)
+            job_id = job["id"]
+            jobs.run(job_id)
+            status = jobs.read_status(job_id)
+            if not status or status.get("state") != "done":
+                err = (status or {}).get("error") or "weekly refresh job did not reach state='done'"
+                raise RuntimeError(err)
 
         files, latest = build_site(reports=reports, out_dir=site_dir)
         if latest != week:
             raise RuntimeError(f"{week} is not ready to publish (see log); the site still shows {latest}")
         pub = deploy_vercel(site_dir=site_dir, project=project, state_path=state_path, latest_week=latest)
         email_info = send_email(target, live_url=pub["url"], reports_dir=reports, state_path=state_path)
+        _update_state(state_path, emailed_week=week)
         return {
             "status": "published",
             "week": week,
-            "job_id": job["id"],
+            "job_id": job_id,
             "files": len(files),
             "url": pub["url"],
             "recipients": email_info["recipients"],

@@ -209,7 +209,7 @@ def test_job_failure_restores_previous_story(fake_runner, reports):
     jobs.run(jid)
     st = jobs.read_status(jid)
     assert st["state"] == "failed" and "did not produce the story" in st["error"]
-    assert set(st["restored"]) == {"narrative.md", "watch.json", "threads.json", "map.json"}
+    assert set(st["restored"]) == {"narrative.md", "watch.json", "threads.json", "map.json", "snapshot.json", "weekly_closes.csv"}
     assert nar.read_text() == original
 
 

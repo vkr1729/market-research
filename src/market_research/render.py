@@ -44,12 +44,12 @@ DESK_IDS: tuple[str, ...] = ("equities", "rates", "credit-vol", "liquidity", "go
 DESK_ALLOWLIST: frozenset[str] = frozenset(DESK_IDS)
 DESK_ID_RE = re.compile(r"^[a-z0-9-]+$")
 DESK_META: dict[str, dict[str, str]] = {
-    "equities": {"title": "Equities", "anchor": "equities"},
-    "rates": {"title": "Rates", "anchor": "rates"},
-    "credit-vol": {"title": "Credit & Vol", "anchor": "credit-vol"},
-    "liquidity": {"title": "Liquidity & Funding", "anchor": "macro"},
-    "gold-metals": {"title": "Gold & Metals", "anchor": "metals"},
-    "global-macro": {"title": "Global & Macro", "anchor": "global-macro"},
+    "equities": {"title": "Equities"},
+    "rates": {"title": "Rates"},
+    "credit-vol": {"title": "Credit & Vol"},
+    "liquidity": {"title": "Liquidity & Funding"},
+    "gold-metals": {"title": "Gold & Metals"},
+    "global-macro": {"title": "Global & Macro"},
 }
 DESK_CHART_ALIASES: dict[str, str] = {
     "sofr_iorb": "funding",
@@ -360,7 +360,7 @@ CHART_TITLES = {
     "cot_ust10_lev": "10y T-note: leveraged-fund net pos. (% OI, 3y)",
     "cot_es_lev": "S&P e-mini: leveraged-fund net pos. (% OI, 3y)",
     "cot_es_am": "S&P e-mini: asset-manager net pos. (% OI, 3y)",
-    "cot_phase": "CFTC Δ4w positioning vs 4w underlying move (quadrant phase)",
+    "cot_phase": "CFTC Δ4w net positioning vs 4w underlying move (flow-driven labels)",
     "funding": "Funding plumbing: SOFR − IORB (bp), SRF accepted ($B) & dispersion",
     "reserves_gdp": "Reserves / nominal GDP (%, H.4.1 weekly avg vs lagged BEA GDP)",
     "net_liquidity": "Fed Net Liquidity: WALCL − WDTGAL − WLRRAL ($T)",
@@ -784,7 +784,7 @@ def _make_template_env(template_dir: Path) -> Environment:
 
 
 def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None = None,
-                       weeks: list[str] | None = None):
+                       weeks: list[str] | None = None, *, embed_unlisted: bool = True):
     """Build template, serialized charts, context, snapshot, raw figs, and desk editions for a week."""
     snapshot = json.loads((week_dir / "snapshot.json").read_text(encoding="utf-8"))
     weekly = pd.read_csv(week_dir / "weekly_closes.csv", index_col=0, parse_dates=True)
@@ -880,7 +880,7 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
             spark[k] = sparkline(list(weekly[k].dropna().tail(26)))
     playbook_html = md_html(playbook.read_text(encoding="utf-8")) if playbook and playbook.exists() else ""
 
-    published_video = load_published_video(week_dir)
+    published_video = load_published_video(week_dir, embed_unlisted=embed_unlisted)
     weekly_playlist = _load_weekly_playlist(week_dir)
     desk_editions = load_desk_editions(week_dir)
     available_desks = [d for d in DESK_IDS if d in desk_editions]
@@ -937,28 +937,34 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
             dedup_story_html[sid_k] = _sc_fig_re.sub(
                 lambda m: (
                     f'<p class="muted" style="font-size:0.82rem"><em>Chart: <a href="'
-                    f'{"#charts" if m.group(2) in flagship_set else ("#regime-charts" if m.group(2) in regime_chart_set else "#chart-pack")}'
+                    f'{"dashboard.html#charts" if m.group(2) in flagship_set else ("#regime-charts" if m.group(2) in regime_chart_set else "dashboard.html#chart-pack")}'
                     f'">{m.group(1)}</a></em></p>'
                     if m.group(2) in all_mounted else m.group(0)
                 ),
                 raw_h,
             )
 
+    from .us_calendar import last_us_session
+
     asof_ts = pd.Timestamp(snapshot["asof"])
+    us_last = f"{last_us_session(asof_ts):%Y-%m-%d}"
     spx_last = (by_key.get("spx") or {}).get("last_date")
     is_ny_holiday_us_closed = bool(
         asof_ts.month == 1 and asof_ts.day == 1 and spx_last and int(spx_last[:4]) < asof_ts.year
     )
     ytd_label = f"FY {spx_last[:4]}" if is_ny_holiday_us_closed else "YTD"
-    ytd_note = (
-        f"US markets were closed {snapshot['asof']}; US {ytd_label} columns reflect full-year {spx_last[:4]} through {spx_last}."
-        if is_ny_holiday_us_closed
-        else ""
-    )
+    if is_ny_holiday_us_closed:
+        ytd_note = (
+            f"US markets were closed {snapshot['asof']}; US {ytd_label} columns reflect full-year {spx_last[:4]} through {spx_last}."
+        )
+    elif us_last != snapshot["asof"]:
+        ytd_note = f"US markets were closed on {snapshot['asof']}; US figures are as of {us_last}."
+    else:
+        ytd_note = ""
     exceptions = [
         r for r in rows
         if r["last_date"] != snapshot["asof"]
-        and not (is_ny_holiday_us_closed and r["last_date"] == spx_last)
+        and not (us_last != snapshot["asof"] and r["last_date"] == us_last)
     ]
 
     ctx = dict(
@@ -1007,7 +1013,9 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
     )
     dash_ids = set(flagship_present) | set(pack_seen)
     fig_json = {k: charts.to_json(charts.apply_editorial_theme(f)) for k, f in figs.items() if k in dash_ids}
-    regime_fig_json = {k: charts.to_json(charts.apply_editorial_theme(f)) for k, f in figs.items() if k in regime_chart_ids}
+    story_ids = {fid for h in dedup_story_html.values() for fid in re.findall(r'data-fig="([^"]+)"', h)}
+    regime_ids = set(regime_chart_ids) | story_ids
+    regime_fig_json = {k: charts.to_json(charts.apply_editorial_theme(f)) for k, f in figs.items() if k in regime_ids}
     ctx["regime_charts"] = regime_chart_ids
     ctx["regime_fig_json"] = regime_fig_json
     return tpl, fig_json, ctx, snapshot, figs, desk_editions
@@ -1018,7 +1026,7 @@ def _sibling_desk_href(reports: Path, week: str | None, desk_id: str) -> str | N
         return None
     if (reports / week / "desks" / f"{desk_id}.json").is_file():
         return f"../{week}/{desk_id}.html"
-    return f"../{week}/dashboard.html#{DESK_META[desk_id]['anchor']}"
+    return f"../{week}/dashboard.html"
 
 
 def _fmt_num_val(val, digits: int = 1, suffix: str = "", signed: bool = False) -> str:
@@ -1040,9 +1048,10 @@ def _pos_ref_rows(positioning: dict, keys: tuple[str, ...]) -> list[dict]:
             px_str = f"{float(px4):+.0f} bp" if p_unit in ("yield", "spread") else f"{float(px4):+.1f}%"
         else:
             px_str = "–"
-        note = "Inverse price: spot ↑ = weaker currency" if p.get("inverse_price") else (
-            "Inverse price: futures ↑ = lower yield" if k in ("ust2_lev", "ust10_lev", "ust30_lev") else ""
-        )
+        if k in ("ust2_lev", "ust10_lev", "ust30_lev"):
+            note = "Inverse price: futures ↑ = lower yield"
+        else:
+            note = "Inverse price: spot ↑ = weaker currency" if p.get("inverse_price") else ""
         rows.append({
             "label": str(p.get("label") or k),
             "net": _fmt_num_val(p.get("net_pct_oi"), 1, "% OI", signed=True),
@@ -1205,7 +1214,7 @@ def _build_desk_reference(
             for m in macro:
                 if not isinstance(m, dict):
                     continue
-                dig = int(m.get("digits") or 1)
+                dig = 1 if m.get("digits") is None else int(m["digits"])
                 mrows.append([
                     str(m.get("label") or m.get("key") or ""),
                     _fmt_num_val(m.get("last"), dig),
@@ -1588,72 +1597,81 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
     desk_tpl = None
     emitted_desks = 0
     written: list[Path] = []
-    for w in weeks:
-        week_dir = reports / w
-        tpl, fig_json, ctx, snapshot, figs, desk_editions = _build_week_bundle(
-            week_dir, template_dir, playbook, weeks=weeks
-        )
-        dest = out_dir / w / "dashboard.html"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(tpl.render(
-            figs=fig_json,
-            standalone=True,
-            mode="public",
-            archive_href="../index.html",
-            week_href="../{w}/dashboard.html",
-            **ctx,
-        ), encoding="utf-8")
-        written.append(dest)
-        r_dest = out_dir / w / "regime.html"
-        r_dest.write_text(regime_tpl.render(
-            figs=ctx["regime_fig_json"],
-            standalone=True,
-            mode="public",
-            archive_href="../index.html",
-            week_href="../{w}/regime.html",
-            **ctx,
-        ), encoding="utf-8")
-        written.append(r_dest)
-        thumb_src = week_dir / "video" / "video_thumb.jpg"
-        if ctx["published_video"] and thumb_src.exists() and thumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES:
-            thumb_dst = out_dir / w / "video_thumb.jpg"
-            shutil.copy2(thumb_src, thumb_dst)
-            written.append(thumb_dst)
+    skipped: list[str] = []
+    for w in list(weeks):
+        try:
+            week_dir = reports / w
+            tpl, fig_json, ctx, snapshot, figs, desk_editions = _build_week_bundle(
+                week_dir, template_dir, playbook, weeks=weeks, embed_unlisted=False
+            )
+            dest = out_dir / w / "dashboard.html"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(tpl.render(
+                figs=fig_json,
+                standalone=True,
+                mode="public",
+                archive_href="../index.html",
+                week_href="../{w}/dashboard.html",
+                **ctx,
+            ), encoding="utf-8")
+            written.append(dest)
+            r_dest = out_dir / w / "regime.html"
+            r_dest.write_text(regime_tpl.render(
+                figs=ctx["regime_fig_json"],
+                standalone=True,
+                mode="public",
+                archive_href="../index.html",
+                week_href="../{w}/regime.html",
+                **ctx,
+            ), encoding="utf-8")
+            written.append(r_dest)
+            thumb_src = week_dir / "video" / "video_thumb.jpg"
+            if ctx["published_video"] and thumb_src.exists() and thumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES:
+                thumb_dst = out_dir / w / "video_thumb.jpg"
+                shutil.copy2(thumb_src, thumb_dst)
+                written.append(thumb_dst)
 
-        if desk_editions:
-            if desk_tpl is None:
-                desk_tpl = _make_template_env(template_dir).get_template("desk.html.j2")
-            for did in DESK_IDS:
-                if did not in desk_editions:
-                    continue
-                dctx = _build_desk_context(
-                    week_dir, did, desk_editions[did], snapshot, figs, ctx,
-                    mode="public", embed_unlisted=False,
-                )
-                d_dest = out_dir / w / f"{did}.html"
-                d_dest.write_text(desk_tpl.render(**dctx), encoding="utf-8")
-                written.append(d_dest)
-                emitted_desks += 1
-                dthumb_src = week_dir / "video" / "desks" / did / "video_thumb.jpg"
-                if (
-                    dctx["desk_video"]
-                    and dthumb_src.exists()
-                    and dthumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES
-                ):
-                    dthumb_dst = out_dir / w / f"video_thumb_{did}.jpg"
-                    shutil.copy2(dthumb_src, dthumb_dst)
-                    written.append(dthumb_dst)
+            if desk_editions:
+                if desk_tpl is None:
+                    desk_tpl = _make_template_env(template_dir).get_template("desk.html.j2")
+                for did in DESK_IDS:
+                    if did not in desk_editions:
+                        continue
+                    dctx = _build_desk_context(
+                        week_dir, did, desk_editions[did], snapshot, figs, ctx,
+                        mode="public", embed_unlisted=False,
+                    )
+                    d_dest = out_dir / w / f"{did}.html"
+                    d_dest.write_text(desk_tpl.render(**dctx), encoding="utf-8")
+                    written.append(d_dest)
+                    emitted_desks += 1
+                    dthumb_src = week_dir / "video" / "desks" / did / "video_thumb.jpg"
+                    if (
+                        dctx["desk_video"]
+                        and dthumb_src.exists()
+                        and dthumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES
+                    ):
+                        dthumb_dst = out_dir / w / f"video_thumb_{did}.jpg"
+                        shutil.copy2(dthumb_src, dthumb_dst)
+                        written.append(dthumb_dst)
+        except Exception:
+            if w == latest:
+                raise
+            logger.exception("Skipping %s: it could not be rendered", w)
+            shutil.rmtree(out_dir / w, ignore_errors=True)
+            written = [p for p in written if (out_dir / w) not in p.parents]
+            skipped.append(w)
 
     if emitted_desks > 0:
         written.extend(_copy_public_fonts(reports, out_dir))
 
-    idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir, weeks)
+    idx_tpl, idx_weeks = _index_template_and_weeks(reports, template_dir, [w for w in weeks if w not in skipped])
     idx_dest = out_dir / "index.html"
     idx_dest.write_text(idx_tpl.render(weeks=idx_weeks, href="{w}/dashboard.html"), encoding="utf-8")
     written.append(idx_dest)
 
     robots = out_dir / "robots.txt"
-    robots.write_text("User-agent: *\nDisallow: /\n", encoding="utf-8")
+    robots.write_text("User-agent: *\nAllow: /\n", encoding="utf-8")
     written.append(robots)
 
     vercel_cfg = out_dir / "vercel.json"
@@ -1666,7 +1684,10 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
         "headers": [
             {
                 "source": "/(.*)",
-                "headers": [{"key": "X-Content-Type-Options", "value": "nosniff"}],
+                "headers": [
+                    {"key": "X-Content-Type-Options", "value": "nosniff"},
+                    {"key": "X-Robots-Tag", "value": "noindex"},
+                ],
             },
         ],
     }, indent=2) + "\n", encoding="utf-8")

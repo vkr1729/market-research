@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import math
+
 
 def _f(v, fmt="{:+.2f}", none="–"):
-    return none if v is None else fmt.format(v)
+    if v is None or (isinstance(v, float) and not math.isfinite(v)):
+        return none
+    return fmt.format(v)
 
 
 def chg(v, unit):
@@ -85,24 +89,25 @@ def facts_text(s: dict) -> str:
     if s.get("macro"):
         out.append("## Macro pulse (FRED)")
         for m in s["macro"]:
-            dg = m.get("digits", 1)
-            out.append(f"- {m['label']}: {m['last']:.{dg}f} ({m['period']}), prior {m['prev']:.{dg}f}, 12-print avg {m['avg_12']:.{dg}f}")
+            dg = 1 if m.get("digits") is None else int(m["digits"])
+            fm = f"{{:.{dg}f}}"
+            out.append(f"- {m['label']}: {_f(m.get('last'), fm)} ({m['period']}), prior {_f(m.get('prev'), fm)}, 12-print avg {_f(m.get('avg_12'), fm)}")
         out.append("")
     if s.get("positioning"):
         out.append("## Positioning (CFTC)")
         for p in s["positioning"]:
             extra = []
-            if p.get("chg_4w_pct_oi") is not None:
-                extra.append(f"4w {p['chg_4w_pct_oi']:+.1f} pts")
-            if p.get("z_3y") is not None:
-                extra.append(f"z3y {p['z_3y']:+.2f}")
+            if _f(p.get("chg_4w_pct_oi")) != "–":
+                extra.append(f"4w {_f(p.get('chg_4w_pct_oi'), '{:+.1f}')} pts")
+            if _f(p.get("z_3y")) != "–":
+                extra.append(f"z3y {_f(p.get('z_3y'), '{:+.2f}')}")
             if p.get("quadrant"):
                 pu = "bp" if p.get("price_unit") == "yield" else "%"
-                px = f" ({p['price_chg_4w']:+.1f}{pu})" if p.get("price_chg_4w") is not None else ""
+                px = f" ({_f(p.get('price_chg_4w'), '{:+.1f}')}{pu})" if _f(p.get("price_chg_4w")) != "–" else ""
                 extra.append(f"{p['quadrant']}{px}")
             ext_s = (" | " + ", ".join(extra)) if extra else ""
-            out.append(f"- {p['label']}: {p['net_pct_oi']:+.1f}% of OI ({p['chg_1w_pct_oi']:+.1f} pts w/w), "
-                       f"3y pctile {p['pctile_3y']:.0f}, as of {p['date']}{ext_s}")
+            out.append(f"- {p['label']}: {_f(p.get('net_pct_oi'), '{:+.1f}')}% of OI ({_f(p.get('chg_1w_pct_oi'), '{:+.1f}')} pts w/w), "
+                       f"3y pctile {_f(p.get('pctile_3y'), '{:.0f}')}, as of {p['date']}{ext_s}")
         out.append("")
     liq = s.get("liquidity")
     if isinstance(liq, dict):

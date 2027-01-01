@@ -50,7 +50,7 @@ The dashboard visuals (WoW State-Change Ledger, Cross-Asset State Matrix, Contra
    - WoW State-Change Ledger, Contradictions, Universe z-score distribution;
    - instruments, Regime signals/flips, Vol/VRP (`RV20`, `VIX/VIX3M`, `MOVE`, `VVIX`), Correlation breaks (Fisher *z*);
    - Liquidity & Funding (`SOFR − IORB`, `SRF`, `Reserves / GDP`, `WALCL − WDTGAL − WLRRAL`, `SOFR p99 − p1`, `SOFR − TGCR`), Fed path, Macro pulse;
-   - Breadth internals (`% > 50d/200d`, dispersion, `52w Hi − Lo`), RRG trails, CFTC `Δ4w × Price` quadrants;
+   - Breadth internals (`% > 50d/200d`, dispersion, `52w Hi − Lo`), RRG trails, CFTC long/short flow labels (constant OI);
    - Gold `Δ26w` attribution (`Intercept + β·Δln(DXY) + β·Δreal10 + Residual`), watch-list results, day-by-day moves.
 2. Read last week's `reports/{PREV_WEEK}/narrative.md`, `watch.json`, and `threads.json` (if present) to maintain continuity.
 3. **Research.** Run 25–60 web searches and open key primary/top-tier articles covering:
@@ -75,7 +75,7 @@ The dashboard visuals (WoW State-Change Ledger, Cross-Asset State Matrix, Contra
 ## Macro & the Fed           Data, Fed path shift, curve twist (Δ1W/Δ1M), OAS/credit tiers, liquidity & funding
                              (SOFR−IORB ex-turn, SRF, Reserves/GDP, p99−p1 dispersion) when material/flipped
 ## Regime: what changed      Flip sequencing (cascade), Vol/VRP & MOVE, Fisher-z corr breaks, and Steel-Man Bear
-## Equities                  Indices, breadth internals (% > 50d/200d, dispersion, 52w Hi−Lo), CFTC quadrant flows
+## Equities                  Indices, breadth internals (% > 50d/200d, dispersion, 52w Hi−Lo), CFTC long/short flows
 ## Top tech stocks           Full bullets ONLY for names with a real catalyst/move; one "Others:" line
 ## Sectors at an inflection  RRG trail velocity, coiled/breaking setups, trigger levels, leadership Read.
 ## Gold, miners & metals     Real yields, GDX β & ratio, CFTC Δ×Price phase, Gold Δ26w attribution residual

@@ -98,13 +98,13 @@ def fed_path(fut: pd.DataFrame, effr: float, asof: pd.Timestamp) -> dict:
 
 
 # ---------------- Positioning ----------------
-def _cot_quadrant(dpos: float, dp: float, inverse: bool = False) -> str | None:
-    if not (math.isfinite(dpos) and math.isfinite(dp)):
+def _cot_flow(d_long: float, d_short: float) -> str | None:
+    """Name the side that drove the change in net position."""
+    if not (math.isfinite(d_long) and math.isfinite(d_short)):
         return None
-    eff_dp = -dp if inverse else dp
-    if dpos >= 0:
-        return "Fresh longs" if eff_dp >= 0 else "Short covering"
-    return "Fresh shorts" if eff_dp < 0 else "Long liquidation"
+    if d_long - d_short >= 0:
+        return "Fresh longs" if d_long >= -d_short else "Short covering"
+    return "Fresh shorts" if d_short >= -d_long else "Long liquidation"
 
 
 def positioning(
@@ -129,12 +129,23 @@ def positioning(
         cur = float(df["net_pct_oi"].iloc[-1])
         sd = float(hist["net_pct_oi"].std(ddof=1)) if len(hist) > 1 else math.nan
         z_3y = (cur - float(hist["net_pct_oi"].mean())) / sd if (math.isfinite(sd) and sd > 0) else math.nan
-        chg_4w = float(cur - df["net_pct_oi"].iloc[-5]) if len(df) >= 5 else math.nan
+        idx_1w = int(df.index.get_indexer([df.index[-1] - pd.Timedelta(days=7)], method="nearest")[0])
+        idx_4w = int(df.index.get_indexer([df.index[-1] - pd.Timedelta(days=28)], method="nearest")[0])
+        last = len(df) - 1
+        oi_now = float(df["oi"].iloc[-1]) if "oi" in df else math.nan
+
+        def _delta(col: str, i: int, frame=df, last_idx=last) -> float:
+            return float(frame[col].iloc[-1] - frame[col].iloc[i]) if col in frame and i < last_idx else math.nan
+
+        def _net_chg(i: int, frame=df, last_idx=last, oi_val=oi_now) -> float:
+            return _delta("net", i, frame, last_idx) / oi_val * 100 if oi_val > 0 else math.nan
+
+        chg_4w = _net_chg(idx_4w)
         is_inverse = key in INVERSE_PRICE_COT
         row = {
             "key": key, "label": spec["label"], "date": df.index[-1].strftime("%Y-%m-%d"),
             "net": float(df["net"].iloc[-1]), "net_pct_oi": cur,
-            "chg_1w_pct_oi": float(cur - df["net_pct_oi"].iloc[-2]),
+            "chg_1w_pct_oi": _net_chg(idx_1w),
             "chg_4w_pct_oi": chg_4w,
             "z_3y": z_3y,
             "pctile_3y": float((hist["net_pct_oi"] <= cur).mean() * 100),
@@ -150,12 +161,12 @@ def positioning(
                 unit = "yield" if price_key in YIELD_KEYS else "price"
                 dt_now = df.index[-1]
                 p_now, _ = value_on_or_before(px, dt_now)
-                p_4w, _ = value_on_or_before(px, dt_now - pd.Timedelta(weeks=4))
+                p_4w, _ = value_on_or_before(px, df.index[idx_4w])
                 dp_4w = change(p_now, p_4w, unit)
                 row["price_key"] = price_key
                 row["price_unit"] = unit
                 row["price_chg_4w"] = dp_4w
-                row["quadrant"] = _cot_quadrant(chg_4w, dp_4w, inverse=is_inverse)
+                row["quadrant"] = _cot_flow(_delta("long", idx_4w), _delta("short", idx_4w))
                 tail_dates = list(df.index[df.index > dt_now - pd.DateOffset(weeks=52)])
                 sampled = tail_dates[::4]
                 if tail_dates and (not sampled or sampled[-1] != tail_dates[-1]):
@@ -956,7 +967,7 @@ def wow_ledger(snapshot: dict, prev_snapshot: dict | None) -> list[dict]:
                 cname,
                 f"{vp:+.1f}% OI" if vp is not None else "–",
                 f"{vc:+.1f}% OI" if vc is not None else "–",
-                f"{vc - vp:+.1f} pts" if (vc is not None and vp is not None) else "–",
+                f"{cc['chg_1w_pct_oi']:+.1f} pts (const. OI)" if _safe_float(cc.get("chg_1w_pct_oi")) is not None else "–",
                 cc.get("quadrant") or "",
             ))
     return rows

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import calendar
 import json
 import os
 from datetime import date, timedelta
@@ -42,6 +41,8 @@ def upcoming_turn_dates(asof_str: str, *, business_days: int = 10) -> list[dict[
     """Return deterministic month/quarter/year-end turn dates within the next `business_days` weekdays."""
     if not asof_str:
         return []
+    from ..us_calendar import month_turn_bdays
+
     cur = date.fromisoformat(asof_str[:10])
     out: list[dict[str, str]] = []
     seen_bd = 0
@@ -50,11 +51,7 @@ def upcoming_turn_dates(asof_str: str, *, business_days: int = 10) -> list[dict[
         if cur.weekday() >= 5:
             continue
         seen_bd += 1
-        last_dom = calendar.monthrange(cur.year, cur.month)[1]
-        # Last calendar day (if weekday) or final Friday when month-end falls on weekend.
-        last_dt = date(cur.year, cur.month, last_dom)
-        while last_dt.weekday() >= 5:
-            last_dt -= timedelta(days=1)
+        _, last_dt = month_turn_bdays(cur.year, cur.month)
         if cur == last_dt:
             if cur.month == 12:
                 kind = "year-end turn"

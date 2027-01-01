@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import io
 import json
+import logging
 import os
 import re
 import tempfile
@@ -23,6 +24,7 @@ NYFED_SOFR_SEARCH_URL = "https://markets.newyorkfed.org/api/rates/secured/sofr/s
 NYFED_TGCR_SEARCH_URL = "https://markets.newyorkfed.org/api/rates/secured/tgcr/search.json"
 NYFED_MAX_BYTES = 10_000_000
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+logger = logging.getLogger(__name__)
 TREASURY_URL = (
     "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
     "daily-treasury-rates.csv/{year}/all?type={kind}&field_tdr_date_value={year}&page&_format=csv"
@@ -102,15 +104,18 @@ def fetch_yahoo(instruments: list[Instrument], start: pd.Timestamp, end: pd.Time
     symbols = {i.symbol: i.key for i in instruments if i.source == "yf"}
     if not symbols:
         return pd.DataFrame(index=pd.DatetimeIndex([]))
-    raw = _yf_download(
-        list(symbols),
-        start=start.strftime("%Y-%m-%d"),
-        end=(end + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
-        auto_adjust=True,
-        progress=False,
-        threads=True,
-    )
-    return _normalize_yf_close(raw, symbols)
+    kwargs = dict(start=start.strftime("%Y-%m-%d"), end=(end + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                  auto_adjust=True, progress=False)
+    close = _normalize_yf_close(_yf_download(list(symbols), threads=True, **kwargs), symbols)
+    missing = {s: k for s, k in symbols.items() if k not in close or close[k].isna().all()}
+    for sym, key in (missing.items() if len(missing) <= 25 else ()):  # more than that is an outage
+        try:
+            one = _normalize_yf_close(_yf_download([sym], threads=False, **kwargs), {sym: key})
+        except Exception:  # noqa: BLE001 — still missing; data_blockers() decides if that is fatal
+            continue
+        if key in one and one[key].notna().any():
+            close = close.drop(columns=key, errors="ignore").join(one[[key]], how="outer")
+    return close.reindex(columns=list(symbols.values()))
 
 
 def _session(total: int = 4, backoff: float = 1.5) -> requests.Session:
@@ -167,8 +172,17 @@ def fetch_fred(instruments: list[Instrument], start: pd.Timestamp) -> pd.DataFra
     fred_insts = [i for i in instruments if i.source == "fred"]
     if not fred_insts:
         return pd.DataFrame(index=pd.DatetimeIndex([]))
+    cols, problems = {}, []
     with _session() as session:
-        cols = {i.key: fetch_fred_series(i.symbol, start, api_key, session) for i in fred_insts}
+        for i in fred_insts:
+            try:
+                cols[i.key] = fetch_fred_series(i.symbol, start, api_key, session)
+            except (requests.RequestException, RuntimeError) as exc:
+                problems.append(f"FRED {i.symbol}: {type(exc).__name__}")  # never log the URL: it holds the key
+    if problems and len(problems) > len(fred_insts) // 4:
+        raise RuntimeError("; ".join(problems))
+    if problems:
+        logger.warning("FRED partial failures: %s", "; ".join(problems))
     return pd.DataFrame(cols)
 
 
@@ -336,7 +350,10 @@ def fetch_cot(
                 df = df.groupby(level=0).sum(min_count=1)  # preserve all-NaN rows instead of coercing to 0.0
                 oi = df[spec["oi"]].where(df[spec["oi"]] > 0)
                 net = df[spec["long"]] - df[spec["short"]]
-                out[spec["key"]] = pd.DataFrame({"net": net, "oi": oi, "net_pct_oi": net / oi * 100})
+                out[spec["key"]] = pd.DataFrame({
+                    "net": net, "oi": oi, "net_pct_oi": net / oi * 100,
+                    "long": df[spec["long"]], "short": df[spec["short"]],
+                })
             except (requests.RequestException, ValueError, KeyError) as exc:
                 msg = f"CFTC COT {spec.get('key', '?')} ({spec.get('code', '?')}): {exc}"
                 errors.append(msg)
@@ -409,7 +426,10 @@ def _is_srf_op(op: dict) -> bool:
         # Early SRF window (2021-07-28..2021-09-17) omitted releaseTime.
         return op_date < "2021-09-20"
     hour = str(rel)[:2]
-    return hour in ("08", "13", "14")
+    if hour not in ("08", "13", "14"):
+        logger.warning("Dropping NY Fed overnight repo op on %s with unexpected releaseTime %r", op_date, rel)
+        return False
+    return True
 
 
 def parse_nyfed_srf(payload: dict) -> pd.DataFrame:

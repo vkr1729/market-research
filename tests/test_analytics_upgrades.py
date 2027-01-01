@@ -183,9 +183,18 @@ def test_positioning_inverse_price_and_backward_compat():
     daily, _ = _make_daily()
     asof = daily.index[-1]
     cidx = pd.date_range("2022-01-04", "2026-12-15", freq="W-TUE")
-    # Falling net position (-6 pts over 4w)
-    cot_fall = pd.DataFrame({"net": np.linspace(10000, -5000, len(cidx)), "net_pct_oi": np.linspace(20, -10, len(cidx))}, index=cidx)
+    # Falling net position driven by fresh shorts (longs flat, shorts rising) with constant OI.
+    cot_fall = pd.DataFrame({
+        "net": np.linspace(10000, -5000, len(cidx)),
+        "oi": np.full(len(cidx), 100000.0),
+        "long": np.full(len(cidx), 50000.0),
+        "short": np.linspace(40000, 55000, len(cidx)),
+        "net_pct_oi": np.linspace(20, -10, len(cidx)),
+    }, index=cidx)
     cot_fall.iloc[-5:, cot_fall.columns.get_loc("net_pct_oi")] = [5.0, 3.0, 1.0, -0.5, -1.0]
+    cot_fall.iloc[-5:, cot_fall.columns.get_loc("net")] = [5000.0, 3000.0, 1000.0, -500.0, -1000.0]
+    cot_fall.iloc[-5:, cot_fall.columns.get_loc("long")] = [50000.0, 50000.0, 50000.0, 50000.0, 50000.0]
+    cot_fall.iloc[-5:, cot_fall.columns.get_loc("short")] = [45000.0, 47000.0, 49000.0, 50500.0, 51000.0]
     # Rising USD/JPY (+2%) => falling JPY futures => net↓ & futures price↓ => "Fresh shorts"
     span = daily.index[(daily.index >= cidx[-5]) & (daily.index <= cidx[-1])]
     daily.loc[span, "usdjpy"] = np.linspace(150.0, 153.0, len(span))

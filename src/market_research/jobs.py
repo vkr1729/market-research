@@ -43,8 +43,13 @@ JOBS = REPORTS / ".jobs"
 PROMPT = ROOT / "prompts" / "weekly_refresh.md"
 PULSE_PROMPT = ROOT / "prompts" / "pulse.md"
 STORY_FILES = ("narrative.md", "watch.json", "threads.json", "map.json", "overview.json", "desks/*.json")
-GUARDED_DIRS = ("src", "prompts", "config", "content", "scripts", "tests", "benchmarks", "forecasts", ".agents", ".claude")
+DATA_FILES = ("snapshot.json", "weekly_closes.csv")
+GUARDED_DIRS = ("src", "prompts", "config", "content", "scripts", "tests", "benchmarks", "forecasts", ".agents", ".claude",
+                "docs", "video", ".git/hooks", ".cache/verify", ".cache/liquidity")
+GUARD_SKIP_DIRS = {"__pycache__", "node_modules", "out", "public"}
 GUARDED_TOP = ("pyproject.toml", "uv.lock", "CLAUDE.md", "README.md", ".gitignore", ".env.example", ".python-version")
+GUARDED_STATE = (".cache/publish.json", ".cache/video_assets/usage_ledger.jsonl",
+                 ".cache/video_assets/youtube_playlists.json", ".git/config")
 ROOT_SKIP_ENTRIES = {".git", ".venv", ".cache", ".pytest_cache", ".ruff_cache", "reports", *GUARDED_DIRS}
 HOME = Path.home()
 
@@ -305,7 +310,7 @@ def guarded_files() -> set[Path]:
             cur = Path(cur_root)
             kept_dirs = []
             for sub in dirs:
-                if sub == "__pycache__":
+                if sub in GUARD_SKIP_DIRS:
                     continue
                 sp = cur / sub
                 if sp.is_symlink():
@@ -319,7 +324,7 @@ def guarded_files() -> set[Path]:
                 fp = cur / fn
                 if not _is_secret_env_name(fn):
                     files.add(fp)
-    for f in GUARDED_TOP:
+    for f in (*GUARDED_TOP, *GUARDED_STATE):
         tp = ROOT / f
         if tp.exists() or tp.is_symlink():
             files.add(tp)
@@ -330,7 +335,8 @@ def guarded_files() -> set[Path]:
             if entry.is_symlink() or entry.is_file():
                 files.add(entry)
     if REPORTS.exists():
-        week_guarded = (*STORY_FILES, "pulse.md", "snapshot.json", "weekly_closes.csv")
+        week_guarded = (*STORY_FILES, "pulse.md", "snapshot.json", "weekly_closes.csv",
+                        "video/*.json", "video/desks/*/*.json", "video/desks/*/svgs/*.svg")
         pulse_guarded = ("pulse.md", "map.json", "snapshot.json")
         for w in REPORTS.iterdir():
             if w.is_symlink():
@@ -685,15 +691,23 @@ def run(job_id: str) -> None:
         prev_week = metrics.iso_week_label(pd.Timestamp(asof) - pd.Timedelta(days=7))
         backup = job_dir(job_id) / "backup"
         try:
-            write_status(job_id, phase="fetching data")
-            _mr(job_id, "fetch", "--asof", asof)
             backup.mkdir(exist_ok=True)
-            for rel in _expand_story_rels(wdir, (*STORY_FILES, ".agent_notes.md")):
+            for rel in _expand_story_rels(wdir, (*STORY_FILES, ".agent_notes.md", *DATA_FILES)):
                 src_p = wdir / rel
                 if src_p.exists():
                     bak_p = backup / rel
                     bak_p.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src_p, bak_p)
+            write_status(job_id, phase="fetching data")
+            _mr(job_id, "fetch", "--asof", asof)
+            snap_file = wdir / "snapshot.json"
+            if snap_file.exists():
+                from . import check as check_mod
+
+                snap_data = json.loads(snap_file.read_text(encoding="utf-8"))
+                blockers = check_mod.data_blockers(snap_data)
+                if blockers:
+                    raise JobFailed("incomplete data after fetch: " + "; ".join(blockers))
             prompt = build_prompt(week, asof, prev_week, (REPORTS / prev_week / "narrative.md").exists())
             guard = Guard(job_id, {wdir / f for f in (*STORY_FILES, ".agent_notes.md")})
             writable = [*(wdir / f for f in ("narrative.md", "watch.json", "threads.json", "map.json", "overview.json", ".agent_notes.md")), wdir / "desks"]
@@ -754,7 +768,7 @@ def run(job_id: str) -> None:
                          url=f"/{week}/dashboard.html")
         except Exception as exc:  # noqa: BLE001
             _log(job_id, f"FAILED: {exc}")
-            restored = _restore_or_cleanup(wdir, backup, (*STORY_FILES, ".agent_notes.md"), job_dir(job_id))
+            restored = _restore_or_cleanup(wdir, backup, (*STORY_FILES, ".agent_notes.md", *DATA_FILES), job_dir(job_id))
             if restored:
                 try:
                     _mr(job_id, "render", "--asof", asof, check=False)

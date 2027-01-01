@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .metrics import change, to_jsonable, value_on_or_before
+from .us_calendar import is_bond_market_holiday, month_turn_bdays
 
 TRAIN_START = pd.Timestamp("2010-01-01")
 TRAIN_END = pd.Timestamp("2021-12-31")
@@ -28,74 +29,11 @@ NET_LIQ_FALLBACK_BAND_B = 150.0
 
 
 # ---------------- calendar & release-lag gates ----------------
-def _observed(d: date) -> date:
-    if d.weekday() == 5:
-        return d - timedelta(days=1)
-    if d.weekday() == 6:
-        return d + timedelta(days=1)
-    return d
-
-
-def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
-    first = date(year, month, 1)
-    offset = (weekday - first.weekday()) % 7
-    return first + timedelta(days=offset + 7 * (n - 1))
-
-
-def _easter_sunday(year: int) -> date:
-    a = year % 19
-    b, c = divmod(year, 100)
-    d, e = divmod(b, 4)
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = divmod(c, 4)
-    ell = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * ell) // 451
-    month, day = divmod(h + ell - 7 * m + 114, 31)
-    return date(year, month, day + 1)
-
-
-def is_bond_market_holiday(ts: pd.Timestamp) -> bool:
-    """US Treasury/repo desk closures (US equity holidays + Columbus & Veterans Day)."""
-    d = ts.date() if isinstance(ts, pd.Timestamp) else ts
-    y = d.year
-    last_may = _nth_weekday(y, 5, 0, 5)
-    memorial = last_may if last_may.month == 5 else _nth_weekday(y, 5, 0, 4)
-    holidays = {
-        _observed(date(y, 1, 1)),
-        _nth_weekday(y, 1, 0, 3),  # MLK Day
-        _nth_weekday(y, 2, 0, 3),  # Presidents' Day
-        _easter_sunday(y) - timedelta(days=2),  # Good Friday
-        memorial,
-        _observed(date(y, 6, 19)) if y >= 2021 else date(y, 12, 25),
-        _observed(date(y, 7, 4)),
-        _nth_weekday(y, 9, 0, 1),  # Labor Day
-        _nth_weekday(y, 10, 0, 2),  # Columbus Day (bond desk closed)
-        _observed(date(y, 11, 11)),  # Veterans Day (bond desk closed)
-        _nth_weekday(y, 11, 3, 4),  # Thanksgiving
-        _observed(date(y, 12, 25)),
-    }
-    return d in holidays
+_month_turn_bdays = month_turn_bdays
 
 
 def _is_bond_bday(d: date) -> bool:
-    return d.weekday() < 5 and not is_bond_market_holiday(pd.Timestamp(d))
-
-
-def _month_turn_bdays(year: int, month: int) -> tuple[date, date]:
-    start = date(year, month, 1)
-    if month == 12:
-        end = date(year, 12, 31)
-    else:
-        end = date(year, month + 1, 1) - timedelta(days=1)
-    first = start
-    while not _is_bond_bday(first):
-        first += timedelta(days=1)
-    last = end
-    while not _is_bond_bday(last):
-        last -= timedelta(days=1)
-    return first, last
+    return d.weekday() < 5 and not is_bond_market_holiday(d)
 
 
 def _tax_bday(year: int, month: int) -> date:

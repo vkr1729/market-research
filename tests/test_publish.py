@@ -372,7 +372,7 @@ def test_auto_weekly_skips_when_already_published(tmp_path, monkeypatch):
     (reports / "2026-W49").mkdir(parents=True)
     (reports / "2026-W49" / "narrative.md").write_text("# Story")
     state = tmp_path / "publish.json"
-    state.write_text(json.dumps({"latest_week": "2026-W49", "url": "https://example.vercel.app"}))
+    state.write_text(json.dumps({"latest_week": "2026-W49", "emailed_week": "2026-W49", "url": "https://example.vercel.app"}))
 
     res = publish.auto_weekly(
         asof=pd.Timestamp("2026-12-04"),
@@ -507,10 +507,10 @@ def test_lagged_us_closes_flags_missing_last_bar_only(tmp_path, monkeypatch):
 
 
 def test_lagged_us_closes_empty_when_index_has_no_session(tmp_path, monkeypatch):
-    frame = _closes({"spx": "2026-12-10", "spy": "2026-12-09", "gld": "2026-12-10",
-                     "xlk": "2026-12-10", "dead": "2026-12-10"})
+    idx = pd.bdate_range("2026-12-15", "2026-12-24")
+    frame = pd.DataFrame({k: 1.0 for k in ("spx", "spy", "gld", "xlk", "dead")}, index=idx)
     monkeypatch.setattr(publish.sources, "fetch_yahoo", lambda *a: frame)
-    assert publish.lagged_us_closes(pd.Timestamp("2026-12-11"), universe=_universe(tmp_path)) == []
+    assert publish.lagged_us_closes(pd.Timestamp("2026-12-25"), universe=_universe(tmp_path)) == []
 
 
 def test_wait_for_fresh_closes_retries_then_passes(monkeypatch):
@@ -649,7 +649,7 @@ def test_published_video_local_vs_public_thumb_copy_and_email_link(tmp_path, mon
     (vdir / "published.json").write_text(json.dumps({
         "video_id": "dQw4w9WgXcQ",
         "title": "W48 Macro Briefing",
-        "privacy_actual": "unlisted",
+        "privacy_actual": "public",
     }), encoding="utf-8")
     thumb_bytes = b"\xff\xd8\xff\xe0" + b"x" * 256
     (vdir / "video_thumb.jpg").write_bytes(thumb_bytes)
@@ -1112,12 +1112,12 @@ def test_desk_edition_render_public_fonts_thumbs_and_unlisted_gate(tmp_path, cap
     assert "forecasts.html" not in local_desk
     assert 'id="yt-facade"' in local_desk
 
-    # Public render gates unlisted desk video while keeping legacy weekly thumb, copies fonts, strips leaks.
+    # Public render gates unlisted desk AND weekly videos (L9), copies fonts, strips leaks.
     out_unlisted = tmp_path / "site_unlisted"
     written_pub, latest = render.render_public_site(reports, TEMPLATES, out_unlisted, ROOT / "content" / "playbook.md")
     assert latest == "2026-W48"
     assert (out_unlisted / "fonts" / "Lato-Regular.woff2").exists()
-    assert (out_unlisted / "2026-W48" / "video_thumb.jpg").exists()
+    assert not (out_unlisted / "2026-W48" / "video_thumb.jpg").exists()
     assert not (out_unlisted / "2026-W48" / "video_thumb_liquidity.jpg").exists()
     assert not (out_unlisted / "2026-W48" / "evil.html").exists()
     pub_desk = (out_unlisted / "2026-W48" / "liquidity.html").read_text(encoding="utf-8")
@@ -1445,7 +1445,8 @@ def test_desk_prev_week_fallback_and_email_desk_editions(tmp_path, sample_w48):
 
     render.render_week(w49, TEMPLATES, ROOT / "content" / "playbook.md")
     desk49 = (w49 / "liquidity.html").read_text(encoding="utf-8")
-    assert 'href="../2026-W48/dashboard.html#macro"' in desk49
+    assert 'href="../2026-W48/dashboard.html"' in desk49
+    assert "#macro" not in desk49
     assert "../2026-W48/liquidity.html" not in desk49
 
     plain, html_body = publish._build_email_bodies(
