@@ -181,8 +181,8 @@ def test_vertex_pool_fail_closed_env_and_monthly_failover(tmp_path: Path):
         cache=vconfig.CacheConfig(),
         youtube=vconfig.YouTubeConfig(),
         gcp_profiles=(
-            vconfig.GcpProfile("acct2", "proj2", "proj2", "SGD", 12.91, 8.0, "unused", enabled=True),
-            vconfig.GcpProfile("acct1", "proj1", "proj1", "INR", 925.0, 800.0, "unused", enabled=True),
+            vconfig.GcpProfile("acct2", "proj2", "proj2", "SGD", 12.91, 8.0, "unused", enabled=True, stop_at_limit=True),
+            vconfig.GcpProfile("acct1", "proj1", "proj1", "INR", 925.0, 800.0, "unused", enabled=True, stop_at_limit=True),
         ),
     )
     ledger = tmp_path / "usage_ledger.jsonl"
@@ -257,8 +257,8 @@ def test_vertex_pool_sgd_to_inr_cost_conversion_and_ledger_hygiene(tmp_path: Pat
         cache=vconfig.CacheConfig(),
         youtube=vconfig.YouTubeConfig(),
         gcp_profiles=(
-            vconfig.GcpProfile("acct2_sg", "proj2", "proj2", "SGD", 12.91, 8.0, "unused", enabled=True),
-            vconfig.GcpProfile("acct1_in", "proj1", "proj1", "INR", 925.0, 800.0, "unused", enabled=True),
+            vconfig.GcpProfile("acct2_sg", "proj2", "proj2", "SGD", 12.91, 8.0, "unused", enabled=True, stop_at_limit=True),
+            vconfig.GcpProfile("acct1_in", "proj1", "proj1", "INR", 925.0, 800.0, "unused", enabled=True, stop_at_limit=True),
         ),
     )
     ledger = tmp_path / "usage_ledger.jsonl"
@@ -781,7 +781,7 @@ def test_compliance_bans_extended_and_desk_json_compliance():
 
 
 def test_gcp_reservation_prevents_parallel_overrun_and_releases_on_error(tmp_path: Path):
-    profile = vconfig.GcpProfile("acct2_sg", "p2", "p2", "SGD", 12.91, 8.0, "unused", enabled=True)
+    profile = vconfig.GcpProfile("acct2_sg", "p2", "p2", "SGD", 12.91, 8.0, "unused", enabled=True, stop_at_limit=True)
     ledger = tmp_path / "usage_ledger.jsonl"
 
     rid1, spent1 = gcp.reserve_usage(

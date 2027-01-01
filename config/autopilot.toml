@@ -14,4 +14,9 @@ max_takes = 3              # a line is never bought more often than this, whatev
 default_plate = "atrium_dawn"
 
 [video.plates]             # opening clips that already exist on disk; the autopilot never buys new ones
-# liquidity = "atrium_dawn"
+equities = "equities_hall"
+rates = "rates_treasury"
+credit-vol = "credit_bridge"
+liquidity = "atrium_dawn"
+gold-metals = "gold_vault"
+global-macro = "global_globe"

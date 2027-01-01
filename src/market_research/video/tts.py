@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -45,6 +46,7 @@ def line_cache_key(
     *,
     atempo: float = 1.0,
     language_code: str = "",
+    take: int = 1,
 ) -> str:
     payload: list[Any] = [model, voice, style, spoken_text, hints_hash]
     tempo = _validate_atempo(atempo)
@@ -53,8 +55,20 @@ def line_cache_key(
     lang = language_code.strip()
     if lang:
         payload.append(f"lang={lang}")
+    if hints_hash != _hints_hash({}):
+        payload.append("hints=spoken")  # older files were made without the hints, so do not reuse them
+    if take > 1:
+        payload.append(f"take={take}")
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _apply_hints(text: str, hints: dict[str, str]) -> str:
+    if not hints:
+        return text
+    keys = sorted(hints, key=len, reverse=True)
+    rx = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(map(re.escape, keys)) + r")(?![A-Za-z0-9])")
+    return rx.sub(lambda m: hints[m.group(0)], text)
 
 
 def estimate_tts_cost_usd(spoken_text: str) -> float:
@@ -280,6 +294,7 @@ def _synthesize_turn_with_usage(
     pronounce_overrides: dict[str, str] | None = None,
     before_miss: Any = None,
     atempo: float = 1.0,
+    take: int = 1,
 ) -> tuple[Path, float, bool, dict[str, int] | None]:
     tempo = _validate_atempo(atempo)
     voice, style = _resolve_voice_and_style(cfg, speaker)
@@ -290,7 +305,7 @@ def _synthesize_turn_with_usage(
         else cfg.episode.pronounce_hints
     )
     h_hints = _hints_hash(hints)
-    key = line_cache_key(cfg.models.tts, voice, style, spoken_text, h_hints, atempo=tempo, language_code=lang)
+    key = line_cache_key(cfg.models.tts, voice, style, spoken_text, h_hints, atempo=tempo, language_code=lang, take=take)
     cdir = cache_dir if cache_dir is not None else (ROOT / cfg.cache.tts_cache_dir)
     out_wav = cdir / f"{key}.wav"
     cached_dur = _is_valid_cached_wav(out_wav, cfg.episode.sample_rate)
@@ -306,7 +321,7 @@ def _synthesize_turn_with_usage(
 
     def _call(client: Any, _profile: Any) -> tuple[bytes, dict[str, int] | None]:
         return _synth_one_vertex(
-            client, cfg.models.tts, voice, style, spoken_text, speaker=speaker, language_code=lang
+            client, cfg.models.tts, voice, style, _apply_hints(spoken_text, hints), speaker=speaker, language_code=lang
         )
 
     meta: dict[str, Any] = {"speaker": speaker, "voice": voice, "chars": len(spoken_text), "has_style": bool(style)}
@@ -354,6 +369,18 @@ def synthesize_script_turns(
     week = str(script.get("week", ""))
     lines_dir = out_dir / "lines"
     lines_dir.mkdir(parents=True, exist_ok=True)
+    takes_path = out_dir / "takes.json"
+    takes_map: dict[str, int] = {}
+    if takes_path.is_file():
+        try:
+            raw_takes = json.loads(takes_path.read_text(encoding="utf-8"))
+            if isinstance(raw_takes, dict):
+                from ..spend import MAX_TAKES
+                for k, v in raw_takes.items():
+                    if isinstance(v, int) and v >= 1:
+                        takes_map[str(k)] = min(v, MAX_TAKES)
+        except (OSError, json.JSONDecodeError):
+            pass
     manifest: list[dict[str, Any]] = []
     usage_totals: dict[str, int] = {}
     hits = 0
@@ -384,6 +411,7 @@ def synthesize_script_turns(
                 merged_overrides = None
                 if beat_overrides or turn_overrides:
                     merged_overrides = {**(beat_overrides or {}), **(turn_overrides or {})}
+                take_num = takes_map.get(f"{bid}:t{ti}", 1)
                 cached_wav, dur_s, is_hit, usage_meta = _synthesize_turn_with_usage(
                     active_pool,
                     cfg,
@@ -393,6 +421,7 @@ def synthesize_script_turns(
                     pronounce_overrides=merged_overrides,
                     before_miss=_guard_miss,
                     atempo=eff_atempo,
+                    take=take_num,
                 )
                 if is_hit:
                     hits += 1
@@ -419,6 +448,7 @@ def synthesize_script_turns(
                     "display_text": display_text,
                     "spoken_text": spoken_text,
                     "wav": local_wav.name,
+                    "take": take_num,
                     "duration_s": round(dur_s, 6),
                     "gap_after_ms": gap_ms,
                     "usage_metadata": usage_meta,

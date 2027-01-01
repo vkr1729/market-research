@@ -679,7 +679,7 @@ class Work:
         if step in ("upload", "playlist", "republish"):
             if self.shadow:
                 return {"shadow": True, "step": step}
-            raise StageError(f"{step} live execution is wired in Phase 7")
+            return _run_publish_step(self, step, desk)
 
         if step in ("voice", "frames", "film"):
             if self.shadow:
@@ -690,9 +690,281 @@ class Work:
                     elif not p.exists():
                         p.write_bytes(b"shadow")
                 return {"shadow": True, "step": step, "desk": desk}
-            raise StageError(f"{step} live execution is wired in Phase 7")
+            return _run_media_step(self, step, desk)
 
         raise StageError(f"unknown stage step: {step!r}")
+
+
+def _plate_for_desk(cfg: dict[str, Any], desk: str) -> str:
+    plates = (cfg.get("video") or {}).get("plates") or {}
+    default_plate = str((cfg.get("video") or {}).get("default_plate") or "atrium_dawn")
+    want = str(plates.get(desk) or default_plate)
+    veo_dir = ROOT / "video" / "public" / "veo"
+    if (veo_dir / f"{want}.mp4").is_file():
+        return want
+    return default_plate
+
+
+def _midnight_pt_plus_15(now_dt: datetime) -> datetime:
+    from zoneinfo import ZoneInfo
+    pt = ZoneInfo("America/Los_Angeles")
+    local = now_dt.astimezone(pt)
+    nxt = (local + timedelta(days=1)).replace(hour=0, minute=15, second=0, microsecond=0)
+    return nxt.astimezone(timezone.utc)
+
+
+def _check_blank_frame(png_path: Path) -> bool:
+    """Return True if frame looks solid/blank (low luminance variance)."""
+    from PIL import Image, ImageStat
+    with Image.open(png_path) as img:
+        stat = ImageStat.Stat(img.convert("L"))
+        return float(stat.stddev[0]) < 2.0
+
+
+def _check_film(mp4_path: Path, expected_dur_s: float | None = None, *, runner: Any = None) -> list[str]:
+    """Validate final MP4 length, 1920x1080, loudness within ±1 LU of -14, and no long black/freeze stretch."""
+    import re
+    run = runner or subprocess.run
+    errs: list[str] = []
+    probe = run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height,duration", "-of", "json", str(mp4_path)],
+        capture_output=True, text=True, check=False,
+    )
+    if probe.returncode != 0:
+        return [f"ffprobe failed: {(probe.stderr or probe.stdout)[-300:]}"]
+    try:
+        stream = (json.loads(probe.stdout).get("streams") or [{}])[0]
+    except json.JSONDecodeError:
+        return ["ffprobe returned invalid JSON"]
+    w, h = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    if (w, h) != (1920, 1080):
+        errs.append(f"resolution {w}x{h} != 1920x1080")
+    dur = float(stream.get("duration") or 0.0)
+    if dur <= 0:
+        errs.append("duration <= 0")
+    elif expected_dur_s is not None and abs(dur - expected_dur_s) > 0.5:
+        errs.append(f"duration {dur:.2f}s differs from expected {expected_dur_s:.2f}s")
+    qa = run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(mp4_path),
+         "-vf", "blackdetect=d=3:pix_th=0.10,freezedetect=n=-60dB:d=8",
+         "-af", "ebur128=peak=true", "-f", "null", "-"],
+        capture_output=True, text=True, check=False,
+    )
+    log = (qa.stderr or "") + "\n" + (qa.stdout or "")
+    if "black_duration:" in log:
+        errs.append("long black stretch detected")
+    if "freeze_duration:" in log:
+        errs.append("long frozen stretch detected")
+    m = re.findall(r"\bI:\s*(-?\d+(?:\.\d+)?)\s*LUFS", log)
+    if m:
+        lufs = float(m[-1])
+        if abs(lufs - (-14.0)) > 1.0:
+            errs.append(f"loudness {lufs:.1f} LUFS outside -14±1 LU")
+    return errs
+
+
+def _run_retakes(work: Work, desk: str, max_takes: int) -> dict[str, Any]:
+    """Check `asr_qa.json` lines; buy retakes up to `max_takes`, keeping the best take per line in `takes.json`."""
+    from . import voice_check
+
+    dv = work.wdir / "video" / "desks" / desk
+    qa_path = dv / "asr_qa.json"
+    takes_path = dv / "takes.json"
+    best: dict[str, tuple[tuple[int, float], int]] = {}
+    cur_takes: dict[str, int] = {}
+
+    def _score_key(line: dict[str, Any]) -> tuple[int, float]:
+        return (0 if voice_check.needs_retake(line) else 1, float(line.get("match") or 0.0))
+
+    for attempt in range(1, max_takes + 1):
+        res = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--audio-only"], timeout_s=1800)
+        if res.returncode != 0:
+            raise StageError((res.stdout + res.stderr)[-1200:])
+        if not qa_path.is_file():
+            break
+        qa = json.loads(qa_path.read_text(encoding="utf-8"))
+        lines = [ln for ln in (qa.get("lines") or []) if isinstance(ln, dict)]
+        need_more: list[str] = []
+        for ln in lines:
+            lk = f"{ln.get('beat_id')}:t{ln.get('turn_index')}"
+            sk = _score_key(ln)
+            used_take = cur_takes.get(lk, 1)
+            if lk not in best or sk > best[lk][0]:
+                best[lk] = (sk, used_take)
+            if voice_check.needs_retake(ln) and attempt < max_takes:
+                cur_takes[lk] = attempt + 1
+                need_more.append(lk)
+        if not need_more:
+            break
+        atomic_json(takes_path, cur_takes)
+
+    if best:
+        atomic_json(takes_path, {k: v[1] for k, v in sorted(best.items())})
+    return {"checked": len(best), "retakes": max(cur_takes.values(), default=1) - 1}
+
+
+def _run_media_step(work: Work, step: str, desk: str | None) -> dict[str, Any]:
+    if not desk:
+        raise StageError(f"{step} requires a desk")
+    dv = work.wdir / "video" / "desks" / desk
+    if step == "voice":
+        from .video import config as vcfg, gcp
+        v_cfg = vcfg.load_video_config()
+        ledger = gcp.resolve_ledger_path(v_cfg.cache.ledger_path)
+        for issue in gcp.check_ledger_health(ledger):
+            _send_alert(f"ledger:{work.week}:{issue.split(':', 1)[0]}", "Usage ledger warning", issue,
+                        job_dir=work.job_dir, shadow=work.shadow)
+        max_takes = int(work.cfg["video"].get("max_takes") or 3)
+        info = _run_retakes(work, desk, max_takes)
+        return info
+    if step == "frames":
+        sb_path = dv / "storyboard.json"
+        tl_path = dv / "timeline.json"
+        if not (sb_path.is_file() and tl_path.is_file()):
+            raise StageError(f"{desk}: missing storyboard.json or timeline.json for frames")
+        from PIL import Image
+        sb = json.loads(sb_path.read_text(encoding="utf-8"))
+        tl = json.loads(tl_path.read_text(encoding="utf-8"))
+        scenes = [sc for sc in (sb.get("scenes") or []) if isinstance(sc, dict)]
+        total_frames = max(1, int(tl.get("duration_in_frames") or 1))
+        stills_dir = dv / "stills"
+        stills_dir.mkdir(parents=True, exist_ok=True)
+        def _render_sheet() -> tuple[Path, list[str]]:
+            imgs: list[Path] = []
+            blanks: list[str] = []
+            n = max(1, len(scenes))
+            for idx, sc in enumerate(scenes):
+                mid_f = min(total_frames - 1, int((idx + 0.5) / n * total_frames))
+                end_f = min(total_frames - 1, max(mid_f, int((idx + 0.95) / n * total_frames)))
+                for tag, frame in (("mid", mid_f), ("end", end_f)):
+                    out_png = stills_dir / f"{sc.get('id', idx)}_{tag}.png"
+                    cmd = ["npx", "remotion", "still", "src/index.ts", "DeskStoryboard", str(out_png),
+                           f"--props=out/desks/{desk}/props.json", f"--frame={frame}"]
+                    cp = subprocess.run(cmd, cwd=ROOT / "video", capture_output=True, text=True, timeout=180)
+                    if cp.returncode != 0 or not out_png.is_file():
+                        raise StageError(f"remotion still failed for {sc.get('id')}_{tag}: {cp.stderr[-400:]}")
+                    if _check_blank_frame(out_png):
+                        blanks.append(out_png.name)
+                    imgs.append(out_png)
+            thumbs = [Image.open(p).resize((320, 180)) for p in imgs]
+            cols = 4
+            rows = (len(thumbs) + cols - 1) // cols
+            sheet = Image.new("RGB", (cols * 320, max(1, rows) * 180), (248, 249, 250))
+            for i, im in enumerate(thumbs):
+                sheet.paste(im, ((i % cols) * 320, (i // cols) * 180))
+            sheet_path = stills_dir / "contact_sheet.png"
+            sheet.save(sheet_path)
+            return sheet_path, blanks
+        sheet_path, blanks = _render_sheet()
+        if blanks:
+            raise StageError(f"{desk}: blank frames detected: {', '.join(blanks)}")
+        f_prompt_path = PROMPTS / "frame_review.md"
+        if f_prompt_path.is_file():
+            tmpl = f_prompt_path.read_text(encoding="utf-8")
+            prompt = tmpl.replace("{DESK}", desk).replace("{WEEK}", work.week).replace("{SHEET}", str(sheet_path))
+            res = work.ctx.agent(prompt, label=f"{desk}:frames", writable=[], model=work.cfg["models"].get("reviewer") or None)
+            work.ctx.note(f"{desk}:frames", res)
+            if not res.ok:
+                # At most one storyboard-only fix; narration is already paid for and untouched.
+                fix_res = work.ctx.agent(
+                    f"Fix layout issues only in `reports/{work.week}/video/desks/{desk}/storyboard.json`. Do not change narration or desk text.",
+                    label=f"{desk}:frames_fix", writable=[sb_path], model=work.cfg["models"].get("writer") or None,
+                )
+                work.ctx.note(f"{desk}:frames_fix", fix_res)
+                if not fix_res.ok:
+                    raise StageError(f"{desk}: frame fix failed: {fix_res.reason}")
+                sheet_path, blanks = _render_sheet()
+                if blanks:
+                    raise StageError(f"{desk}: blank frames after fix: {', '.join(blanks)}")
+        atomic_json(dv / "frames.json", {"ok": True, "sheet": str(sheet_path), "scenes": len(scenes)})
+        return {"scenes": len(scenes)}
+    if step == "film":
+        res = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--skip-tts"], timeout_s=3600)
+        if res.returncode != 0:
+            raise StageError((res.stdout + res.stderr)[-1200:])
+        tl = json.loads((dv / "timeline.json").read_text(encoding="utf-8")) if (dv / "timeline.json").is_file() else {}
+        exp_dur = float(tl["duration_in_frames"]) / float(tl.get("fps") or 24) if tl.get("duration_in_frames") else None
+        errs = _check_film(dv / "final.mp4", exp_dur)
+        if errs:
+            raise StageError(f"{desk}: film check failed: " + "; ".join(errs))
+        th = _run_mr(["video-thumbnail", "--asof", work.asof_str, "--desk", desk], timeout_s=180)
+        if th.returncode != 0:
+            raise StageError((th.stdout + th.stderr)[-600:])
+        return {"final": str(dv / "final.mp4")}
+    raise StageError(f"unknown media step {step!r}")
+
+
+def _run_publish_step(work: Work, step: str, desk: str | None) -> dict[str, Any]:
+    from .video import config as vcfg, youtube
+    v_cfg = vcfg.load_video_config()
+    if step == "upload" and desk:
+        dv = work.wdir / "video" / "desks" / desk
+        desk_json = json.loads((work.wdir / "desks" / f"{desk}.json").read_text(encoding="utf-8"))
+        title = str(((desk_json.get("video") or {}).get("selected_title")) or f"{vcfg.DESK_LABELS[desk]} · {work.week}")
+        chapters = (dv / "chapters.txt").read_text(encoding="utf-8") if (dv / "chapters.txt").is_file() else ""
+        desc = youtube.build_description(
+            summary=str(desk_json.get("deck") or title),
+            chapters_text=chapters,
+            dashboard_url=v_cfg.youtube.dashboard_url,
+            week=work.week,
+            page_url=f"{v_cfg.youtube.dashboard_url.rstrip('/')}/{work.week}/{desk}.html",
+        )
+        try:
+            pub = youtube.upload_episode(
+                video_path=dv / "final.mp4",
+                thumbnail_path=dv / "video_thumb.jpg",
+                captions_path=dv / "captions.srt",
+                title=title,
+                description=desc,
+                tags=[desk, vcfg.DESK_LABELS[desk].lower(), "macroeconomics", "markets", work.week],
+                privacy="public",
+                cfg=v_cfg.youtube,
+                out_manifest=dv / "published.json",
+                week=work.week,
+                desk_id=desk,
+                playlist_title=f"{vcfg.DESK_LABELS[desk]} This Week",
+                playlist_registry_path=ROOT / v_cfg.cache.playlist_registry_path,
+            )
+            return {"video_id": pub["video_id"], "url": pub["url"]}
+        except youtube.LoginExpired as exc:
+            _send_alert(f"yt-login:{work.week}", "YouTube login expired", str(exc),
+                        job_dir=work.job_dir, shadow=work.shadow)
+            raise StageError(str(exc)) from exc
+        except youtube.QuotaExceeded as exc:
+            raise Waiting("YouTube daily quota reached", _midnight_pt_plus_15(work.ctx.now())) from exc
+    if step == "playlist":
+        try:
+            res = youtube.sync_weekly_playlist(
+                week_dir=work.wdir, week=work.week, cfg=v_cfg.youtube,
+                registry_path=ROOT / v_cfg.cache.playlist_registry_path,
+            )
+            return res
+        except youtube.LoginExpired as exc:
+            _send_alert(f"yt-login:{work.week}", "YouTube login expired", str(exc),
+                        job_dir=work.job_dir, shadow=work.shadow)
+            raise StageError(str(exc)) from exc
+        except youtube.QuotaExceeded as exc:
+            raise Waiting("YouTube daily quota reached", _midnight_pt_plus_15(work.ctx.now())) from exc
+    if step == "republish":
+        files, latest = publish.build_site()
+        pub = publish.deploy_vercel(publish.SITE_DIR, latest_week=latest)
+        import requests
+        uploaded_desks = [
+            d for d in work.desks if (work.wdir / "video" / "desks" / d / "published.json").is_file()
+        ]
+        for d in uploaded_desks:
+            pj = json.loads((work.wdir / "video" / "desks" / d / "published.json").read_text(encoding="utf-8"))
+            vid = pj.get("video_id")
+            if vid:
+                r = requests.get(f"{pub['url'].rstrip('/')}/{work.week}/{d}.html", timeout=30)
+                if not r.ok or vid not in r.text:
+                    raise StageError(f"live embed check failed for {work.week}/{d}.html ({vid})")
+            youtube.prune_desk_intermediates(work.wdir / "video" / "desks" / d, ROOT / "video" / "out" / "desks" / d)
+        from .video import tts as vtts
+        vtts.prune_tts_cache(ROOT / v_cfg.cache.tts_cache_dir)
+        return {"url": pub["url"], "files": len(files), "desks": uploaded_desks}
+    raise StageError(f"unknown publish step {step!r}")
 
 
 def _write_report(job_dir: Path, week: str, out: Outcome, shadow: bool) -> None:

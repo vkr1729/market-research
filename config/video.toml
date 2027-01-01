@@ -48,7 +48,7 @@ ambient_bed = true
 embed_unlisted = false
 estimated_wpm = 122.0
 atempo = 1.0
-max_tts_calls_per_run = 60
+max_tts_calls_per_run = 0
 
 [episode]
 width = 1920
@@ -115,14 +115,14 @@ pp = "percentage points"
 "p99−p1" = "ninety-ninth minus first percentile"
 
 [cache]
-ledger_path = ".cache/video_assets/usage_ledger.jsonl"
+ledger_path = "~/.local/state/market_research/usage_ledger.jsonl"
 tts_cache_dir = ".cache/video_assets/tts"
 veo_cache_dir = ".cache/video_assets/veo"
 backdrop_cache_dir = ".cache/video_assets/backdrops"
 
 [youtube]
 category_id = "27"
-default_privacy = "unlisted"
+default_privacy = "public"
 contains_synthetic_media = true
 dashboard_url = "https://weekly-market-dashboard.vercel.app"
 client_secret_file = "~/.config/market_research/youtube_client_secret.json"

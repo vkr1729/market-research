@@ -16,6 +16,7 @@ import wave
 from pathlib import Path
 from typing import Any
 
+from ..voice_check import score
 from .config import EpisodeConfig
 
 _log = logging.getLogger(__name__)
@@ -355,6 +356,7 @@ def align_manifest(
     all_words: list[dict[str, Any]] = []
     all_spoken_words: list[dict[str, Any]] = []
     qa_flags: list[dict[str, Any]] = []
+    qa_lines: list[dict[str, Any]] = []
 
     try:
         for row in manifest.get("turns", []):
@@ -395,6 +397,10 @@ def align_manifest(
                 sw["act"] = row["act"]
                 sw["beat_id"] = row["beat_id"]
                 all_spoken_words.append(sw)
+            if model is not None:
+                heard = " ".join(w["word"] for w in asr_words)
+                qa_lines.append({"beat_id": row["beat_id"], "turn_index": row["turn_index"], "heard": heard,
+                                 **score(row.get("spoken_text") or row["display_text"], heard)})
             if mismatches:
                 qa_flags.append({"beat_id": row["beat_id"], "turn_index": row["turn_index"], "diffs": mismatches[:6]})
 
@@ -437,5 +443,5 @@ def align_manifest(
         encoding="utf-8",
     )
     (video_dir / "chapters.txt").write_text(build_chapters(timeline_turns), encoding="utf-8")
-    (video_dir / "asr_qa.json").write_text(json.dumps({"flags": qa_flags}, indent=2), encoding="utf-8")
+    (video_dir / "asr_qa.json").write_text(json.dumps({"flags": qa_flags, "lines": qa_lines}, indent=2), encoding="utf-8")
     return timeline
