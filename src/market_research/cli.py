@@ -1380,6 +1380,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--adopt", dest="adopt_stage", help="Adopt files on disk for a stage in `mr autopilot`")
     parser.add_argument("--report-crash", action="store_true", help="Send a crash alert for `mr autopilot`")
     parser.add_argument("--agent", action="store_true", help="Run Phase 2.1 live agent checks in `mr doctor`")
+    parser.add_argument("--mail-problems", action="store_true", help="Email ALERT_EMAIL if `mr doctor` reports failures")
     args = parser.parse_args(argv)
     if os.environ.get("MR_AGENT_RUN") == "1" and args.command in AGENT_BLOCKED_COMMANDS:
         raise SystemExit(f"`mr {args.command}` is blocked during agent runs (MR_AGENT_RUN=1).")
@@ -1460,7 +1461,7 @@ def main(argv: list[str] | None = None) -> None:
         bad = any(r["status"] == "FAIL" for r in res)
         if bad and not args.agent:
             from . import autopilot_runner
-            if autopilot_runner.load_config()["autopilot"]["mode"] == "live":
+            if args.mail_problems or autopilot_runner.load_config()["autopilot"]["mode"] == "live":
                 body = "\n".join(f"{r['status']} {r['check']}: {r['detail']}" for r in res if r["status"] != "PASS")
                 autopilot_runner._send_alert(f"doctor:{pd.Timestamp.now('UTC'):%Y-%m-%d}", "Health check failed", body,
                                              job_dir=jobs_mod.JOBS, shadow=False)
