@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -201,10 +202,13 @@ def _lookup_ref(snapshot: dict[str, Any], ref: str) -> Any:
     return cur
 
 
-def _unit_tolerance(unit: str, actual: float) -> float:
+def _unit_tolerance(unit: str, actual: float, value: float | None = None) -> float:
     u = (unit or "").lower()
     if u in ("score", "count", "int"):
         return 0.01
+    if value is not None:
+        dp = max(0, -Decimal(repr(value)).as_tuple().exponent)
+        return 0.5 * 10**-dp + 1e-9  # half a unit in the last quoted digit
     if u == "bp":
         return 1.0
     if u in ("pct", "pp", "percent"):
@@ -238,7 +242,7 @@ def _check_cited_value(
         errors.append(f"{ctx}: snapshot ref {ref!r} resolved to non-numeric {actual!r}.")
         return
     unit = str(cited.get("unit", "")).lower()
-    tol = _unit_tolerance(unit, float(actual))
+    tol = _unit_tolerance(unit, float(actual), val)
     # Handle explicit 100x scale mismatch (e.g. quoting raw fraction 0.05 vs 5.04%)
     if abs(float(val) - float(actual)) > tol:
         if abs(float(val) - float(actual) * 100.0) <= tol or abs(float(val) * 100.0 - float(actual)) <= tol:
@@ -391,6 +395,7 @@ def compile_desk_script(
         "disclosure": disc_out,
         "pronounce_hints": dict(ep.pronounce_hints),
         "desk_cited_values": list(desk_json.get("cited_values") or []),
+        "meta_badges": list(desk_json.get("meta_badges") or []),
         "acts": acts,
     }
     if isinstance(desk_json.get("desk_schematic"), dict):
@@ -493,6 +498,13 @@ def validate_script(
         errors.append(f"schema_version must be {ep.schema_version!r}, got {script.get('schema_version')!r}.")
     if script.get("asof") and snapshot.get("asof") and script.get("asof") != snapshot.get("asof"):
         errors.append(f"asof mismatch: script={script.get('asof')!r} vs snapshot={snapshot.get('asof')!r}.")
+    if is_desk:
+        for cited in script.get("desk_cited_values") or []:
+            if isinstance(cited, dict) and "ref" in cited and isinstance(cited.get("value"), (int, float)):
+                _check_cited_value(cited, snapshot, ctx="desk cited_values", errors=errors, warnings=warnings)
+        for idx, badge in enumerate(script.get("meta_badges") or []):
+            if isinstance(badge, dict) and "ref" in badge and isinstance(badge.get("value"), (int, float)):
+                _check_cited_value(badge, snapshot, ctx=f"meta_badges[{idx}]", errors=errors, warnings=warnings)
 
     title_max = dcfg.desk_title_max_chars if is_desk else 60
     title = str(script.get("selected_title", "")).strip()

@@ -480,6 +480,11 @@ def build_context_pack(snapshot: dict[str, Any], desk_id: str) -> dict[str, Any]
     if desk_id not in DESK_IDS:
         raise ValueError(f"Unknown desk_id {desk_id!r}; expected one of {', '.join(DESK_IDS)}.")
     asof_str = str(snapshot.get("asof") or "")
+    try:
+        from ..traps import data_traps
+        traps_list = data_traps(snapshot) if asof_str else []
+    except (ValueError, KeyError, TypeError):
+        traps_list = []
     base: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "week": str(snapshot.get("week") or ""),
@@ -487,6 +492,7 @@ def build_context_pack(snapshot: dict[str, Any], desk_id: str) -> dict[str, Any]
         "desk_id": desk_id,
         "regime": snapshot.get("regime"),
         "upcoming_turns": upcoming_turn_dates(asof_str, business_days=10),
+        "data_traps": traps_list,
     }
     extractors = {
         "liquidity": _liquidity_pack,

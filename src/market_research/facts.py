@@ -30,6 +30,15 @@ def facts_text(s: dict) -> str:
            "[keys] in brackets are for watch.json, map.json and chart shortcodes ONLY — in the story write plain names "
            "('the 2-year yield', 'Nasdaq 100') and never use backticks",
            ""]
+    try:
+        from .traps import data_traps
+        found_traps = data_traps(s) if s.get("asof") else []
+    except (ValueError, KeyError, TypeError):
+        found_traps = []
+    if found_traps:
+        out.append("## Data warnings (read first)")
+        out.extend(f"- {t}" for t in found_traps)
+        out.append("")
     groups: dict[str, list] = {}
     for r in s["instruments"]:
         groups.setdefault(r["group"], []).append(r)

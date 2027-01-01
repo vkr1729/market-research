@@ -381,9 +381,10 @@ def cmd_resolve(urls: list[str]) -> None:
             continue
         resp = None
         try:
+            from . import links
             resp = requests.get(u, allow_redirects=False, timeout=15, stream=True)
             loc = resp.headers.get("Location")
-            if loc and resp.status_code in (301, 302, 303, 307, 308) and _is_safe_public_redirect(loc):
+            if loc and resp.status_code in (301, 302, 303, 307, 308) and links.public_url(loc):
                 print(f"{u} -> {loc}")
             else:
                 print(f"{u} -> UNRESOLVED")

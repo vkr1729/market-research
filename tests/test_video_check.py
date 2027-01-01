@@ -402,10 +402,10 @@ def test_script_check_ratio_tolerance_and_spoken_runtime_veo():
     t0["spoken_text"] = " ".join(["word"] * 200)
     ep = vconfig.EpisodeConfig(veo_max_total_s=75)
     errors, _ = script_check.validate_script(s, snap, cfg=ep, strict_word_floor=False)
-    assert any("corr_breaks.breaks.0.corr_13w" in e and "tol ±0.02" in e for e in errors)
+    assert any("corr_breaks.breaks.0.corr_13w" in e and "tol ±0.005" in e for e in errors)
     assert any("Estimated Veo runtime" in e for e in errors)
 
-    t0["cited_values"] = [{"ref": "corr_breaks.breaks.0.corr_13w", "display": "0.73", "value": 0.73, "unit": "ratio"}]
+    t0["cited_values"] = [{"ref": "corr_breaks.breaks.0.corr_13w", "display": "0.72", "value": 0.72, "unit": "ratio"}]
     t0["spoken_text"] = "Short spoken line."
     errors2, _ = script_check.validate_script(s, snap, cfg=ep, strict_word_floor=False)
     assert not any("corr_breaks.breaks.0.corr_13w" in e for e in errors2)

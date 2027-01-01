@@ -75,6 +75,235 @@ class AgentContext:
         self.notes.append({"label": label, "ok": res.ok, "tools": res.tools, "usage": res.usage, "refused": res.refused})
 
 
+def _check_verdicts(structured: Any, expected_ids: set[str]) -> list[dict[str, Any]]:
+    if not isinstance(structured, dict) or not isinstance(structured.get("verdicts"), list):
+        raise StageError("evidence reviewer returned invalid JSON shape")
+    verdicts: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in structured["verdicts"]:
+        if not isinstance(item, dict):
+            raise StageError("evidence reviewer verdict entry must be an object")
+        cid = str(item.get("claim_id") or "")
+        verdict = str(item.get("verdict") or "")
+        if verdict not in ("supported", "overstated", "contradicted", "not_found"):
+            raise StageError(f"evidence reviewer invalid verdict {verdict!r} for {cid!r}")
+        verdicts.append(item)
+        if cid:
+            seen_ids.add(cid)
+    missing = sorted(expected_ids - seen_ids)
+    if missing:
+        raise StageError("evidence reviewer skipped claim id(s): " + ", ".join(missing))
+    return verdicts
+
+
+def _review_desk_evidence(
+    ctx: AgentContext,
+    w: Path,
+    desk: str,
+    *,
+    writer_model: str | None = None,
+    reviewer_model: str | None = None,
+    link_checker: Any = None,
+) -> dict[str, Any]:
+    """Run deterministic audit, safe link checks, independent review, one repair round, and deletion fallback."""
+    from . import evidence
+
+    desk_path = w / "desks" / f"{desk}.json"
+    ev_path = w / "evidence" / f"{desk}.json"
+    review_path = w / "evidence" / f"{desk}.review.json"
+    errs = desks_mod.check_desk(w, desk)[0]
+    if errs:
+        raise StageError("; ".join(errs[:5]))
+    if not ev_path.is_file() or not (PROMPTS / "evidence_review.md").is_file():
+        return {"reviewed": "desk-check", "reviewer_model": reviewer_model}
+
+    schema_path = PROMPTS / "evidence_review.schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8")) if schema_path.is_file() else None
+    _, doubts = desks_mod.audit_desk_file(w, desk)
+    link_fn = link_checker or desks_mod.check_desk_links
+    link_errs, link_warns = link_fn(w, desk)
+
+    def _load_claims() -> list[dict[str, Any]]:
+        raw = json.loads(ev_path.read_text(encoding="utf-8"))
+        return [c for c in (raw.get("claims") or []) if isinstance(c, dict)] if isinstance(raw, dict) else []
+
+    def _build_prompt(target_ids: list[str] | None, extra_doubts: list[str]) -> str:
+        tmpl = (PROMPTS / "evidence_review.md").read_text(encoding="utf-8")
+        asof_str = ""
+        snap_path = w / "snapshot.json"
+        if snap_path.is_file():
+            try:
+                asof_str = str(json.loads(snap_path.read_text(encoding="utf-8")).get("asof") or "")
+            except (OSError, json.JSONDecodeError):
+                asof_str = ""
+        doubt_txt = "\n".join(f"- {d}" for d in extra_doubts) if extra_doubts else "none"
+        prompt = (
+            tmpl.replace("{DESK}", desk)
+            .replace("{WEEK}", w.name)
+            .replace("{ASOF}", asof_str)
+            .replace("{DOUBTS}", doubt_txt)
+        )
+        if target_ids is not None:
+            prompt += "\n\nReview ONLY these changed claim ids: " + ", ".join(target_ids)
+        return prompt
+
+    claims = _load_claims()
+    expected_ids = {str(c.get("id")) for c in claims if c.get("id")}
+    res = ctx.agent(
+        _build_prompt(None, [*doubts, *link_warns]),
+        label=f"{desk}:review",
+        writable=[],
+        model=reviewer_model,
+        schema=schema,
+        conversation=None,
+    )
+    ctx.note(f"{desk}:review", res)
+    if not res.ok:
+        raise StageError(f"evidence reviewer failed: {res.reason}")
+    verdicts = _check_verdicts(res.structured, expected_ids)
+    verdict_map: dict[str, dict[str, Any]] = {}
+    missing_items: list[dict[str, Any]] = []
+    for v in verdicts:
+        cid = str(v.get("claim_id") or "")
+        if cid == "missing" and v["verdict"] != "supported":
+            missing_items.append(v)
+        elif cid:
+            verdict_map[cid] = v
+    atomic_json(review_path, {"desk_id": desk, "verdicts": verdicts, "link_errors": link_errs})
+
+    def _bad_list(v_list: list[dict[str, Any]], l_errs: list[str]) -> list[dict[str, Any]]:
+        out = [v for v in v_list if v["verdict"] != "supported"]
+        for err in l_errs:
+            cid = err.split(":", 1)[0].strip()
+            out.append({"claim_id": cid, "verdict": "not_found", "reason": err, "evidence_url": "", "suggested_text": ""})
+        return out
+
+    failing = _bad_list(verdicts, link_errs)
+    repaired = False
+    deleted = False
+    if failing:
+        repaired = True
+        before_desk = json.loads(desk_path.read_text(encoding="utf-8"))
+        before_blocks = evidence.blocks(before_desk)
+        before_claims = {str(c.get("id")): c for c in claims if c.get("id")}
+        repair_lines = [
+            f"- {f['claim_id']} ({f['verdict']}): {f.get('reason', '')} | suggested: {f.get('suggested_text', '')!r}"
+            for f in failing
+        ]
+        repair_prompt = (
+            f"Repair the failing claims in `reports/{w.name}/desks/{desk}.json` and "
+            f"`reports/{w.name}/evidence/{desk}.json`.\n\nFailing items:\n"
+            + "\n".join(repair_lines)
+        )
+        rep_res = ctx.agent(repair_prompt, label=f"{desk}:repair", writable=[desk_path, ev_path], model=writer_model)
+        ctx.note(f"{desk}:repair", rep_res)
+        if not rep_res.ok:
+            raise StageError(f"evidence repair failed: {rep_res.reason}")
+        errs = desks_mod.check_desk(w, desk)[0]
+        if errs:
+            raise StageError("after repair: " + "; ".join(errs[:5]))
+        _, doubts_after = desks_mod.audit_desk_file(w, desk)
+        link_errs, link_warns = link_fn(w, desk)
+
+        after_desk = json.loads(desk_path.read_text(encoding="utf-8"))
+        after_blocks = evidence.blocks(after_desk)
+        after_claims = _load_claims()
+        after_by_id = {str(c.get("id")): c for c in after_claims if c.get("id")}
+        failing_ids = {str(f.get("claim_id")) for f in failing if f.get("claim_id") and f.get("claim_id") != "missing"}
+        changed_ids = sorted(
+            cid for cid, c in after_by_id.items()
+            if cid not in before_claims
+            or before_claims[cid] != c
+            or before_blocks.get(str(c.get("where") or "")) != after_blocks.get(str(c.get("where") or ""))
+        )
+        recheck_ids = sorted(set(changed_ids) | (failing_ids & set(after_by_id)))
+        # Only review changed claims; unchanged failing claims remain failing below.
+        if changed_ids:
+            rr_res = ctx.agent(
+                _build_prompt(changed_ids, [*doubts_after, *link_warns]),
+                label=f"{desk}:review2",
+                writable=[],
+                model=reviewer_model,
+                schema=schema,
+                conversation=None,
+            )
+            ctx.note(f"{desk}:review2", rr_res)
+            if not rr_res.ok:
+                raise StageError(f"evidence re-review failed: {rr_res.reason}")
+            rr_verdicts = _check_verdicts(rr_res.structured, set(changed_ids))
+            missing_items = [v for v in rr_verdicts if str(v.get("claim_id")) == "missing" and v["verdict"] != "supported"]
+            for v in rr_verdicts:
+                cid = str(v.get("claim_id") or "")
+                if cid and cid != "missing":
+                    verdict_map[cid] = v
+        verdict_map = {cid: v for cid, v in verdict_map.items() if cid in after_by_id}
+        merged_verdicts = list(verdict_map.values()) + missing_items
+        atomic_json(review_path, {"desk_id": desk, "verdicts": merged_verdicts, "link_errors": link_errs})
+
+        still_bad = _bad_list(merged_verdicts, link_errs)
+        # Ensure unchanged claims that failed round 1 are still caught if still present.
+        seen_bad = {str(x.get("claim_id")) for x in still_bad}
+        for cid in sorted(recheck_ids):
+            v = verdict_map.get(cid)
+            if v and v["verdict"] != "supported" and cid not in seen_bad:
+                still_bad.append(v)
+        if still_bad:
+            deleted = True
+            del_ids = {str(x.get("claim_id")) for x in still_bad if x.get("claim_id") and x.get("claim_id") != "missing"}
+            del_spans = [
+                (str(before_claims.get(cid, {}).get("where") or ""), str(before_claims.get(cid, {}).get("span") or ""))
+                for cid in del_ids
+            ]
+            del_lines = [f"- {x['claim_id']}: {x.get('reason', '')}" for x in still_bad]
+            del_prompt = (
+                f"These claims still failed review after one repair. Delete the offending sentences from "
+                f"`reports/{w.name}/desks/{desk}.json` and remove their entries from "
+                f"`reports/{w.name}/evidence/{desk}.json`:\n" + "\n".join(del_lines)
+            )
+            del_res = ctx.agent(del_prompt, label=f"{desk}:delete", writable=[desk_path, ev_path], model=writer_model)
+            ctx.note(f"{desk}:delete", del_res)
+            if not del_res.ok:
+                raise StageError(f"evidence deletion step failed: {del_res.reason}")
+            errs = desks_mod.check_desk(w, desk)[0]
+            if errs:
+                raise StageError("after deletion: " + "; ".join(errs[:5]))
+            link_errs_final, _ = link_fn(w, desk)
+            if link_errs_final:
+                raise StageError("after deletion link errors: " + "; ".join(link_errs_final[:5]))
+            final_desk = json.loads(desk_path.read_text(encoding="utf-8"))
+            final_blocks = evidence.blocks(final_desk)
+            final_ids = {str(c.get("id")) for c in _load_claims() if c.get("id")}
+            leftover = sorted(del_ids & final_ids)
+            if leftover:
+                raise StageError("failing claim(s) still present after deletion: " + ", ".join(leftover))
+            leftover_spans = [sp for wh, sp in del_spans if len(sp) >= 12 and sp in final_blocks.get(wh, "")]
+            if leftover_spans:
+                raise StageError("failing claim text still present after deletion: " + ", ".join(repr(s) for s in leftover_spans))
+            if any(x.get("claim_id") == "missing" for x in still_bad):
+                # Re-confirm missing claim is no longer present.
+                chk = ctx.agent(
+                    _build_prompt([], []),
+                    label=f"{desk}:review3",
+                    writable=[],
+                    model=reviewer_model,
+                    schema=schema,
+                    conversation=None,
+                )
+                ctx.note(f"{desk}:review3", chk)
+                if not chk.ok:
+                    raise StageError(f"post-deletion review failed: {chk.reason}")
+                final_v = _check_verdicts(chk.structured, set())
+                if any(v["verdict"] != "supported" for v in final_v):
+                    raise StageError("unsourced claim still present after deletion")
+    return {
+        "reviewed": "evidence",
+        "reviewer_model": reviewer_model,
+        "claims": len(_load_claims()),
+        "repaired": repaired,
+        "deleted": deleted,
+    }
+
+
 def _validate_overview(path: Path, week: str, asof: str, snapshot: dict | None = None) -> list[str]:
     try:
         ov = json.loads(path.read_text(encoding="utf-8"))
@@ -325,11 +554,11 @@ class Work:
             return None
 
         if step == "review" and desk:
-            errs = desks_mod.check_desk(w, desk)[0]
-            if errs:
-                raise StageError("; ".join(errs[:5]))
-            # Phase 4 wires independent evidence reviewer + safe link checks here.
-            return {"reviewed": "desk-check", "reviewer_model": reviewer_model}
+            return _review_desk_evidence(
+                self.ctx, w, desk,
+                writer_model=writer_model,
+                reviewer_model=reviewer_model,
+            )
 
         if step == "edition":
             passed = [d for d in self.desks if (w / "desks" / f"{d}.json").is_file()]

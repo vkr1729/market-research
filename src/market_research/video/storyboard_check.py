@@ -265,6 +265,12 @@ def validate_storyboard(
             f"Mixed bp precision ({', '.join(f'{v} bp / {v}.0 bp' for v in mixed_bp)}); standardize precision."
         )
 
+    if isinstance(snapshot, dict) and isinstance(storyboard.get("cited_values"), list):
+        from .script_check import _check_cited_value
+        for cited in storyboard["cited_values"]:
+            if isinstance(cited, dict) and "ref" in cited and isinstance(cited.get("value"), (int, float)):
+                _check_cited_value(cited, snapshot, ctx="storyboard cited_values", errors=errors, warnings=warnings)
+
     return errors, warnings
 
 

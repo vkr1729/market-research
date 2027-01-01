@@ -2,15 +2,81 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 from .check import readability_warnings
 from .render import DESK_IDS
-from .video.script_check import DESK_FILLER_BANS, check_desk_json_compliance
+from .stages import atomic_json
+from .video.script_check import DESK_FILLER_BANS, _lookup_ref, check_desk_json_compliance
 
 REQUIRED_FIELDS = ("desk_id", "week", "mode", "thesis_headline", "deck", "essay_paragraphs", "sources")
+LINK_CACHE_TTL_S = 86400
+
+
+def audit_desk_file(week_dir: Path, desk_id: str) -> tuple[list[str], list[str]]:
+    """Run `evidence.audit` on `desks/<desk_id>.json` + `evidence/<desk_id>.json` against `snapshot.json`."""
+    from . import evidence
+
+    desk_path = week_dir / "desks" / f"{desk_id}.json"
+    ev_path = week_dir / "evidence" / f"{desk_id}.json"
+    snap_path = week_dir / "snapshot.json"
+    if not (desk_path.is_file() and ev_path.is_file() and snap_path.is_file()):
+        return [], []
+    try:
+        desk = json.loads(desk_path.read_text(encoding="utf-8"))
+        ev = json.loads(ev_path.read_text(encoding="utf-8"))
+        snap = json.loads(snap_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"{desk_id}: invalid evidence or snapshot JSON ({exc})"], []
+    return evidence.audit(desk, ev, functools.partial(_lookup_ref, snap))
+
+
+def check_desk_links(week_dir: Path, desk_id: str, *, get: Any = None, ttl_s: int = LINK_CACHE_TTL_S) -> tuple[list[str], list[str]]:
+    """Check every news claim URL safely with a 1-day cache in `evidence/<desk>.links.json`."""
+    import requests
+    from . import links
+
+    ev_path = week_dir / "evidence" / f"{desk_id}.json"
+    if not ev_path.is_file():
+        return [], []
+    ev = json.loads(ev_path.read_text(encoding="utf-8"))
+    cache_path = week_dir / "evidence" / f"{desk_id}.links.json"
+    try:
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
+    getter = get or requests.get
+    now_ts = time.time()
+    errors: list[str] = []
+    warnings: list[str] = []
+    dirty = False
+    for c in ev.get("claims") or []:
+        if not isinstance(c, dict) or c.get("kind") not in ("news", "news_figure"):
+            continue
+        cid, url, quote = str(c.get("id") or "?"), str(c.get("url") or ""), str(c.get("quote") or "")
+        key = f"{url}|{quote}"
+        hit = cache.get(key)
+        if isinstance(hit, dict) and now_ts - float(hit.get("checked_ts") or 0) < ttl_s:
+            status, final_url = str(hit.get("status")), str(hit.get("final_url") or url)
+        else:
+            status, final_url = links.check_link(url, quote, getter)
+            cache[key] = {"status": status, "final_url": final_url, "checked_ts": now_ts}
+            dirty = True
+        if status == "verified":
+            continue
+        if status == "blocked":
+            warnings.append(f"{cid}: link blocked/paywalled ({final_url}); reviewer must confirm in another source")
+        else:
+            errors.append(f"{cid}: link check {status} ({final_url})")
+    if dirty:
+        atomic_json(cache_path, cache)
+    return errors, warnings
 
 
 def _essay_text(desk: dict[str, Any]) -> str:
@@ -73,13 +139,7 @@ def check_desk(week_dir: Path, desk_id: str) -> tuple[list[str], list[str]]:
     snap_path = week_dir / "snapshot.json"
     ev_path = week_dir / "evidence" / f"{desk_id}.json"
     if ev_path.is_file() and snap_path.is_file():
-        # Hooked in Phase 4 when evidence.py is added; no-op until then.
-        try:
-            from . import evidence  # type: ignore[attr-defined]
-        except ImportError:
-            pass
-        else:
-            ev_errs, ev_warns = evidence.audit_desk_file(week_dir, desk_id)
-            errors.extend(ev_errs)
-            warnings.extend(ev_warns)
+        ev_errs, ev_warns = audit_desk_file(week_dir, desk_id)
+        errors.extend(ev_errs)
+        warnings.extend(ev_warns)
     return errors, warnings

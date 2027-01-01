@@ -1,0 +1,11 @@
+{"type": "object", "additionalProperties": false, "required": ["desk_id", "verdicts"],
+ "properties": {
+  "desk_id": {"type": "string"},
+  "verdicts": {"type": "array", "items": {
+    "type": "object", "additionalProperties": false, "required": ["claim_id", "verdict", "reason", "evidence_url", "suggested_text"],
+    "properties": {
+      "claim_id": {"type": "string"},
+      "verdict": {"type": "string", "enum": ["supported", "overstated", "contradicted", "not_found"]},
+      "reason": {"type": "string"},
+      "evidence_url": {"type": "string"},
+      "suggested_text": {"type": "string"}}}}}}
