@@ -4,8 +4,9 @@ min_desks = 4              # one or two desks may be missing
 min_quota_pct = 15
 
 [models]
-writer = ""                # empty: agy.model in refresh.toml
-reviewer = "gemini-helium-xhigh"   # not the writer's model, so the two are less likely to share a mistake
+writer = "gemini-helium-high"          # high instead of xhigh cuts thinking tokens sharply while keeping strong prose
+reviewer = "gemini-helium-medium"      # smarter & more output-efficient than hydrogen at same list price; fresh zero-context prompt
+fast = "gemini-helium-low"             # scoped checks (plan, review2, delete, review3)
 
 [video]
 enabled = true             # flipped live after cost estimate & doctor checks (spending alerts only, never caps)

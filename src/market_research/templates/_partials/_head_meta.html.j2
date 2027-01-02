@@ -58,7 +58,7 @@
   /* Unified semantic aliases used by desk.html.j2 */
   --canvas: var(--bg); --surface: var(--tile); --rule: var(--border);
   --ink: var(--fg); --deviation: var(--dn); --deviation-tint: var(--bad-bg);
-  --font-display: "Noto Serif Display", Georgia, "Iowan Old Style", serif;
+  --font-display: "Noto Serif", Georgia, "Iowan Old Style", serif;
   --font-serif: "Noto Serif", Georgia, "Iowan Old Style", serif;
   --font-sans: "Lato", system-ui, -apple-system, sans-serif;
 }
@@ -92,6 +92,7 @@
 {% endif %}
 /* Shared navigation bar */
 .topbar { border-bottom: 1px solid var(--border); padding: 13px 0 11px; margin-bottom: 24px; font-family: var(--font-sans); }
+.topbar--compact { margin-bottom: 18px; }
 .nav-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .desk-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; min-width: 0; }
 .desk-nav a { text-decoration: none; color: var(--muted); font-weight: 400; padding: 3px 0; border-bottom: 2px solid transparent; white-space: nowrap; }

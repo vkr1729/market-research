@@ -166,6 +166,7 @@ def test_work_class_with_fake_agent_restores_non_video_keys_and_keeps_receipt(tm
         (out / "2026-W48").mkdir(parents=True, exist_ok=True)
         (out / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
         (out / "2026-W48" / "dashboard.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+        (out / "2026-W48" / "history.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
         (out / "2026-W48" / "regime.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
 
     monkeypatch.setattr(ar.render, "render_public_site", _fake_render)

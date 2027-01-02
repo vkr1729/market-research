@@ -518,11 +518,10 @@ def test_single_series_funding_check_dates_none_render_and_public_site(tmp_path,
     outs = render.render_week(wdir, tpl_dir)
     dh = outs[0].read_text()
     rh = (wdir / "regime.html").read_text()
-    assert 'class="ood-badge"' in rh
-    assert "No liquidity feeds available for this week." in rh
+    assert "Method, Liquidity Feeds &amp; Exceptions" not in rh
     assert "8-week score path:" not in dh and "8-week score path:" not in rh
-    assert "Missing: SOFR − IORB, SRF usage, Reserves / GDP, Fed Net Liquidity." in dh
-    assert 'href="regime.html#liquidity-status">liquidity</a>' in dh
+    assert 'class="pill-row"' not in dh
+    assert 'href="regime.html#liquidity-status"' not in dh
     assert "typeof layout[k].title === \"string\"" in dh
 
     # Turn-badge not duplicated in dashboard.html/regime.html, preserved in facts.py

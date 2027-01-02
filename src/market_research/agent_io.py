@@ -60,9 +60,14 @@ def parse_agy_stream(lines: Iterable[str], exit_code: int | None = 0) -> AgentRe
             status, err = body.get("status"), str(body.get("error") or "")
             res.ok = status == "SUCCESS"
             res.reason = "ok" if res.ok else f"{status}: {err}"[:500]
+    aborted_denied = any("no output produced" in ln.lower() and "auto-denied" in ln.lower() for ln in plain)
     if exit_code != 0:
         res.ok = False
         if res.reason in ("ok", "no result event"):
             res.reason = "timed out" if exit_code is None else f"exit code {exit_code}: {' | '.join(plain[-3:])}"[:500]
+    elif aborted_denied and res.ok:
+        res.ok = False
+        detail = ", ".join(res.refused[:3]) or "permission denied"
+        res.reason = f"aborted: auto-denied tool permission in headless mode ({detail})"[:500]
     res.quota = not res.ok and bool(QUOTA_RE.search(res.reason))
     return res

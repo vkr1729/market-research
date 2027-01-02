@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -503,6 +504,28 @@ def cmd_facts(asof: pd.Timestamp) -> None:
     print(facts_text(snap))
 
 
+def cmd_lookup(asof: pd.Timestamp, refs: list[str]) -> int:
+    """Print compact values for specific dot/index paths in snapshot.json."""
+    from .video.script_check import _lookup_ref
+    snap = read_json(week_dir(asof) / "snapshot.json")
+    if snap is None:
+        raise SystemExit(f"No snapshot for {week_dir(asof).name}; run `mr fetch` first.")
+    if not refs:
+        print("usage: mr lookup <ref1> [ref2 ...] [--asof YYYY-MM-DD]")
+        return 1
+    out: dict[str, Any] = {}
+    for ref in refs[:40]:
+        val = _lookup_ref(snap, ref)
+        if isinstance(val, list) and len(val) > 10:
+            out[ref] = {"len": len(val), "first": val[:3], "last": val[-5:]}
+        elif isinstance(val, dict) and len(val) > 20:
+            out[ref] = {"keys": sorted(val.keys())}
+        else:
+            out[ref] = val
+    print(json.dumps(out, indent=1))
+    return 0
+
+
 def cmd_check(asof: pd.Timestamp) -> int:
     from .check import check_week
     errors, warnings = check_week(week_dir(asof))
@@ -729,6 +752,67 @@ def _display_path(path: Path) -> Path:
         return path
 
 
+def _audio_stamp(
+    manifest_path: Path,
+    manifest: dict[str, object],
+    vdir: Path,
+    ep_cfg: object,
+    *,
+    script: dict[str, object],
+    ambient_bed: object,
+    sfx_style: str,
+    use_whisper: bool,
+) -> str:
+    """Hash every input that affects Whisper alignment or `mix.wav` so `--reuse-audio` fails closed."""
+    h = hashlib.sha256()
+    h.update(manifest_path.read_bytes() if manifest_path.is_file() else b"<missing-manifest>")
+    h.update(b"\0")
+    lines_dir = vdir / "lines"
+    turns_meta = []
+    for row in manifest.get("turns") or []:  # type: ignore[union-attr]
+        if not isinstance(row, dict):
+            continue
+        wav_name = str(row.get("wav") or "")
+        wp = lines_dir / wav_name if wav_name else None
+        if wp is not None and wp.is_file():
+            st = wp.stat()
+            turns_meta.append([wav_name, st.st_size, st.st_mtime_ns])
+        else:
+            turns_meta.append([wav_name, None, None])
+    script_turns = [
+        [
+            t.get("turn_id"),
+            t.get("speaker"),
+            t.get("display_text"),
+            t.get("spoken_text"),
+            b.get("pause_after_ms"),
+        ]
+        for act in (script.get("acts") or [])  # type: ignore[union-attr]
+        if isinstance(act, dict)
+        for b in (act.get("beats") or [])
+        if isinstance(b, dict)
+        for t in (b.get("turns") or [])
+        if isinstance(t, dict)
+    ]
+    payload = {
+        "turns": turns_meta,
+        "script": script_turns,
+        "cfg": {
+            "sample_rate": getattr(ep_cfg, "sample_rate", None),
+            "fps": getattr(ep_cfg, "fps", None),
+            "pause_same_speaker_ms": getattr(ep_cfg, "pause_same_speaker_ms", None),
+            "pause_turn_handoff_ms": getattr(ep_cfg, "pause_turn_handoff_ms", None),
+            "pause_act_break_ms": getattr(ep_cfg, "pause_act_break_ms", None),
+            "end_slate_hold_ms": getattr(ep_cfg, "end_slate_hold_ms", None),
+        },
+        "ambient_bed": str(ambient_bed) if isinstance(ambient_bed, Path) else ambient_bed,
+        "sfx_style": sfx_style,
+        "use_whisper": use_whisper,
+    }
+    h.update(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    return h.hexdigest()
+
+
 def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None = None) -> int:
     from dataclasses import replace
 
@@ -855,6 +939,7 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
         from .video import align as valign, audio_mix, tts as vtts
 
         skip_tts = bool(getattr(args, "skip_tts", False)) if args is not None else False
+        reuse_audio = bool(getattr(args, "reuse_audio", False)) if args is not None else False
         audio_only = bool(getattr(args, "audio_only", False)) if args is not None else False
         skip_render = bool(getattr(args, "skip_render", False)) if args is not None else False
         no_whisper = bool(getattr(args, "no_whisper", False)) if args is not None else False
@@ -955,8 +1040,31 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
             )
             print(f"TTS done: {manifest['cache_hits']} cached, {manifest['cache_misses']} synthesized")
 
-        timeline = valign.align_manifest(manifest, vdir, ep_cfg, use_whisper=not no_whisper)
-        words = json.loads((vdir / "words.json").read_text(encoding="utf-8"))
+        stamp_path = vdir / "audio_stamp.json"
+        audio_stamp = _audio_stamp(
+            manifest_path, manifest, vdir, ep_cfg,
+            script=script, ambient_bed=bed_opt, sfx_style=sfx_style, use_whisper=not no_whisper,
+        )
+        reused_audio = False
+        if skip_tts and reuse_audio and stamp_path.is_file():
+            try:
+                saved_stamp = json.loads(stamp_path.read_text(encoding="utf-8")).get("stamp")
+            except (OSError, json.JSONDecodeError):
+                saved_stamp = None
+            if (
+                saved_stamp == audio_stamp
+                and (vdir / "timeline.json").is_file()
+                and (vdir / "words.json").is_file()
+                and (vdir / "mix.wav").is_file()
+            ):
+                timeline = json.loads((vdir / "timeline.json").read_text(encoding="utf-8"))
+                words = json.loads((vdir / "words.json").read_text(encoding="utf-8"))
+                reused_audio = True
+                print(f"Reusing aligned audio and mix (unchanged stamp): {_display_path(vdir / 'mix.wav')}")
+
+        if not reused_audio:
+            timeline = valign.align_manifest(manifest, vdir, ep_cfg, use_whisper=not no_whisper)
+            words = json.loads((vdir / "words.json").read_text(encoding="utf-8"))
         prev_wd = week_dir(asof - pd.Timedelta(days=7))
         backdrops_dir = video_root / "public" / "backdrops"
         veo_dir = video_root / "public" / "veo"
@@ -993,12 +1101,16 @@ def cmd_video(sub: str, asof: pd.Timestamp, *, args: argparse.Namespace | None =
         bundle_path.parent.mkdir(parents=True, exist_ok=True)
         bundle_path.write_text(json.dumps(bundle_data, separators=(",", ":")), encoding="utf-8")
 
-        mix_wav = audio_mix.build_final_mix(
-            timeline,
-            vdir,
-            ambient_bed=bed_opt,
-            sfx_style=sfx_style,
-        )
+        if reused_audio:
+            mix_wav = vdir / "mix.wav"
+        else:
+            mix_wav = audio_mix.build_final_mix(
+                timeline,
+                vdir,
+                ambient_bed=bed_opt,
+                sfx_style=sfx_style,
+            )
+            stamp_path.write_text(json.dumps({"stamp": audio_stamp}, indent=2) + "\n", encoding="utf-8")
         total_frames = int(timeline["duration_in_frames"])
         print(f"Audio mix ready: {_display_path(mix_wav)} ({total_frames} frames @ {ep_cfg.fps} fps)")
 
@@ -1394,7 +1506,7 @@ def cmd_video_diagrams(asof: pd.Timestamp, desk: str | None) -> int:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mr", description="Weekly market research dashboard")
-    parser.add_argument("command", choices=["fetch", "render", "weekly", "facts", "check", "desk-check", "serve", "open", "resolve",
+    parser.add_argument("command", choices=["fetch", "render", "weekly", "facts", "lookup", "check", "desk-check", "serve", "open", "resolve",
                                             "score", "pulse-fetch", "pulse-facts", "pulse-check", "pulse-render", "prompt",
                                             "verify", "publish", "email", "auto-weekly", "autopilot", "doctor", "youtube-login",
                                             "budget",
@@ -1415,6 +1527,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--dry-run", action="store_true", help="Force dry-run mode in `mr video-publish`")
     parser.add_argument("--skip-deploy", action="store_true", help="Skip Vercel redeploy after `mr video-publish`")
     parser.add_argument("--skip-tts", action="store_true", help="Reuse existing tts_manifest.json in `mr video-build`")
+    parser.add_argument("--reuse-audio", action="store_true", help="Reuse timeline.json, words.json, and mix.wav when audio inputs stamp matches (with --skip-tts)")
     parser.add_argument("--audio-only", action="store_true", help="Stop `mr video-build` after audio mix + staging bundle/props")
     parser.add_argument("--skip-render", action="store_true", help="Skip Remotion render in `mr video-build` and mux existing raw_video.mp4")
     parser.add_argument("--no-whisper", action="store_true", help="Skip faster-whisper alignment in `mr video-build`")
@@ -1569,6 +1682,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "facts":
         cmd_facts(asof)
         return
+    if args.command == "lookup":
+        raise SystemExit(cmd_lookup(asof, args.urls))
     if args.command == "check":
         raise SystemExit(cmd_check(asof))
     if args.command == "score":

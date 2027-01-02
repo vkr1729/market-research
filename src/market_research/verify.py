@@ -24,7 +24,7 @@ _DESK_ALT = "|".join(re.escape(d) for d in DESK_IDS)
 DESK_HTML_FILES = {f"{d}.html" for d in DESK_IDS}
 WEEK_STORY = {"narrative.md", "watch.json", "threads.json", "map.json",
               "overview.json", "edition_notes.json", ".agent_notes.md"}
-WEEK_GENERATED = {"snapshot.json", "weekly_closes.csv", "dashboard.html", "regime.html",
+WEEK_GENERATED = {"snapshot.json", "weekly_closes.csv", "facts.txt", "dashboard.html", "history.html", "regime.html",
                   "artifact.html", "artifact_week.html"} | DESK_HTML_FILES
 PULSE_FILES = {"pulse.md", "map.json", "snapshot.json", "pulse.html"}
 REPORT_PAGES = {"reports/index.html", "reports/archive_artifact.html"}

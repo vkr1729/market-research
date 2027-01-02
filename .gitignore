@@ -27,3 +27,4 @@ client_secret*.json
 config/video.local.toml
 .claude/
 CLAUDE.md
+market-research-handoff/

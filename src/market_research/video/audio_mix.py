@@ -164,12 +164,19 @@ def build_bed_envelope(
         if en > st:
             env[st:en] = speech_gain
 
-    # Smooth transitions around chapter breaks and the trailing End Slate hold.
+    # Smooth transitions around chapter breaks and the trailing End Slate hold (O(N) 2-pass boxcar ≈ triangular/Hanning).
     win = max(1, min(total_samples, int(round(ramp_s * sample_rate))))
     if win > 1:
-        kernel = np.hanning(win * 2 + 1)
-        kernel /= kernel.sum()
-        env = np.convolve(np.pad(env, win, mode="edge"), kernel, mode="valid")
+        def _boxcar(arr: np.ndarray, radius: int) -> np.ndarray:
+            k = 2 * radius + 1
+            padded = np.pad(arr, radius, mode="edge")
+            cs = np.empty(padded.shape[0] + 1, dtype=np.float64)
+            cs[0] = 0.0
+            np.cumsum(padded, out=cs[1:])
+            return (cs[k:] - cs[:-k]) / float(k)
+
+        r1 = max(1, win // 2)
+        env = _boxcar(_boxcar(env, r1), max(1, win - r1))
     env = np.clip(env, 0.0, max(speech_gain, break_gain))
 
     # Clamp fades gracefully on ultra-short test timelines so audio isn't completely muted.

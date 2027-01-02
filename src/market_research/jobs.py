@@ -64,7 +64,7 @@ def load_settings(path: Path | None = None) -> dict:
     p = SETTINGS if path is None else path
     cfg = tomllib.loads(p.read_text()) if p.exists() else {}
     claude = {"enabled": True, "model": "opus", "effort": "max", "editor_pass": False} | cfg.get("claude", {})
-    agy = {"model": "gemini-helium-xhigh", "accounts": ["agy1"], "editor_pass": True} | cfg.get("agy", {})
+    agy = {"model": "gemini-helium-high", "accounts": ["agy1"], "editor_pass": True} | cfg.get("agy", {})
     agy.setdefault("editor_model", agy["model"])
     if claude["effort"] not in ALLOWED_CLAUDE_EFFORT:
         raise ValueError(f"claude.effort must be one of {ALLOWED_CLAUDE_EFFORT}, got {claude['effort']!r}")
@@ -88,7 +88,7 @@ MAX_FIX_ROUNDS = 2
 
 # Shell access is limited to read, check, render, and resolve commands; agents read files and web with built-in tools.
 _SAFE_MR_SUBCOMMANDS = (
-    "facts", "check", "desk-check", "render",
+    "facts", "lookup", "check", "desk-check", "video-check", "render",
     "pulse-facts", "pulse-check", "pulse-render",
     "resolve",
 )
@@ -351,7 +351,7 @@ def guarded_files() -> set[Path]:
             if entry.is_symlink() or entry.is_file():
                 files.add(entry)
     if REPORTS.exists():
-        week_guarded = (*STORY_FILES, "pulse.md", "snapshot.json", "weekly_closes.csv",
+        week_guarded = (*STORY_FILES, "pulse.md", "snapshot.json", "weekly_closes.csv", "facts.txt",
                         "edition_notes.json", "evidence/*.json",
                         "video/*.json", "video/desks/*/*.json", "video/desks/*/svgs/*.svg")
         pulse_guarded = ("pulse.md", "map.json", "snapshot.json")

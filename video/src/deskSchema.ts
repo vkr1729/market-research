@@ -145,9 +145,12 @@ export const DeskBeatSchema = z.object({
   is_chapter_break: z.boolean().default(false),
   chapter: z.string().optional(),
   takeaway: z.string().optional(),
-  hero_figure: HeroFigureSchema.nullable().optional(),
+  hero_figure: z.preprocess(
+    (v) => (v === "" ? null : typeof v === "string" ? { value: v, label: "" } : v),
+    HeroFigureSchema.nullable().optional(),
+  ),
   schematic_step: z.string().nullable().optional(),
-  chart_key: DeskChartKeySchema.nullable().optional(),
+  chart_key: z.preprocess((v) => (v === "" ? null : v), z.string().nullable().optional()),
 });
 export type DeskBeat = z.infer<typeof DeskBeatSchema>;
 

@@ -32,7 +32,7 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
     p = CONFIG_PATH if path is None else path
     raw = tomllib.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
     auto = {"mode": "shadow", "min_desks": 4, "min_quota_pct": 15} | raw.get("autopilot", {})
-    models = {"writer": "", "reviewer": "gemini-helium-xhigh"} | raw.get("models", {})
+    models = {"writer": "", "reviewer": "gemini-helium-medium", "fast": ""} | raw.get("models", {})
     video = {
         "enabled": False,
         "alert_at_sgd": [8.00, 12.50],
@@ -43,19 +43,46 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
     return {"autopilot": auto, "models": models, "video": video}
 
 
+HEADLESS_RULES = (
+    "HEADLESS EXECUTION & QUOTA RULES:\n"
+    "- Never run ls, cat, sed, grep, wc, python, mr --help, pipes (|), redirects (>), or chained commands (&&, ;). "
+    "Any unapproved shell command immediately aborts your turn.\n"
+    "- Use read_file/list_dir/find_by_name/grep_search for files. Do NOT page through snapshot.json (27k lines) — "
+    "read {FACTS_PATH} and the desk's context_pack.json instead, and use bare `uv run mr lookup <ref1> <ref2> ... --asof <ASOF>` "
+    "for any specific snapshot.json path or array index.\n"
+    "- Do NOT read files under src/ — rely on `mr check` / `mr desk-check` error messages.\n"
+    "- Only bare commands like `uv run mr lookup ...`, `uv run mr check ...`, `uv run mr desk-check ...`, "
+    "`uv run mr video-check ...`, `uv run mr resolve ...`, and `uv run mr facts ...` are allowed.\n"
+    "- Quota discipline: keep web searches focused. During evidence reviews, do NOT search the web for `figure` claims "
+    "(already recomputed by Python in the prompt) or for `news`/`news_figure` claims already marked `link=verified` "
+    "unless checking a date or causal claim."
+)
+
+
 class AgentContext:
     """Context object expected by `autopilot.agent_stage`."""
 
-    def __init__(self, job_id: str, account: str, *, min_quota_pct: int = 15,
-                 default_model: str | None = None):
+    def __init__(self, job_id: str, account: str, *, accounts: Iterable[str] | None = None,
+                 min_quota_pct: int = 15, default_model: str | None = None, facts_path: str = ""):
         self.job_id = job_id
-        self.account = account
+        acct_list = [a for a in (accounts or [account]) if a]
+        self.accounts: tuple[str, ...] = tuple(dict.fromkeys(acct_list or [account]))
+        self.account = self.accounts[0]
         self.min_quota_pct = min_quota_pct
         self.default_model = default_model
+        self.facts_path = facts_path
         self.notes: list[dict[str, Any]] = []
 
     def quota(self) -> tuple[float | None, datetime | None]:
-        return doctor.query_agy_quota(self.account)
+        best_wait: tuple[float, datetime | None] | None = None
+        for acct in (self.account, *(a for a in self.accounts if a != self.account)):
+            pct, reset = doctor.query_agy_quota(acct)
+            if pct is None or pct >= self.min_quota_pct:
+                self.account = acct
+                return pct, reset
+            if best_wait is None or (reset is not None and (best_wait[1] is None or reset < best_wait[1])):
+                best_wait = (pct, reset)
+        return best_wait if best_wait is not None else (None, None)
 
     def now(self) -> datetime:
         return datetime.now(timezone.utc)
@@ -63,13 +90,38 @@ class AgentContext:
     def guard(self, outputs: set[Path]) -> jobs.Guard:
         return jobs.Guard(self.job_id, set(outputs))
 
+    def _with_headless_rules(self, prompt: str, conversation: str | None) -> str:
+        if conversation:
+            return prompt
+        hint = self.facts_path or "reports/<WEEK>/facts.txt"
+        return f"{prompt}\n\n{HEADLESS_RULES.format(FACTS_PATH=hint)}"
+
     def agent(self, prompt: str, *, label: str, writable: list[Path], model: str | None = None,
               timeout_s: int = 3600, schema: dict | None = None, conversation: str | None = None) -> AgentResult:
         settings = jobs.agy_settings(writable)
-        return jobs.run_agent_full(
-            self.job_id, "agy", prompt, self.account, label, model or self.default_model,
-            timeout_s=timeout_s, settings=settings, conversation=conversation, json_schema=schema,
-        )
+        tried: set[str] = set()
+        eff_prompt = self._with_headless_rules(prompt, conversation)
+        res = AgentResult()
+        while True:
+            acct = self.account
+            tried.add(acct)
+            res = jobs.run_agent_full(
+                self.job_id, "agy", eff_prompt, acct, label, model or self.default_model,
+                timeout_s=timeout_s, settings=settings, conversation=conversation if acct == self.account and len(tried) == 1 else None,
+                json_schema=schema,
+            )
+            if not res.quota:
+                return res
+            nxt = next((a for a in self.accounts if a not in tried), None)
+            if nxt is None:
+                return res
+            pct, _ = doctor.query_agy_quota(nxt)
+            if pct is not None and pct < self.min_quota_pct:
+                return res
+            self.account = nxt
+            conversation = None
+            eff_prompt = self._with_headless_rules(prompt, None)
+            jobs._log(self.job_id, f"{label}: quota hit on {acct}; failing over to {nxt}")
 
     def note(self, label: str, res: AgentResult) -> None:
         self.notes.append({"label": label, "ok": res.ok, "tools": res.tools, "usage": res.usage, "refused": res.refused})
@@ -127,6 +179,43 @@ def _guarded_agent(
     return res
 
 
+def _build_precheck_summary(
+    claims: list[dict[str, Any]],
+    snapshot: dict[str, Any],
+    links_cache: dict[str, Any],
+    target_ids: set[str] | None = None,
+) -> str:
+    """Compact deterministic verification table injected into reviewer prompts to avoid paging snapshot.json / re-searching verified links."""
+    import functools
+    from . import evidence
+    from .video.script_check import _lookup_ref
+
+    lookup = functools.partial(_lookup_ref, snapshot)
+    lines: list[str] = []
+    for c in claims:
+        cid = str(c.get("id") or "")
+        if target_ids is not None and cid not in target_ids:
+            continue
+        kind = str(c.get("kind") or "")
+        span = str(c.get("span") or "")[:90]
+        if kind == "figure":
+            calc = c.get("calc") if isinstance(c.get("calc"), dict) else {}
+            try:
+                val = evidence.compute(calc, lookup)
+                lines.append(f"- [{cid} fig OK] {c.get('where')}: {span!r} -> {val:.4g} ({calc.get('op')} {calc.get('args')})")
+            except ValueError as exc:
+                lines.append(f"- [{cid} fig ERR] {c.get('where')}: {span!r} -> {exc}")
+        elif kind in ("news", "news_figure"):
+            url = str(c.get("url") or "")
+            quote = str(c.get("quote") or "")
+            hit = links_cache.get(f"{url}|{quote}")
+            st = str(hit.get("status")) if isinstance(hit, dict) else "unchecked"
+            lines.append(f"- [{cid} {kind} link={st}] {c.get('where')}: {span!r} | {c.get('source_name')} {c.get('published')} | quote={quote!r}")
+        elif kind == "cause":
+            lines.append(f"- [{cid} cause {c.get('strength')}] {c.get('where')}: {span!r} | support={c.get('support')}")
+    return "\n".join(lines) if lines else "(none)"
+
+
 def _review_desk_evidence(
     ctx: AgentContext,
     w: Path,
@@ -134,6 +223,7 @@ def _review_desk_evidence(
     *,
     writer_model: str | None = None,
     reviewer_model: str | None = None,
+    fast_model: str | None = None,
     link_checker: Any = None,
 ) -> dict[str, Any]:
     """Run deterministic audit, safe link checks, independent review, one repair round, and deletion fallback."""
@@ -143,6 +233,7 @@ def _review_desk_evidence(
     ev_path = w / "evidence" / f"{desk}.json"
     links_path = w / "evidence" / f"{desk}.links.json"
     review_path = w / "evidence" / f"{desk}.review.json"
+    scoped_model = fast_model or reviewer_model
     errs = desks_mod.check_desk(w, desk)[0]
     if errs:
         raise StageError("; ".join(errs[:5]))
@@ -164,6 +255,21 @@ def _review_desk_evidence(
         raw = json.loads(ev_path.read_text(encoding="utf-8"))
         return [c for c in (raw.get("claims") or []) if isinstance(c, dict)] if isinstance(raw, dict) else []
 
+    def _load_snap() -> dict[str, Any]:
+        sp = w / "snapshot.json"
+        try:
+            data = json.loads(sp.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _load_links() -> dict[str, Any]:
+        try:
+            data = json.loads(links_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
     def _reports_rel(reports_dir: Path) -> str:
         try:
             return reports_dir.resolve().relative_to(ROOT.resolve()).as_posix()
@@ -172,15 +278,16 @@ def _review_desk_evidence(
 
     rel_rep = _reports_rel(w.parent)
 
-    def _build_prompt(target_ids: list[str] | None, extra_doubts: list[str]) -> str:
+    def _build_prompt(
+        target_ids: list[str] | None,
+        extra_doubts: list[str],
+        *,
+        claims_now: list[dict[str, Any]],
+        missing_to_check: list[dict[str, Any]] | None = None,
+    ) -> str:
         tmpl = (PROMPTS / "evidence_review.md").read_text(encoding="utf-8")
-        asof_str = ""
-        snap_path = w / "snapshot.json"
-        if snap_path.is_file():
-            try:
-                asof_str = str(json.loads(snap_path.read_text(encoding="utf-8")).get("asof") or "")
-            except (OSError, json.JSONDecodeError):
-                asof_str = ""
+        snap_now = _load_snap()
+        asof_str = str(snap_now.get("asof") or "")
         doubt_txt = "\n".join(f"- {d}" for d in extra_doubts) if extra_doubts else "none"
         prompt = (
             tmpl.replace("{DESK}", desk)
@@ -190,15 +297,29 @@ def _review_desk_evidence(
         )
         if rel_rep != "reports":
             prompt = prompt.replace(f"reports/{w.name}", f"{rel_rep}/{w.name}")
+        precheck = _build_precheck_summary(
+            claims_now, snap_now, _load_links(), set(target_ids) if target_ids is not None else None
+        )
+        prompt += (
+            "\n\n## Pre-verified claim summary (do NOT page snapshot.json or search_web for fig OK / link=verified unless checking date or causal strength)\n"
+            + precheck
+        )
         if target_ids is not None:
-            prompt += "\n\nReview ONLY these changed claim ids: " + ", ".join(target_ids)
+            prompt += "\n\nReview ONLY these changed claim ids: " + (", ".join(target_ids) if target_ids else "(none — check only the missing items listed below)")
+        if missing_to_check:
+            mlines = [f"- {m.get('reason', '')}" for m in missing_to_check]
+            prompt += (
+                "\n\nCheck ONLY whether each previously flagged `missing` item below is now removed or backed by a claim "
+                "(return `claim_id: \"missing\"` with `verdict: \"supported\"` if resolved, or `\"not_found\"` if still present & unsourced):\n"
+                + "\n".join(mlines)
+            )
         return prompt
 
     claims = _load_claims()
     expected_ids = {str(c.get("id")) for c in claims if c.get("id")}
     res = _guarded_agent(
         ctx,
-        _build_prompt(None, [*doubts, *link_warns]),
+        _build_prompt(None, [*doubts, *link_warns], claims_now=claims),
         label=f"{desk}:review",
         writable=[],
         model=reviewer_model,
@@ -265,45 +386,23 @@ def _review_desk_evidence(
             or before_blocks.get(str(c.get("where") or "")) != after_blocks.get(str(c.get("where") or ""))
         )
         recheck_ids = sorted(set(changed_ids) | (failing_ids & set(after_by_id)))
-        # If round 1 reported missing claims, re-review the full essay so resolved/deleted items are cleared.
-        if missing_items:
-            full_ids = set(after_by_id)
+        # Keep round-1 supported verdicts; re-review only changed claims and any prior missing items.
+        if changed_ids or missing_items:
             rr_res = _guarded_agent(
                 ctx,
-                _build_prompt(None, [*doubts_after, *link_warns]),
+                _build_prompt(changed_ids, [*doubts_after, *link_warns], claims_now=after_claims, missing_to_check=missing_items or None),
                 label=f"{desk}:review2",
                 writable=[],
-                model=reviewer_model,
-                schema=schema,
-                conversation=None,
-            )
-            if not rr_res.ok:
-                raise StageError(f"evidence re-review failed: {rr_res.reason}")
-            rr_verdicts = _check_verdicts(rr_res.structured, full_ids)
-            missing_items = [
-                v for v in rr_verdicts if str(v.get("claim_id")) == "missing" and v["verdict"] != "supported"
-            ]
-            verdict_map = {
-                str(v.get("claim_id")): v
-                for v in rr_verdicts
-                if str(v.get("claim_id") or "") and str(v.get("claim_id")) != "missing"
-            }
-        elif changed_ids:
-            rr_res = _guarded_agent(
-                ctx,
-                _build_prompt(changed_ids, [*doubts_after, *link_warns]),
-                label=f"{desk}:review2",
-                writable=[],
-                model=reviewer_model,
+                model=scoped_model,
                 schema=schema,
                 conversation=None,
             )
             if not rr_res.ok:
                 raise StageError(f"evidence re-review failed: {rr_res.reason}")
             rr_verdicts = _check_verdicts(rr_res.structured, set(changed_ids))
-            missing_items.extend(
+            missing_items = [
                 v for v in rr_verdicts if str(v.get("claim_id")) == "missing" and v["verdict"] != "supported"
-            )
+            ]
             for v in rr_verdicts:
                 cid = str(v.get("claim_id") or "")
                 if cid and cid != "missing":
@@ -332,41 +431,57 @@ def _review_desk_evidence(
                 f"`{rel_rep}/{w.name}/evidence/{desk}.json`:\n" + "\n".join(del_lines)
             )
             del_res = _guarded_agent(
-                ctx, del_prompt, label=f"{desk}:delete", writable=[desk_path, ev_path], model=writer_model
+                ctx, del_prompt, label=f"{desk}:delete", writable=[desk_path, ev_path], model=scoped_model
             )
             if not del_res.ok:
                 raise StageError(f"evidence deletion step failed: {del_res.reason}")
             errs = desks_mod.check_desk(w, desk)[0]
             if errs:
                 raise StageError("after deletion: " + "; ".join(errs[:5]))
-            link_errs_final, link_warns_final = link_fn(w, desk)
+            link_errs_final, _link_warns_final = link_fn(w, desk)
             if link_errs_final:
                 raise StageError("after deletion link errors: " + "; ".join(link_errs_final[:5]))
             final_desk = json.loads(desk_path.read_text(encoding="utf-8"))
             final_blocks = evidence.blocks(final_desk)
-            final_ids = {str(c.get("id")) for c in _load_claims() if c.get("id")}
+            final_claims = _load_claims()
+            final_ids = {str(c.get("id")) for c in final_claims if c.get("id")}
             leftover = sorted(del_ids & final_ids)
             if leftover:
                 raise StageError("failing claim(s) still present after deletion: " + ", ".join(leftover))
             leftover_spans = [sp for wh, sp in del_spans if len(sp) >= 12 and sp in final_blocks.get(wh, "")]
             if leftover_spans:
                 raise StageError("failing claim text still present after deletion: " + ", ".join(repr(s) for s in leftover_spans))
-            if any(x.get("claim_id") == "missing" for x in still_bad):
-                _, doubts_final = desks_mod.audit_desk_file(w, desk)
+            remaining_missing = [x for x in still_bad if x.get("claim_id") == "missing"]
+            if remaining_missing:
+                mlines = [f"- {m.get('reason', '')}" for m in remaining_missing]
+                chk_prompt = (
+                    f"Read `{rel_rep}/{w.name}/desks/{desk}.json` and `{rel_rep}/{w.name}/evidence/{desk}.json`. "
+                    "Do NOT call search_web and do NOT re-audit unrelated claims. "
+                    "For each previously flagged `missing` item below, return `claim_id: \"missing\"` with "
+                    "`verdict: \"supported\"` if the offending sentence was removed or is now backed by a claim, "
+                    "or `verdict: \"not_found\"` if the exact unsourced sentence is still present:\n"
+                    + "\n".join(mlines)
+                )
                 chk = _guarded_agent(
                     ctx,
-                    _build_prompt(None, [*doubts_final, *link_warns_final]),
+                    chk_prompt,
                     label=f"{desk}:review3",
                     writable=[],
-                    model=reviewer_model,
+                    model=scoped_model,
                     schema=schema,
                     conversation=None,
                 )
                 if not chk.ok:
                     raise StageError(f"post-deletion review failed: {chk.reason}")
-                final_v = _check_verdicts(chk.structured, final_ids)
-                if any(v["verdict"] != "supported" for v in final_v):
-                    raise StageError("unsourced claim still present after deletion")
+                final_v = _check_verdicts(chk.structured, set())
+                unresolved = [v for v in final_v if v["verdict"] != "supported"]
+                kept_verdicts = [v for v in verdict_map.values() if v.get("claim_id") in final_ids] + unresolved
+                atomic_json(review_path, {"desk_id": desk, "verdicts": kept_verdicts, "link_errors": link_errs_final})
+                if unresolved:
+                    raise StageError("unsourced claim still present after deletion: " + "; ".join(str(u.get("reason", ""))[:120] for u in unresolved[:3]))
+            else:
+                kept_verdicts = [v for v in verdict_map.values() if v.get("claim_id") in final_ids]
+                atomic_json(review_path, {"desk_id": desk, "verdicts": kept_verdicts, "link_errors": link_errs_final})
     return {
         "reviewed": "evidence",
         "reviewer_model": reviewer_model,
@@ -452,6 +567,48 @@ def _run_mr(args: list[str], *, timeout_s: int = 1800, reports_dir: Path | None 
     return subprocess.run(
         ["uv", "run", "mr", *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout_s
     )
+
+
+def _validate_storyboard_zod(sb_path: Path) -> list[str]:
+    """Validate `storyboard.json` against the real TypeScript Zod schema when `video/` tooling is installed."""
+    import tempfile
+
+    vroot = ROOT / "video"
+    esbuild = vroot / "node_modules" / ".bin" / "esbuild"
+    script = vroot / "scripts" / "export_blog_svgs.tsx"
+    if not (esbuild.is_file() and script.is_file() and sb_path.is_file()):
+        return []
+    out_dir = vroot / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(suffix=".cjs", dir=out_dir, delete=False) as tmp:
+        bundle_js = Path(tmp.name)
+    try:
+        r1 = subprocess.run(
+            [str(esbuild), "scripts/export_blog_svgs.tsx", "--bundle", "--platform=node",
+             "--format=cjs", f"--outfile={bundle_js}"],
+            cwd=vroot, capture_output=True, text=True, timeout=180,
+        )
+        if r1.returncode != 0:
+            return [f"storyboard Zod check build failed: {(r1.stderr or r1.stdout)[-400:]}"]
+        r2 = subprocess.run(["node", str(bundle_js), "--check-only", str(sb_path.resolve())],
+                            cwd=vroot, capture_output=True, text=True, timeout=60)
+        if r2.returncode == 0:
+            return []
+        raw = (r2.stderr or r2.stdout).strip()
+        start, end = raw.find("["), raw.rfind("]")
+        if start >= 0 and end > start:
+            try:
+                issues = json.loads(raw[start:end + 1])
+                if isinstance(issues, list) and issues:
+                    return [
+                        f"storyboard Zod {'.'.join(str(x) for x in it.get('path') or [])}: {it.get('message')}"
+                        for it in issues[:25] if isinstance(it, dict)
+                    ]
+            except json.JSONDecodeError:
+                pass
+        return [f"storyboard Zod validation failed: {raw[-600:]}"]
+    finally:
+        bundle_js.unlink(missing_ok=True)
 
 
 def _restore_non_video_keys(path: Path, before: dict[str, Any]) -> list[str]:
@@ -571,7 +728,7 @@ class Work:
     def writes(self, step: str, desk: str | None) -> Iterable[Path]:
         w = self.wdir
         if step == "fetch":
-            return [w / "snapshot.json", w / "weekly_closes.csv"]
+            return [w / "snapshot.json", w / "weekly_closes.csv", w / "facts.txt"]
         if step in ("story", "editor"):
             return [w / "narrative.md", w / "watch.json", w / "threads.json", w / "map.json"]
         if step == "plan":
@@ -619,6 +776,7 @@ class Work:
         w = self.wdir
         writer_model = self.cfg["models"].get("writer") or None
         reviewer_model = self.cfg["models"].get("reviewer") or None
+        fast_model = self.cfg["models"].get("fast") or reviewer_model
 
         if step == "fetch":
             try:
@@ -634,6 +792,11 @@ class Work:
             blockers = check_mod.data_blockers(snap)
             if blockers:
                 raise StageError("data_blockers: " + "; ".join(blockers))
+            from .facts import facts_text
+            facts_path = w / "facts.txt"
+            tmp_facts = facts_path.with_name(f".facts.{os.getpid()}.tmp")
+            tmp_facts.write_text(facts_text(snap), encoding="utf-8")
+            os.replace(tmp_facts, facts_path)
             return {"instruments": len(snap.get("instruments", []))}
 
         if step == "story":
@@ -654,7 +817,7 @@ class Work:
             snap = self._snap()
             ap.agent_stage(self.ctx, "plan", prompt, outputs,
                            lambda _r: _validate_overview(w / "overview.json", self.week, self.asof_str, snap, w / "watch.json"),
-                           model=writer_model)
+                           model=fast_model)
             return None
 
         if step == "pack" and desk:
@@ -674,6 +837,7 @@ class Work:
                 self.ctx, w, desk,
                 writer_model=writer_model,
                 reviewer_model=reviewer_model,
+                fast_model=fast_model,
             )
 
         if step == "edition":
@@ -709,6 +873,7 @@ class Work:
                 except (OSError, json.JSONDecodeError) as exc:
                     return [f"storyboard.json invalid JSON: {exc}"]
                 errs, _ = storyboard_check.validate_storyboard(sb, desk_json=desk_data, snapshot=self._snap())
+                errs.extend(_validate_storyboard_zod(sb_path))
                 from .video import config as vcfg, script_check
                 v_cfg = vcfg.load_video_config()
                 sc_errs, _ = script_check.check_script_file(
@@ -862,8 +1027,9 @@ def _check_film(mp4_path: Path, expected_dur_s: float | None = None, *, runner: 
     elif expected_dur_s is not None and abs(dur - expected_dur_s) > 0.5:
         errs.append(f"duration {dur:.2f}s differs from expected {expected_dur_s:.2f}s")
     qa = run(
+        # DeskStoryboard charts intentionally hold steady for 15–45s during narration; flag only >90s stuck frames.
         ["ffmpeg", "-hide_banner", "-nostats", "-i", str(mp4_path),
-         "-vf", "blackdetect=d=3:pix_th=0.10,freezedetect=n=-60dB:d=8",
+         "-vf", "blackdetect=d=3:pix_th=0.10,freezedetect=n=-60dB:d=90",
          "-af", "ebur128=peak=true", "-f", "null", "-"],
         capture_output=True, text=True, check=False,
     )
@@ -1056,7 +1222,7 @@ def _run_media_step(work: Work, step: str, desk: str | None) -> dict[str, Any]:
                 if sb_errs:
                     raise StageError(f"{desk}: storyboard invalid after frame fix: " + "; ".join(sb_errs[:5]))
                 rebuild = _run_mr(
-                    ["video-build", "--asof", work.asof_str, "--desk", desk, "--skip-tts", "--audio-only"],
+                    ["video-build", "--asof", work.asof_str, "--desk", desk, "--skip-tts", "--reuse-audio", "--audio-only"],
                     timeout_s=1800, reports_dir=work.reports_dir,
                 )
                 if rebuild.returncode != 0:
@@ -1071,7 +1237,7 @@ def _run_media_step(work: Work, step: str, desk: str | None) -> dict[str, Any]:
         atomic_json(dv / "frames.json", {"ok": True, "sheet": str(sheet_path), "scenes": len(scenes)})
         return {"scenes": len(scenes)}
     if step == "film":
-        res = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--skip-tts"], timeout_s=3600, reports_dir=work.reports_dir)
+        res = _run_mr(["video-build", "--asof", work.asof_str, "--desk", desk, "--skip-tts", "--reuse-audio"], timeout_s=3600, reports_dir=work.reports_dir)
         if res.returncode != 0:
             raise StageError((res.stdout + res.stderr)[-1200:])
         tl = json.loads((dv / "timeline.json").read_text(encoding="utf-8")) if (dv / "timeline.json").is_file() else {}
@@ -1205,7 +1371,7 @@ def site_hash(site_dir: Path) -> str:
 
 
 def _preflight_pages(site_dir: Path, week: str) -> list[str]:
-    pages = ["index.html", f"{week}/dashboard.html", f"{week}/regime.html"]
+    pages = ["index.html", f"{week}/dashboard.html", f"{week}/history.html", f"{week}/regime.html"]
     wdir = site_dir / week
     if wdir.is_dir():
         for did in ap.DESKS:
@@ -1236,7 +1402,7 @@ def _check_browser(job_dir: Path, reports_dir: Path, site_dir: Path, week: str, 
                 else:
                     real.append(f)
             if real:
-                if page in ("index.html", f"{week}/dashboard.html", f"{week}/regime.html"):
+                if page in ("index.html", f"{week}/dashboard.html", f"{week}/history.html", f"{week}/regime.html"):
                     core_bad[page] = real
                 else:
                     desk_bad[page] = real
@@ -1248,7 +1414,8 @@ def _check_browser(job_dir: Path, reports_dir: Path, site_dir: Path, week: str, 
         bad_desks = [Path(p).stem for p in desk_bad]
         kept = [d for d in ap.DESKS if (site_dir / week / f"{d}.html").is_file() and d not in bad_desks]
         if len(kept) < min_desks:
-            raise StageError(f"browser check failed on desks {bad_desks}; only {len(kept)} clean desks remain")
+            preview = "; ".join(f"{p}: {fl[0]}" for p, fl in list(desk_bad.items())[:3])
+            raise StageError(f"browser check failed on desks {bad_desks}; only {len(kept)} clean desks remain ({preview})")
         dropped = list(bad_desks)
         # Never move/delete upstream desk JSON files owned by Runner; exclude them during render instead.
         if re_render is not None:
@@ -1306,9 +1473,11 @@ def tick(*, asof: date | None = None, shadow: bool | None = None,
         wdir = effective_reports / week
         if (wdir / "narrative.md").exists() and not use_shadow:
             _backup_if_public(jdir, wdir)
-        acct = jobs.load_settings()["agy"]["accounts"][0]
-        ctx = AgentContext(job_id, acct, min_quota_pct=int(cfg["autopilot"]["min_quota_pct"]),
-                           default_model=cfg["models"].get("writer") or None)
+        accts = list(jobs.load_settings()["agy"]["accounts"])
+        rel_rep = effective_reports.resolve().relative_to(ROOT.resolve()).as_posix() if ROOT.resolve() in effective_reports.resolve().parents else str(effective_reports)
+        ctx = AgentContext(job_id, accts[0], accounts=accts, min_quota_pct=int(cfg["autopilot"]["min_quota_pct"]),
+                           default_model=cfg["models"].get("writer") or None,
+                           facts_path=f"{rel_rep}/{week}/facts.txt")
         work = work_override or Work(friday, jdir, ctx, reports_dir=effective_reports, cfg=cfg, shadow=use_shadow)
         stages = ap.build_stages(
             work, desks=ap.DESKS, min_desks=int(cfg["autopilot"]["min_desks"]),

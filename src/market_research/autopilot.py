@@ -113,8 +113,17 @@ def agent_stage(ctx: Any, label: str, prompt: str, outputs: list[Path], validate
         if res.quota:
             raise Waiting(res.reason, ctx.quota()[1] or ctx.now() + timedelta(hours=1), all_agents=True)
         if not res.ok:
+            if "auto-denied tool permission" in res.reason and n < fix_rounds:
+                conversation = None
+                ask = (
+                    "Your previous attempt was aborted by an auto-denied tool permission in headless mode. "
+                    "Do NOT run ls, cat, sed, grep, wc, python, mr --help, pipes (|), redirects (>), or chained commands (&&, ;). "
+                    "Use read_file/list_dir/find_by_name/grep_search for files, and only bare 'uv run mr <subcommand> ...' commands.\n\n"
+                    f"{prompt}"
+                )
+                continue
             raise StageError("; ".join([res.reason, *res.refused[:3]]))
-        errors = [f"{p.name} was not written" for p in outputs if not p.is_file()] or validate(res)
+        errors = [f"{p.parent.name}/{p.name} was not written" for p in outputs if not p.is_file()] or validate(res)
         if not errors:
             return res
         conversation = res.conversation_id

@@ -83,19 +83,21 @@ export const CorridorWhisker: React.FC<{
         <line x1={xL} y1={axisY} x2={xR} y2={axisY} stroke={SCENE_COLORS.rule} strokeWidth={2} />
         {ticks.map((tk) => {
           const tx = xOf(tk);
+          const lbl = fmtTick(tk, props.unit);
+          const anchor = tx + lbl.length * 3.8 > SCENE_W - 14 ? "end" : tx - lbl.length * 3.8 < 14 ? "start" : "middle";
           return (
             <g key={tk}>
               <line x1={tx} y1={axisY + 46} x2={tx} y2={axisY + 56} stroke={SCENE_COLORS.muted} strokeWidth={1} strokeOpacity={0.5} />
               <text
                 x={tx}
                 y={axisY + 76}
-                textAnchor="middle"
+                textAnchor={anchor}
                 fill={SCENE_COLORS.muted}
                 fontSize={13}
                 fontWeight={400}
                 style={{ fontVariantNumeric: "tabular-nums" }}
               >
-                {fmtTick(tk, props.unit)}
+                {lbl}
               </text>
             </g>
           );

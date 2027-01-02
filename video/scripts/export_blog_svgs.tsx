@@ -21,8 +21,18 @@ const path = require("path") as {
 
 function main(): void {
   const args = process.argv.slice(2);
+  if (args[0] === "--check-only" && args.length >= 2) {
+    const raw = JSON.parse(fs.readFileSync(path.resolve(args[1]), "utf8"));
+    const parsed = StoryboardSchema.safeParse(raw);
+    if (!parsed.success) {
+      process.stderr.write(JSON.stringify(parsed.error.issues) + "\n");
+      process.exit(1);
+    }
+    process.stdout.write("Storyboard Zod schema OK\n");
+    return;
+  }
   if (args.length < 2) {
-    process.stderr.write("Usage: export_blog_svgs <storyboard.json> <outDir>\n");
+    process.stderr.write("Usage: export_blog_svgs <storyboard.json> <outDir> | --check-only <storyboard.json>\n");
     process.exit(2);
   }
   const sbPath = path.resolve(args[0]);

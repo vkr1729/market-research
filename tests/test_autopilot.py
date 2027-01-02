@@ -172,3 +172,123 @@ def test_alert_is_sent_once_but_repeated_if_sending_failed(tmp_path):
         send_once("k", "s", "b", state=state, send=broken)
     assert send_once("k", "s", "b", state=state, send=lambda *a: sent.append(a))
     assert not send_once("k", "s", "b", state=state, send=lambda *a: sent.append(a)) and len(sent) == 1
+
+
+def test_parse_agy_stream_detects_headless_auto_deny_abort():
+    lines = [
+        '{"event":"init","conversation_id":"c9","init":{}}',
+        'agy: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.',
+        '{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}',
+    ]
+    r = parse_agy_stream(lines, 0)
+    assert not r.ok and "auto-denied tool permission" in r.reason and not r.quota
+
+
+def test_agent_stage_retries_on_auto_deny_and_disambiguates_missing_paths(tmp_path):
+    aborted = AgentResult(ok=False, reason="aborted: auto-denied tool permission in headless mode (denied_action: command)")
+    a = tmp_path / "desks" / "rates.json"
+    b = tmp_path / "evidence" / "rates.json"
+    a.parent.mkdir(parents=True)
+    b.parent.mkdir(parents=True)
+
+    class _Ctx:
+        min_quota_pct = 15
+
+        def __init__(self):
+            self.calls = []
+
+        def quota(self):
+            return 80.0, None
+
+        def now(self):
+            return sgt(2, 12)
+
+        def guard(self, _o):
+            return type("G", (), {"enforce": lambda self: []})()
+
+        def agent(self, prompt, **kw):
+            self.calls.append((prompt, kw["conversation"]))
+            if len(self.calls) == 1:
+                return aborted
+            return AgentResult(ok=True, reason="ok", conversation_id="c2")
+
+        def note(self, _l, _r):
+            pass
+
+    ctx = _Ctx()
+    with pytest.raises(StageError, match=r"desks/rates\.json was not written.*evidence/rates\.json was not written"):
+        ap.agent_stage(ctx, "rates:write", "PROMPT", [a, b], lambda _r: [], fix_rounds=1)
+    assert len(ctx.calls) == 2 and ctx.calls[1][1] is None and "HEADLESS" not in ctx.calls[0][0]
+    assert "auto-denied tool permission" in ctx.calls[1][0]
+
+
+def test_lookup_ref_supports_bracket_indices_and_agent_context_failover(monkeypatch):
+    from market_research import autopilot_runner as ar
+    from market_research.video.script_check import _lookup_ref
+
+    snap = {"liquidity": {"signals": [{"flip": 5}], "series": {"srf": {"accepted_b": [0.0, 20.5]}}}}
+    assert _lookup_ref(snap, "liquidity.signals[0].flip") == 5
+    assert _lookup_ref(snap, "liquidity.series.srf.accepted_b[1]") == 20.5
+
+    t1, t2 = sgt(2, 21), sgt(2, 20)
+    quotas = {"agy2": (10.0, t2), "agy1": (80.0, t1)}
+    monkeypatch.setattr(ar.doctor, "query_agy_quota", lambda acct: quotas[acct])
+    ctx = ar.AgentContext("j", "agy2", accounts=["agy2", "agy1"], min_quota_pct=15)
+    assert ctx.quota() == (80.0, t1) and ctx.account == "agy1"
+
+    quotas["agy1"] = (5.0, t1)
+    assert ctx.quota() == (10.0, t2)  # picks earliest reset across accounts
+
+
+def test_precheck_summary_keeps_full_quote_and_review_persists_review3(tmp_path):
+    import json
+    from market_research import autopilot_runner as ar
+
+    desk = {"desk_id": "rates", "week": "2026-W53", "mode": "active", "thesis_headline": "T",
+            "deck": "D", "essay_paragraphs": [{"text": "Spx rose 1.5% and Alpha happened."}], "sources": [{"name": "X"}]}
+    ev = {"desk_id": "rates", "claims": [
+        {"id": "c1", "where": "p1", "span": "1.5%", "kind": "figure", "calc": {"op": "value", "args": ["instruments.spx.chg_1w"]}},
+        {"id": "c2", "where": "p1", "span": "Alpha happened", "kind": "news", "url": "https://x.test/a",
+         "source_name": "Reuters", "published": "2026-12-31", "quote": " ".join(["word"] * 22)},
+    ]}
+    snap = {"asof": "2027-01-01", "instruments": [{"key": "spx", "unit": "price", "chg_1w": 1.5}]}
+    key = f"{ev['claims'][1]['url']}|{ev['claims'][1]['quote']}"
+    summary = ar._build_precheck_summary(ev["claims"], snap, {key: {"status": "verified"}})
+    assert "[c1 fig OK]" in summary and "link=verified" in summary and ev["claims"][1]["quote"] in summary
+
+    wdir = tmp_path / "2026-W53"
+    (wdir / "desks").mkdir(parents=True)
+    (wdir / "evidence").mkdir(parents=True)
+    (wdir / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+    (wdir / "desks" / "rates.json").write_text(json.dumps(desk), encoding="utf-8")
+    (wdir / "evidence" / "rates.json").write_text(json.dumps(ev), encoding="utf-8")
+
+    class _Ctx:
+        notes = []
+
+        def __init__(self):
+            self.labels = []
+
+        def agent(self, _p, *, label, **_kw):
+            self.labels.append(label)
+            if label == "rates:review":
+                return AgentResult(ok=True, structured={"verdicts": [
+                    {"claim_id": "c1", "verdict": "supported", "reason": "", "evidence_url": "", "suggested_text": ""},
+                    {"claim_id": "c2", "verdict": "supported", "reason": "", "evidence_url": "", "suggested_text": ""},
+                    {"claim_id": "missing", "verdict": "not_found", "reason": "Unsourced X", "evidence_url": "", "suggested_text": ""},
+                ]})
+            if label in ("rates:review2", "rates:review3"):
+                return AgentResult(ok=True, structured={"verdicts": [
+                    {"claim_id": "missing", "verdict": "not_found", "reason": "Still unsourced X", "evidence_url": "", "suggested_text": ""},
+                ]})
+            return AgentResult(ok=True)
+
+        def note(self, *_a):
+            pass
+
+    ctx = _Ctx()
+    with pytest.raises(StageError, match="Still unsourced X"):
+        ar._review_desk_evidence(ctx, wdir, "rates", link_checker=lambda *_: ([], []))
+    assert ctx.labels == ["rates:review", "rates:repair", "rates:review2", "rates:delete", "rates:review3"]
+    saved = json.loads((wdir / "evidence" / "rates.review.json").read_text(encoding="utf-8"))
+    assert any(v.get("claim_id") == "missing" and v.get("reason") == "Still unsourced X" for v in saved["verdicts"])

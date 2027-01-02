@@ -3,7 +3,7 @@
 
 [models]
 script_backend = "agy"
-script_agy_model = "gemini-helium-xhigh"
+script_agy_model = "gemini-helium-high"
 script_vertex_fallback = "gemini-4-neon"
 script_vertex_location = "global"
 tts = "gemini-3.8-flash-tts"

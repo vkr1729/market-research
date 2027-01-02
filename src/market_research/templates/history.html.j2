@@ -1,0 +1,124 @@
+{#- Consolidated Historical Context Page ("Has This Happened Before?") — Neutral Light/Dark -#}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Has This Happened Before? — {{ s.week }}</title>
+{%- set force_light = false -%}
+{% include "_partials/_head_meta.html.j2" %}
+<style>
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.56 var(--font-sans); -webkit-font-smoothing: antialiased; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+.wrap {
+  max-width: 1180px; margin: 0 auto;
+  padding-block: 0 56px;
+  padding-left: max(18px, env(safe-area-inset-left, 0px));
+  padding-right: max(18px, env(safe-area-inset-right, 0px));
+}
+.masthead { margin: 0 0 22px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.kicker { font-size: 11.5px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--accent); margin-bottom: 8px; }
+h1 { font-family: var(--font-display); font-size: clamp(1.75rem, 3.2vw, 2.4rem); font-weight: 700; line-height: 1.15; margin: 0 0 8px; color: var(--fg); }
+.sub { color: var(--muted); margin: 4px 0 0; font-size: 0.94rem; }
+.hist-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; box-shadow: var(--shadow); min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.panel-desk { font-size: 11.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.desk-link { font-size: 0.84rem; font-weight: 700; text-decoration: none; white-space: nowrap; }
+.desk-link:hover { text-decoration: underline; }
+.hist-item { display: flex; flex-direction: column; gap: 6px; }
+.hist-item + .hist-item { padding-top: 12px; border-top: 1px solid var(--border); }
+.hist-title { margin: 0; font-family: var(--font-serif); font-size: 1.02rem; font-weight: 700; line-height: 1.38; color: var(--fg); }
+.hist-text { margin: 0; font-size: 0.92rem; line-height: 1.54; color: var(--fg); }
+.hist-meta { font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.scroll { overflow-x: auto; max-width: 100%; }
+.scroll svg { display: block; max-width: 100%; height: auto; }
+.muted { color: var(--muted); }
+footer { color: var(--muted); font-size: 0.78rem; margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px 16px; }
+@media (max-width: 900px) {
+  .hist-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media print {
+  :root, :root[data-theme="dark"] {
+    --bg: #F8F9FA; --card: #FFFFFF; --tile: #F1F3F5; --fg: #111827; --muted: #5B6270;
+    --border: #E5E7EB; --accent: #2F5D50; color-scheme: light !important;
+  }
+  body { background: #F8F9FA !important; color: #111827 !important; font-size: 9.5pt; }
+  .topbar, .theme-btn { display: none !important; }
+  .panel { break-inside: avoid; page-break-inside: avoid; box-shadow: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  {%- set active_page = 'history' -%}
+  {%- set show_theme_toggle = true -%}
+  {% include "_partials/_topbar.html.j2" %}
+
+  <main>
+    <div class="masthead">
+      <div class="kicker">Historical Context · {{ s.week }}</div>
+      <h1>Has This Happened Before?</h1>
+      <p class="sub">Descriptive historical base rates across all market desks — frequencies, not forecasts. Each card links directly to its desk essay.</p>
+    </div>
+
+    {% if history_entries %}
+    <div class="hist-grid">
+      {% for entry in history_entries %}
+      <section class="panel" aria-label="{{ entry.desk_title }} historical context">
+        <div class="panel-head">
+          <span class="panel-desk">{{ entry.desk_title }}</span>
+          {% if entry.has_page %}
+          <a class="desk-link" href="{{ entry.desk_id }}.html#history">Open {{ entry.desk_title }} desk →</a>
+          {% endif %}
+        </div>
+        {% for h in entry['items'] %}
+        <div class="hist-item">
+          <h2 class="hist-title">{{ h.title }}</h2>
+          <p class="hist-text">{{ h.text }}</p>
+          <div class="hist-meta">
+            {% if h.enough %}
+            <span>Normal base rate: higher {{ h.base_up_pct }}% of all weeks ({{ h.up }}/{{ h.n }} cases higher after {{ h.horizon_weeks }}w).</span>
+            {% if h.since %}<span>Since {{ h.since }}</span>{% endif %}
+            {% else %}
+            <span>Insufficient sample (n={{ h.n }}{% if h.since %}, since {{ h.since }}{% endif %})</span>
+            {% endif %}
+          </div>
+          {% if h.svg %}<div class="scroll">{{ h.svg|safe }}</div>{% endif %}
+        </div>
+        {% endfor %}
+      </section>
+      {% endfor %}
+    </div>
+    {% else %}
+    <section class="panel">
+      <p class="muted" style="margin:0">No historical comparisons recorded for {{ s.week }}.</p>
+    </section>
+    {% endif %}
+
+    <footer>
+      <span>Generated {{ s.generated_at }}</span>
+      <a href="dashboard.html">Overview</a>
+      <a href="regime.html">Regime &amp; Signals</a>
+      <a href="{{ archive_href }}">Archive</a>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement, tbtn = document.getElementById("theme-toggle");
+  try { var saved = localStorage.getItem("mr-theme"); if (saved === "dark" || saved === "light") root.setAttribute("data-theme", saved); } catch (e) {}
+  if (tbtn) tbtn.addEventListener("click", function () {
+    var cur = root.getAttribute("data-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    var nxt = cur === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", nxt);
+    try { localStorage.setItem("mr-theme", nxt); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>

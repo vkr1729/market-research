@@ -27,6 +27,8 @@ from jinja2 import Environment, FileSystemLoader, Undefined, select_autoescape
 from . import analytics, charts, schematic, storymap
 
 SCORECARD = ["spx", "nifty", "ndx", "gold", "gdx", "ust10", "ust2", "dxy", "vix", "hy_oas"]
+STATE_MATRIX_KEYS = ["spx", "nifty", "ndx", "gold", "gdx", "wti", "ust10", "ust2", "us2s10s", "dxy", "vix", "hy_oas"]
+STATE_MATRIX_POS_KEYS: tuple[str, ...] = ("es_am", "es_lev")
 MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"  # pinned; artifacts render natively
 MERMAID_SRI = "sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I"
 WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
@@ -618,6 +620,56 @@ def _scorecard_matrix(keys: list[str], by_key: dict, weekly: pd.DataFrame) -> li
     return out
 
 
+def _scorecard_positioning(keys: tuple[str, ...], pos_list: list) -> list[dict]:
+    by_k = {p["key"]: p for p in (pos_list or []) if isinstance(p, dict) and p.get("key")}
+    out: list[dict] = []
+    for k in keys:
+        p = by_k.get(k)
+        if not p or _v(p.get("net_pct_oi")) is None:
+            continue
+        raw_pct = _v(p.get("pctile_3y"))
+        pct_3y = max(0.0, min(100.0, float(raw_pct))) if raw_pct is not None else None
+        ser = p.get("series")
+        vals = ser.get("values") if isinstance(ser, dict) and isinstance(ser.get("values"), list) else []
+        sp = sparkline(vals[-12:], width=78, height=22) if vals else ""
+        out.append({
+            "key": k,
+            "label": str(p.get("label") or k),
+            "date": str(p.get("date") or ""),
+            "net": _fmt_num_val(p.get("net_pct_oi"), 1, "% OI", signed=True),
+            "d1w": _fmt_num_val(p.get("chg_1w_pct_oi"), 1, " pts", signed=True),
+            "d4w": _fmt_num_val(p.get("chg_4w_pct_oi"), 1, " pts", signed=True),
+            "d1w_cls": "flat",
+            "d4w_cls": "flat",
+            "z_3y": fmt_z(p.get("z_3y")),
+            "pct_3y": pct_3y,
+            "quadrant": str(p.get("quadrant") or ""),
+            "spark_12w": sp,
+        })
+    return out
+
+
+def _history_entries(snapshot: dict, available_desks: list[str] | set[str]) -> list[dict]:
+    hist = snapshot.get("history")
+    if not isinstance(hist, dict):
+        return []
+    avail = set(available_desks)
+    entries: list[dict] = []
+    for did in DESK_IDS:
+        raw_items = hist.get(did)
+        if not isinstance(raw_items, list):
+            continue
+        items = [{**it, "svg": _history_svg(it)} for it in raw_items if isinstance(it, dict)]
+        if items:
+            entries.append({
+                "desk_id": did,
+                "desk_title": DESK_META[did]["title"],
+                "has_page": did in avail,
+                "items": items,
+            })
+    return entries
+
+
 def _wow_fallback(snapshot: dict, prev_snap: dict | None) -> list[dict]:
     """Lightweight WoW State-Change Ledger when snapshot.json has no precomputed wow_ledger."""
     if not isinstance(prev_snap, dict):
@@ -1033,7 +1085,9 @@ def _build_week_bundle(week_dir: Path, template_dir: Path, playbook: Path | None
         pack_chart_ids=sorted(pack_seen),
         by_key=by_key, units=units,
         scorecard=[by_key[k] for k in SCORECARD if k in by_key],
-        scorecard_matrix=_scorecard_matrix(SCORECARD, by_key, weekly),
+        scorecard_matrix=_scorecard_matrix(STATE_MATRIX_KEYS, by_key, weekly),
+        scorecard_positioning=_scorecard_positioning(STATE_MATRIX_POS_KEYS, pos_list),
+        history_entries=_history_entries(snapshot, available_desks),
         surprises=[by_key[k] for k in snapshot.get("surprises", []) if k in by_key],
         screen=analytics.sector_view(rows),
         regime=snapshot.get("regime"), flips={f["name"]: f for f in snapshot.get("regime_flips", [])},
@@ -1526,7 +1580,7 @@ def _history_svg(item: dict) -> str:
     raw_h = item.get("horizon_weeks", 13)
     horizon_w = int(raw_h) if isinstance(raw_h, (int, float)) and not isinstance(raw_h, bool) and math.isfinite(float(raw_h)) else 13
     dots = "".join(
-        f'<circle cx="{_x(v):.1f}" cy="24" r="4" fill="#5B6270" fill-opacity="0.55">'
+        f'<circle cx="{_x(v):.1f}" cy="24" r="4" fill="var(--muted, #5B6270)" fill-opacity="0.55">'
         f'<title>{escape(str(c.get("week", "")))}: {escape(fmt(v))}</title></circle>'
         for c, v in pairs
     )
@@ -1534,13 +1588,13 @@ def _history_svg(item: dict) -> str:
         f'<svg viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" '
         f'aria-label="Historical {horizon_w}-week moves across {len(vals)} cases; '
         f'median {escape(fmt(med))}">'
-        f'<line x1="{left}" y1="24" x2="{w - right}" y2="24" stroke="#CBD2DB" stroke-width="1"/>'
-        f'<line x1="{zero_x:.1f}" y1="10" x2="{zero_x:.1f}" y2="38" stroke="#9CA3AF" stroke-dasharray="3,2"/>'
+        f'<line x1="{left}" y1="24" x2="{w - right}" y2="24" stroke="var(--border-strong, #CBD2DB)" stroke-width="1"/>'
+        f'<line x1="{zero_x:.1f}" y1="10" x2="{zero_x:.1f}" y2="38" stroke="var(--muted, #9CA3AF)" stroke-dasharray="3,2"/>'
         f'{dots}'
-        f'<line x1="{med_x:.1f}" y1="8" x2="{med_x:.1f}" y2="40" stroke="#2F5D50" stroke-width="2.5"/>'
-        f'<text x="{left}" y="52" font-size="10" fill="#5B6270">{escape(fmt(min(vals)))}</text>'
-        f'<text x="{med_x:.1f}" y="52" font-size="10" font-weight="700" text-anchor="middle" fill="#2F5D50">Med {escape(fmt(med))}</text>'
-        f'<text x="{w - right}" y="52" font-size="10" text-anchor="end" fill="#5B6270">{escape(fmt(max(vals)))}</text>'
+        f'<line x1="{med_x:.1f}" y1="8" x2="{med_x:.1f}" y2="40" stroke="var(--accent, #2F5D50)" stroke-width="2.5"/>'
+        f'<text x="{left}" y="52" font-size="10" fill="var(--muted, #5B6270)">{escape(fmt(min(vals)))}</text>'
+        f'<text x="{med_x:.1f}" y="52" font-size="10" font-weight="700" text-anchor="middle" fill="var(--accent, #2F5D50)">Med {escape(fmt(med))}</text>'
+        f'<text x="{w - right}" y="52" font-size="10" text-anchor="end" fill="var(--muted, #5B6270)">{escape(fmt(max(vals)))}</text>'
         f'</svg>'
     )
 
@@ -1710,6 +1764,17 @@ def render_week(week_dir: Path, template_dir: Path, playbook: Path | None = None
     ), encoding="utf-8")
     written.append(regime_path)
 
+    history_tpl = env.get_template("history.html.j2")
+    history_path = week_dir / "history.html"
+    history_path.write_text(history_tpl.render(
+        standalone=True,
+        mode="local",
+        archive_href="../index.html",
+        week_href="../{w}/history.html",
+        **ctx,
+    ), encoding="utf-8")
+    written.append(history_path)
+
     if desk_editions:
         desk_tpl = env.get_template("desk.html.j2")
         for did in DESK_IDS:
@@ -1781,6 +1846,7 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
 
     env = _make_template_env(template_dir)
     regime_tpl = env.get_template("regime.html.j2")
+    history_tpl = env.get_template("history.html.j2")
     desk_tpl = None
     written: list[Path] = []
     skipped: list[str] = []
@@ -1794,6 +1860,7 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
                 desk_editions = {k: v for k, v in desk_editions.items() if k not in excluded}
                 ctx["available_desks"] = [d for d in ctx["available_desks"] if d not in excluded]
                 ctx["desk_video_ready"] = [d for d in ctx.get("desk_video_ready", []) if d not in excluded]
+                ctx["history_entries"] = _history_entries(snapshot, ctx["available_desks"])
                 if isinstance(ctx.get("overview"), dict) and "desk_cards" in ctx["overview"]:
                     ctx["overview"] = ctx["overview"] | {
                         "desk_cards": [c for c in ctx["overview"]["desk_cards"] if c.get("desk_id") not in excluded]
@@ -1819,6 +1886,15 @@ def render_public_site(reports: Path, template_dir: Path, out_dir: Path,
                 **ctx,
             ), encoding="utf-8")
             written.append(r_dest)
+            h_dest = out_dir / w / "history.html"
+            h_dest.write_text(history_tpl.render(
+                standalone=True,
+                mode="public",
+                archive_href="../index.html",
+                week_href="../{w}/history.html",
+                **ctx,
+            ), encoding="utf-8")
+            written.append(h_dest)
             thumb_src = week_dir / "video" / "video_thumb.jpg"
             if ctx["published_video"] and thumb_src.exists() and thumb_src.stat().st_size <= PUBLIC_THUMB_MAX_BYTES:
                 thumb_dst = out_dir / w / "video_thumb.jpg"

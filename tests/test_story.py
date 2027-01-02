@@ -161,7 +161,7 @@ def test_facts_text_has_key_sections(sample_w48):
 def test_render_week_and_index(week_copy):
     out = render.render_week(week_copy, TEMPLATES, ROOT / "content" / "playbook.md")
     names = {p.name for p in out}
-    assert names == {"dashboard.html", "artifact.html", "artifact_week.html", "regime.html"}
+    assert names == {"dashboard.html", "artifact.html", "artifact_week.html", "history.html", "regime.html"}
     dash = (week_copy / "dashboard.html").read_text()
     art = (week_copy / "artifact.html").read_text()
     reg = (week_copy / "regime.html").read_text()

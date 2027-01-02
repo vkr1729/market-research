@@ -102,7 +102,7 @@ def _valid_script() -> dict:
 
 def test_config_loads_and_defaults_to_account2():
     cfg = vconfig.load_video_config()
-    assert cfg.models.script_agy_model == "gemini-helium-xhigh"
+    assert cfg.models.script_agy_model == "gemini-helium-high"
     assert cfg.episode.fps == 24
     assert cfg.gcp_profiles[0].name == "account2_sg"
     assert cfg.gcp_profiles[0].enabled is True
@@ -836,3 +836,79 @@ def test_cli_desk_isolation_render_assets_and_unified_blocked_commands(tmp_path:
     assert "video/public/veo/atrium_dawn.mp4" in missing
     assert "video/public/veo/gold_vault.mp4" in missing
     assert "video/public/backdrops/backdrop_rates_macro.jpg" not in missing
+
+
+def test_video_build_reuse_audio_guard_hit_and_miss(tmp_path, monkeypatch):
+    import argparse
+    import pandas as pd
+    from market_research import cli
+    from market_research.video import align as valign, audio_mix, bundle as vbundle, config as vcfg, script_check, storyboard_check
+
+    reports = tmp_path / "reports"
+    wd = reports / "2026-W52"
+    vdir = wd / "video" / "desks" / "rates"
+    (vdir / "lines").mkdir(parents=True)
+    (wd / "desks").mkdir(parents=True)
+    (wd / "snapshot.json").write_text("{}", encoding="utf-8")
+    (wd / "desks" / "rates.json").write_text(json.dumps({"desk_id": "rates"}), encoding="utf-8")
+    sb_path = vdir / "storyboard.json"
+    sb_path.write_text(json.dumps({"scenes": [{"id": "s1", "headline": "Old"}]}), encoding="utf-8")
+    wav = vdir / "lines" / "b1_t0.wav"
+    wav.write_bytes(b"RIFFdata1")
+    (vdir / "tts_manifest.json").write_text(json.dumps({"turns": [{"wav": "b1_t0.wav"}]}), encoding="utf-8")
+
+    video_root = tmp_path / "video"
+    (video_root / "public").mkdir(parents=True)
+
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "REPORTS", reports)
+    monkeypatch.setattr(cli, "week_dir", lambda _a: wd)
+    monkeypatch.setattr(script_check, "check_script_file", lambda *_a, **_kw: ([], []))
+    monkeypatch.setattr(storyboard_check, "check_storyboard_file", lambda *_a, **_kw: ([], []))
+    monkeypatch.setattr(
+        script_check,
+        "compile_desk_script",
+        lambda dj, **_kw: {
+            "acts": [{"act": 1, "beats": [{"pause_after_ms": 0, "turns": [{"turn_id": "b1", "speaker": "n", "display_text": dj.get("text", "hi"), "spoken_text": dj.get("text", "hi")}]}]}]
+        },
+    )
+    monkeypatch.setattr(vbundle, "build_desk_bundle", lambda *_a, **_kw: {"ok": True})
+
+    calls = {"align": 0, "mix": 0}
+
+    def fake_align(_manifest, vd, _ep_cfg, **_kw):
+        calls["align"] += 1
+        tl = {"duration_in_frames": 24, "sample_rate": 48000, "total_samples": 48000}
+        (vd / "timeline.json").write_text(json.dumps(tl), encoding="utf-8")
+        (vd / "words.json").write_text("[]", encoding="utf-8")
+        return tl
+
+    def fake_mix(_tl, vd, **_kw):
+        calls["mix"] += 1
+        out = vd / "mix.wav"
+        out.write_bytes(b"MIX")
+        return out
+
+    monkeypatch.setattr(valign, "align_manifest", fake_align)
+    monkeypatch.setattr(audio_mix, "build_final_mix", fake_mix)
+
+    ns = argparse.Namespace(desk="rates", skip_tts=True, reuse_audio=True, audio_only=True, skip_render=True, no_whisper=False, act=None)
+    asof = pd.Timestamp("2026-12-25")
+
+    # 1. Cold build: runs align + mix and writes audio_stamp.json.
+    assert cli.cmd_video("build", asof, args=ns) == 0
+    assert calls == {"align": 1, "mix": 1}
+    assert (vdir / "audio_stamp.json").is_file()
+
+    # 2. Storyboard-only edit: skips align + mix, still updates props.json with new storyboard.
+    sb_path.write_text(json.dumps({"scenes": [{"id": "s1", "headline": "Fixed"}]}), encoding="utf-8")
+    assert cli.cmd_video("build", asof, args=ns) == 0
+    assert calls == {"align": 1, "mix": 1}
+    props = json.loads((video_root / "out" / "desks" / "rates" / "props.json").read_text(encoding="utf-8"))
+    assert props["storyboard"]["scenes"][0]["headline"] == "Fixed"
+
+    # 3. Narration edit: invalidates stamp and rebuilds align + mix.
+    (wd / "desks" / "rates.json").write_text(json.dumps({"desk_id": "rates", "text": "changed"}), encoding="utf-8")
+    assert cli.cmd_video("build", asof, args=ns) == 0
+    assert calls == {"align": 2, "mix": 2}
+

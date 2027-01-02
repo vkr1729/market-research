@@ -25,28 +25,39 @@ abbr.g { text-decoration: none; border-bottom: 1px dotted var(--border-strong); 
 }
 
 /* ---- Smart Brevity Hero ---- */
-.masthead { margin: 0 0 22px; }
-.kicker { font-size: 11.5px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--accent); margin-bottom: 8px; }
-h1 { font-family: var(--font-display); font-size: clamp(1.85rem, 3.6vw, 2.7rem); font-weight: 700; line-height: 1.13; letter-spacing: -0.02em; margin: 0 0 10px; color: var(--fg); max-width: 44ch; text-wrap: balance; }
-.lede { font-family: var(--font-serif); font-size: 1.08rem; line-height: 1.54; color: var(--muted); margin: 0; max-width: 70ch; }
+.masthead { margin: 0 0 18px; }
+h1 { font-family: var(--font-display); font-size: clamp(1.8rem, 3.4vw, 2.55rem); font-weight: 700; line-height: 1.15; letter-spacing: -0.015em; margin: 0 0 10px; color: var(--fg); }
+.lede { font-family: var(--font-serif); font-size: 1.08rem; line-height: 1.54; color: var(--muted); margin: 0; }
 
-.brief-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 22px; margin: 0 0 16px; box-shadow: var(--shadow); }
+.brief-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 22px; margin: 0 0 18px; box-shadow: var(--shadow); }
 .brief-bullets { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; font-size: 0.96rem; line-height: 1.52; }
 .brief-bullets li strong { color: var(--fg); }
 .why-box { margin: 14px 0 0; padding: 11px 14px; background: var(--tile); border-left: 3px solid var(--accent); border-radius: 6px; font-size: 0.92rem; line-height: 1.5; }
 .why-box .wk { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
 
-.pill-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 22px; }
-.scard { background: var(--card); border: 1px solid var(--border); border-top: 3px solid var(--border-strong); border-radius: 10px; padding: 11px 14px; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; box-shadow: var(--shadow); }
-.scard.s-pos { border-top-color: var(--up); }
-.scard.s-mid { border-top-color: var(--muted); }
-.scard.s-neg { border-top-color: var(--dn); }
-.scard .sk { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-.scard .sv { font-size: 1.05rem; font-weight: 700; line-height: 1.25; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
-.scard .sd { font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
-.scard .sl { font-size: 0.78rem; margin-top: 7px; }
-.pip { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
-.pip.pos { background: var(--up); } .pip.mid { background: var(--muted); } .pip.neg { background: var(--dn); }
+/* ---- Cross-Asset State Matrix ---- */
+.matrix-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px 16px; margin: 0 0 22px; box-shadow: var(--shadow); }
+.matrix-card table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 0.86rem; }
+.matrix-card th, .matrix-card td { padding: 7px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.matrix-card th { color: var(--muted); font-weight: 700; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.03em; }
+.matrix-card th[data-sort] { cursor: pointer; user-select: none; }
+.matrix-card th[data-sort]:hover { color: var(--fg); }
+.matrix-card th[data-sort].sort-asc::after { content: " ▲"; font-size: 0.68em; color: var(--accent); }
+.matrix-card th[data-sort].sort-desc::after { content: " ▼"; font-size: 0.68em; color: var(--accent); }
+.matrix-card th.name, .matrix-card td.name, .matrix-card th.l, .matrix-card td.l { text-align: left; }
+.matrix-card td.name { white-space: normal; min-width: 150px; }
+.matrix-card tbody tr:last-child td { border-bottom: 0; }
+.matrix-sub { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.matrix-sub-title { font-size: 11px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+.up { color: var(--up); } .dn { color: var(--dn); } .flat { color: var(--muted); } .strong { font-weight: 700; }
+.badge { background: var(--tile); color: var(--fg); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; font-weight: 700; font-size: 0.8rem; }
+.matrix-bar { position: relative; height: 7px; width: 72px; border-radius: 999px; background: var(--border); display: inline-block; vertical-align: middle; }
+.matrix-bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--accent); opacity: 0.35; }
+.matrix-bar .dot { position: absolute; top: -2px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); border: 2px solid var(--card); transform: translateX(-50%); }
+.matrix-bar.lo .dot { background: var(--dn); } .matrix-bar.hi .dot { background: var(--up); }
+tr.heat-md td { background: var(--heat-md); } tr.heat-hi td { background: var(--heat-hi); }
+svg.spark { display: inline-block; vertical-align: middle; color: var(--muted); }
+svg.spark.up { color: var(--up); } svg.spark.dn { color: var(--dn); }
 
 /* ---- Desks & Playlist ---- */
 .sec-label { font-size: 11.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 26px 0 10px; }
@@ -146,8 +157,8 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
   .flagship-grid, .grid2 { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
-  .pill-row, .desk-grid { grid-template-columns: minmax(0, 1fr); }
-  .brief-card { padding: 15px 16px; }
+  .desk-grid { grid-template-columns: minmax(0, 1fr); }
+  .brief-card, .matrix-card { padding: 15px 16px; }
 }
 @media print {
   @page { margin: 12mm; }
@@ -160,7 +171,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
   }
   body { background: #F8F9FA !important; color: #111827 !important; font-size: 9.5pt; }
   .topbar, .theme-btn, .mm-expand{% if mode == 'local' %}, #refresh, #pulse-banner{% endif %} { display: none !important; }
-  .chart-card, .brief-card, .scard, .desk-card, .mm-card { break-inside: avoid; page-break-inside: avoid; box-shadow: none; }
+  .chart-card, .brief-card, .matrix-card, .desk-card, .mm-card { break-inside: avoid; page-break-inside: avoid; box-shadow: none; }
   a { color: #111827; text-decoration: none; }
   .scroll, .mm-scroll { overflow: visible; }
 }
@@ -171,6 +182,7 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
 <div class="wrap">
   {%- set active_page = 'overview' -%}
   {%- set show_theme_toggle = (mode != 'artifact') -%}
+  {%- set show_util_row = false -%}
   {% include "_partials/_topbar.html.j2" %}
 
   <main>
@@ -178,7 +190,6 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
 
     <section id="onepage" aria-label="Weekly overview">
       <div class="masthead">
-        <div class="kicker">Weekly Market Dashboard · {{ s.week }}</div>
         <h1>{{ overview.headline if (overview and overview.headline) else (s.week ~ ' Market Briefing') }}</h1>
         {% if overview and overview.lede %}
         <p class="lede">{{ overview.lede }}</p>
@@ -206,61 +217,6 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
       </div>
       {% endif %}
 
-      <div class="pill-row">
-        {% set spx = by_key.get('spx') %}
-        {% set vix = by_key.get('vix') %}
-        {% if spx or vix %}
-        {% set eq_tone = 'pos' if (spx and spx.chg_1w is defined and spx.chg_1w is not none and spx.chg_1w > 0) else ('neg' if (spx and spx.chg_1w is defined and spx.chg_1w is not none and spx.chg_1w < 0) else 'mid') %}
-        <div class="scard s-{{ eq_tone }}">
-          <div>
-            <div class="sk"><span class="pip {{ eq_tone }}"></span>Equities / Vol</div>
-            <div class="sv">{% if spx %}SPX {{ spx|level }}{% else %}VIX {{ vix|level }}{% endif %}</div>
-            <div class="sd">{% if spx %}{{ spx.chg_1w|chg(spx.unit) }} 1W{% endif %}{% if spx and vix %} · {% endif %}{% if vix %}VIX {{ vix.last|num(1) }}{% endif %}</div>
-          </div>
-          <div class="sl">{% if 'equities' in available_desks %}<a href="equities.html">equities →</a>{% else %}<a href="#charts">signals →</a>{% endif %}</div>
-        </div>
-        {% endif %}
-
-        {% if liquidity and liquidity.curve_regime %}
-        {% set cr = liquidity.curve_regime %}
-        {% set c_tone = 'neg' if cr.inverted else ('pos' if cr.spread_bp is defined and cr.spread_bp is not none and cr.spread_bp >= 25 else 'mid') %}
-        <div class="scard s-{{ c_tone }}">
-          <div>
-            <div class="sk"><span class="pip {{ c_tone }}"></span>2s10s Curve</div>
-            <div class="sv">{{ cr.spread_bp|num(0) }} bp</div>
-            <div class="sd">{{ cr.shape }}{% if cr.d3m_bp is defined and cr.d3m_bp is not none %} · 3M {{ '%+.0f'|format(cr.d3m_bp) }} bp{% endif %}</div>
-          </div>
-          <div class="sl">{% if 'rates' in available_desks %}<a href="rates.html">rates →</a>{% else %}<a href="#charts">curve →</a>{% endif %}</div>
-        </div>
-        {% elif by_key.get('us2s10s') %}
-        {% set u210 = by_key.get('us2s10s') %}
-        <div class="scard s-mid">
-          <div>
-            <div class="sk"><span class="pip mid"></span>2s10s Curve</div>
-            <div class="sv">{{ u210|level }}</div>
-            <div class="sd">1W {{ u210.chg_1w|chg(u210.unit) }}</div>
-          </div>
-          <div class="sl">{% if 'rates' in available_desks %}<a href="rates.html">rates →</a>{% else %}<a href="#charts">curve →</a>{% endif %}</div>
-        </div>
-        {% endif %}
-
-        {% if liquidity %}
-        {% set liq_cls = 'ample' if 'Ample' in liquidity.label else ('tight' if 'Tight' in liquidity.label else ('mixed' if 'Mixed' in liquidity.label else 'incomplete')) %}
-        {% set l_tone = 'pos' if liq_cls == 'ample' else ('neg' if liq_cls == 'tight' else 'mid') %}
-        <div class="scard s-{{ l_tone }}">
-          <div>
-            <div class="sk"><span class="pip {{ l_tone }}"></span>Liquidity</div>
-            <div class="sv">{{ liquidity.label }}</div>
-            <div class="sd" title="Funding plumbing cushion underneath equity and credit markets.{% if liquidity.missing %} Missing: {{ liquidity.missing|join(', ') }}.{% endif %}">
-              {% if liq_pill_summary %}{{ liq_pill_summary }}{% elif liquidity.unavailable %}{{ liquidity.available }}/4 feeds{% else %}Funding plumbing{% endif %}
-              {% if liquidity.missing %}<span style="display:none">Missing: {{ liquidity.missing|join(', ') }}.</span>{% endif %}
-            </div>
-          </div>
-          <div class="sl">{% if 'liquidity' in available_desks %}<a href="liquidity.html">liquidity →</a>{% else %}<a href="regime.html#liquidity-status">liquidity</a>{% endif %}</div>
-        </div>
-        {% endif %}
-      </div>
-
       {% if mode in ('local', 'public') and (overview or available_desks) %}
       {% set card_map = {} %}
       {% if overview and overview.desk_cards %}
@@ -285,26 +241,71 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
       </div>
       {% endif %}
 
-      {% if week_ahead_days %}
-      <div class="sec-label">Week Ahead (SGT first)</div>
-      <section class="brief-card" aria-label="Week ahead calendar">
-        {% for day in week_ahead_days %}
-        <div style="margin-bottom:{% if not loop.last %}12px{% else %}0{% endif %}">
-          <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);margin-bottom:4px">{{ day.label }}</div>
-          <ul style="list-style:none;margin:0;padding:0;display:grid;gap:4px">
-            {% for ev in day.events %}
-            <li style="display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;font-size:0.88rem">
-              <span class="muted" style="min-width:74px;font-variant-numeric:tabular-nums">{% if ev.sgt_time %}{{ ev.sgt_time }}{% else %}All day{% endif %}</span>
-              <span>
-                {% if ev.source_url %}<a href="{{ ev.source_url }}" rel="noopener noreferrer">{{ ev.title }}</a>{% else %}{{ ev.title }}{% endif %}
-                {% if ev.et_time %}<span class="muted" style="font-size:0.8rem">({{ ev.et_time }}{% if ev.usual %}, usual time{% endif %})</span>{% endif %}
-              </span>
-              <span class="muted" style="font-size:0.78rem">{{ ev.desk }} · {{ ev.source_name }}</span>
-            </li>
+      {% if scorecard_matrix %}
+      <div class="sec-label">Cross-Asset State Matrix ({{ scorecard_matrix|length }} markets)</div>
+      <section class="matrix-card" id="state-matrix" aria-label="Cross-Asset State Matrix">
+        {% if ytd_note is defined and ytd_note %}<p class="muted" style="font-size:0.8rem;margin:0 0 8px">{{ ytd_note }}</p>{% endif %}
+        <div class="scroll">
+          <table data-sortable="1">
+            <thead><tr>
+              <th class="name" data-sort="text">Asset</th>
+              <th data-sort="num">Level</th>
+              <th data-sort="num">1W</th>
+              <th data-sort="num">1M</th>
+              <th data-sort="num">z</th>
+              <th data-sort="num">52w pctile</th>
+              <th data-sort="num">vs 200d</th>
+              <th>12w</th>
+            </tr></thead>
+            <tbody>
+            {% for m in scorecard_matrix %}{% set r = m.row %}
+              <tr class="{{ m.heat }}">
+                <td class="name"><b>{{ r.label.split(' (')[0] }}</b></td>
+                <td data-val="{{ r.last|sortnum }}"><b>{{ r|level }}</b></td>
+                <td class="{{ r.chg_1w|cls(r.unit) }} strong" data-val="{{ r.chg_1w|sortnum }}">{{ r.chg_1w|chg(r.unit) }}</td>
+                <td class="{{ r.chg_1m|cls(r.unit) }}" data-val="{{ r.chg_1m|sortnum }}">{{ r.chg_1m|chg(r.unit) }}</td>
+                <td data-val="{{ r.z_1w|sortnum }}">{% if r.notable %}<span class="badge">{{ r.z_1w|z }}</span>{% else %}{{ r.z_1w|z }}{% endif %}</td>
+                <td data-val="{{ m.pct_52w|sortnum }}">{% if m.pct_52w is not none %}<span class="matrix-bar {{ 'hi' if m.pct_52w >= 80 else ('lo' if m.pct_52w <= 20 else '') }}"><span class="fill" style="width:{{ m.pct_52w|round|int }}%"></span><span class="dot" style="left:{{ m.pct_52w|round|int }}%"></span></span> {{ m.pct_52w|round|int }}{% else %}–{% endif %}</td>
+                <td class="{{ r.vs_200d|cls('price') }}" data-val="{{ r.vs_200d|sortnum }}">{{ r.vs_200d|pct }}</td>
+                <td>{{ m.spark_12w|safe }}</td>
+              </tr>
             {% endfor %}
-          </ul>
+            </tbody>
+          </table>
         </div>
-        {% endfor %}
+        {% if scorecard_positioning %}
+        <div class="matrix-sub">
+          <div class="matrix-sub-title">Equity Futures Positioning (CFTC)</div>
+          <div class="scroll">
+            <table>
+              <thead><tr>
+                <th class="name">Contract</th>
+                <th>Net % OI</th>
+                <th>Δ1W</th>
+                <th>Δ4W</th>
+                <th>3y z</th>
+                <th>3y pctile</th>
+                <th class="l">Quadrant</th>
+                <th>12w</th>
+              </tr></thead>
+              <tbody>
+              {% for p in scorecard_positioning %}
+                <tr>
+                  <td class="name"><b>{{ p.label }}</b>{% if p.date %} <span class="muted" style="font-size:0.78rem">({{ p.date }})</span>{% endif %}</td>
+                  <td><b>{{ p.net }}</b></td>
+                  <td class="{{ p.d1w_cls }} strong">{{ p.d1w }}</td>
+                  <td class="{{ p.d4w_cls }}">{{ p.d4w }}</td>
+                  <td>{{ p.z_3y }}</td>
+                  <td>{% if p.pct_3y is not none %}<span class="matrix-bar {{ 'hi' if p.pct_3y >= 80 else ('lo' if p.pct_3y <= 20 else '') }}"><span class="fill" style="width:{{ p.pct_3y|round|int }}%"></span><span class="dot" style="left:{{ p.pct_3y|round|int }}%"></span></span> {{ p.pct_3y|round|int }}{% else %}–{% endif %}</td>
+                  <td class="l muted">{{ p.quadrant }}</td>
+                  <td>{{ p.spark_12w|safe }}</td>
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {% endif %}
       </section>
       {% endif %}
 
@@ -412,9 +413,12 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
     {% endif %}
 
     <footer>
-      <span>Generated {{ s.generated_at }}</span>
+      <span>{{ s.week }} · Week ending {{ s.asof }}</span>
+      {% if prev_week and week_href is defined %}<a href="{{ week_href.format(w=prev_week) }}" data-nav="prev">← {{ prev_week }}</a>{% endif %}
+      {% if next_week and week_href is defined %}<a href="{{ week_href.format(w=next_week) }}" data-nav="next">{{ next_week }} →</a>{% endif %}
       <a href="regime.html">Regime &amp; Signals</a>
       <a href="{{ archive_href }}">Archive</a>
+      <span>Generated {{ s.generated_at }}</span>
     </footer>
   </main>
 </div>
@@ -444,6 +448,28 @@ footer { color: var(--muted); font-size: 0.78rem; margin-top: 22px; padding-top:
     var nxt = cur === "dark" ? "light" : "dark";
     root.setAttribute("data-theme", nxt);
     try { localStorage.setItem("mr-theme", nxt); } catch (e) {}
+  });
+  document.querySelectorAll("table[data-sortable] th[data-sort]").forEach(function (th) {
+    th.addEventListener("click", function () {
+      var colIdx = th.cellIndex, tbl = th.closest("table"), tbody = tbl.tBodies[0], type = th.dataset.sort;
+      var asc = !th.classList.contains("sort-asc");
+      Array.prototype.forEach.call(th.parentNode.children, function (h) { h.classList.remove("sort-asc", "sort-desc"); });
+      th.classList.add(asc ? "sort-asc" : "sort-desc");
+      var rows = Array.prototype.slice.call(tbody.rows);
+      rows.sort(function (a, b) {
+        var ca = a.cells[colIdx], cb = b.cells[colIdx];
+        if (!ca || !cb) return 0;
+        if (type === "num") {
+          var va = ca.dataset.val, vb = cb.dataset.val;
+          var na = va === "" || va == null ? NaN : parseFloat(va), nb = vb === "" || vb == null ? NaN : parseFloat(vb);
+          if (isNaN(na) && isNaN(nb)) return 0;
+          if (isNaN(na)) return 1; if (isNaN(nb)) return -1;
+          return asc ? na - nb : nb - na;
+        }
+        return asc ? ca.textContent.localeCompare(cb.textContent) : cb.textContent.localeCompare(ca.textContent);
+      });
+      rows.forEach(function (r) { tbody.appendChild(r); });
+    });
   });
 })();
 </script>

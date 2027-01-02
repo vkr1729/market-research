@@ -48,7 +48,7 @@ class GcpProfile:
 @dataclass(frozen=True)
 class ModelsConfig:
     script_backend: str = "agy"
-    script_agy_model: str = "gemini-helium-xhigh"
+    script_agy_model: str = "gemini-helium-high"
     script_vertex_fallback: str = "gemini-4-neon"
     script_vertex_location: str = "global"
     tts: str = "gemini-3.8-flash-tts"

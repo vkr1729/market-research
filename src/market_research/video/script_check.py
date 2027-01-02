@@ -165,8 +165,9 @@ def _foreign_event_patterns(event_key: str) -> list[re.Pattern[str]]:
 
 
 def _lookup_ref(snapshot: dict[str, Any], ref: str) -> Any:
-    """Resolve dot-path references into `snapshot.json`, including `instruments.<key>.<field>`."""
-    parts = [p for p in ref.split(".") if p]
+    """Resolve dot-path (and `[index]`) references into `snapshot.json`, including `instruments.<key>.<field>`."""
+    normalized = re.sub(r"\[(\d+)\]", r".\1", ref)
+    parts = [p for p in normalized.split(".") if p]
     if not parts:
         return None
     if parts[0] == "instruments" and len(parts) >= 3:
@@ -178,6 +179,8 @@ def _lookup_ref(snapshot: dict[str, Any], ref: str) -> Any:
         for p in parts[2:]:
             if isinstance(cur, dict) and p in cur:
                 cur = cur[p]
+            elif isinstance(cur, list) and p.isdigit() and int(p) < len(cur):
+                cur = cur[int(p)]
             else:
                 return None
         return cur
@@ -190,6 +193,8 @@ def _lookup_ref(snapshot: dict[str, Any], ref: str) -> Any:
         for p in parts[2:]:
             if isinstance(cur, dict) and p in cur:
                 cur = cur[p]
+            elif isinstance(cur, list) and p.isdigit() and int(p) < len(cur):
+                cur = cur[int(p)]
             else:
                 return None
         return cur
@@ -337,9 +342,13 @@ def compile_desk_script(
             "focus_keys": list(beat.get("focus_keys") or []),
             "highlight_series": list(beat.get("highlight_series") or []),
             "source_footnote": str(beat.get("source_footnote") or ""),
-            "hero_figure": beat.get("hero_figure"),
-            "schematic_step": beat.get("schematic_step"),
-            "chart_key": beat.get("chart_key"),
+            "hero_figure": (
+                None if beat.get("hero_figure") in (None, "")
+                else {"value": beat["hero_figure"], "label": ""} if isinstance(beat.get("hero_figure"), str)
+                else beat.get("hero_figure")
+            ),
+            "schematic_step": None if beat.get("schematic_step") == "" else beat.get("schematic_step"),
+            "chart_key": None if beat.get("chart_key") == "" else beat.get("chart_key"),
             "turns": [
                 {
                     "speaker": str(beat.get("speaker") or "narrator").strip().lower(),

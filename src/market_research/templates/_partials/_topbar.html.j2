@@ -1,23 +1,27 @@
 {#- Shared single-row navigation bar — Overview | 6 Desks | Regime (last) -#}
 {%- set _active = active_page|default('overview') -%}
 {%- set _show_toggle = show_theme_toggle|default(false) -%}
+{%- set _show_util = show_util_row|default(true) -%}
 {%- set _prev_href = nav_prev_href|default(week_href.format(w=prev_week) if (prev_week and week_href is defined) else '') -%}
 {%- set _next_href = nav_next_href|default(week_href.format(w=next_week) if (next_week and week_href is defined) else '') -%}
-<header class="topbar">
+<header class="topbar{% if not _show_util %} topbar--compact{% endif %}">
   <div class="nav-row">
     <nav class="desk-nav" aria-label="Primary navigation">
       <a class="brand-link" href="dashboard.html"{% if _active == 'overview' %} aria-current="page"{% endif %}>Overview</a>
       {% for did in desk_ids %}
       <a href="{% if did in available_desks %}{{ did }}.html{% else %}regime.html{% endif %}"{% if _active == did %} aria-current="page"{% endif %}>{{ desk_meta[did].title }}</a>
       {% endfor %}
+      <a href="history.html"{% if _active == 'history' %} aria-current="page"{% endif %}>History</a>
       <a href="regime.html"{% if _active == 'regime' %} aria-current="page"{% endif %}>Regime</a>
     </nav>
     {% if _show_toggle %}<button type="button" class="theme-btn" id="theme-toggle" title="Toggle light/dark theme" aria-label="Toggle theme">◐</button>{% endif %}
   </div>
+  {% if _show_util %}
   <div class="util-row">
     <span>{{ s.week }} · Week ending {{ s.asof }}</span>
     {% if prev_week and _prev_href %}<a href="{{ _prev_href }}" data-nav="prev">← {{ prev_week }}</a>{% endif %}
     <a href="{{ archive_href }}">Archive</a>
     {% if next_week and _next_href %}<a href="{{ _next_href }}" data-nav="next">{{ next_week }} →</a>{% endif %}
   </div>
+  {% endif %}
 </header>

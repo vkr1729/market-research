@@ -41,7 +41,9 @@ export const AnnotatedSeries: React.FC<{
   ];
   const ySpan = Math.max(1e-6, yMax - yMin);
 
-  const padL = 62;
+  const ticks = niceTicks(yMin, yMax, 4);
+  const maxTickLen = ticks.reduce((m, tk) => Math.max(m, fmtTick(tk, props.unit).length), 0);
+  const padL = Math.min(104, Math.max(62, Math.ceil(maxTickLen * 7.2 + 20)));
   const hasRightEndLabels = props.kind === "line" && props.series.some((s) => s.end_label);
   const padR = hasRightEndLabels ? 124 : 46;
   const plotTop = 86;
@@ -55,7 +57,6 @@ export const AnnotatedSeries: React.FC<{
       : padL + (i / (n - 1)) * plotW;
   const yOf = (v: number) => plotBot - ((v - yMin) / ySpan) * plotH;
 
-  const ticks = niceTicks(yMin, yMax, 4);
   const xTickStep = props.x_mode === "tenor" && n <= 10 ? 1 : Math.max(1, Math.ceil(n / 7));
 
   // Precompute repulsed right-hand end labels (minGap = 15px) so flat multi-series curves never collide.
@@ -319,65 +320,77 @@ export const AnnotatedSeries: React.FC<{
         </g>
       ) : null}
 
-      {/* Threshold label pills rendered ABOVE bars in the widest quiet horizontal gap */}
-      {props.thresholds.map((th, idx) => {
-        const y = yOf(th.value);
-        const col = toneColor(th.tone);
-        const pillW = Math.max(82, th.label.length * 6.9 + 14);
-        let pillX = padL + 6;
-        if (props.kind === "bar" && props.series[0]) {
-          const vals = props.series[0].values;
-          const labelTopVal = th.value + (26 / Math.max(1, plotH)) * ySpan;
-          const annIndices = new Set(props.annotations.map((a) => a.index));
-          let bestStart = 0;
-          let bestLen = 0;
-          let curStart = 0;
-          let curLen = 0;
-          for (let i = 0; i < vals.length; i++) {
-            const v = vals[i];
-            const isClear =
-              !annIndices.has(i) &&
-              (v === null || !Number.isFinite(v) || v < labelTopVal);
-            if (isClear) {
-              if (curLen === 0) curStart = i;
-              curLen += 1;
-              if (curLen > bestLen) {
-                bestLen = curLen;
-                bestStart = curStart;
+      {/* Threshold label pills rendered ABOVE bars, vertically repulsed so close thresholds never overlap */}
+      {(() => {
+        const pills = props.thresholds.map((th, idx) => {
+          const y = yOf(th.value);
+          const col = toneColor(th.tone);
+          const pillW = Math.max(82, th.label.length * 6.9 + 14);
+          let pillX = padL + 6;
+          if (props.kind === "bar" && props.series[0]) {
+            const vals = props.series[0].values;
+            const labelTopVal = th.value + (26 / Math.max(1, plotH)) * ySpan;
+            const annIndices = new Set(props.annotations.map((a) => a.index));
+            let bestStart = 0;
+            let bestLen = 0;
+            let curStart = 0;
+            let curLen = 0;
+            for (let i = 0; i < vals.length; i++) {
+              const v = vals[i];
+              const isClear =
+                !annIndices.has(i) &&
+                (v === null || !Number.isFinite(v) || v < labelTopVal);
+              if (isClear) {
+                if (curLen === 0) curStart = i;
+                curLen += 1;
+                if (curLen > bestLen) {
+                  bestLen = curLen;
+                  bestStart = curStart;
+                }
+              } else {
+                curLen = 0;
               }
-            } else {
-              curLen = 0;
+            }
+            if (bestLen > 0) {
+              const midCenter = xOf(bestStart + (bestLen - 1) / 2);
+              pillX = Math.max(padL + 4, Math.min(SCENE_W - padR - pillW - 4, midCenter - pillW / 2));
             }
           }
-          if (bestLen > 0) {
-            const midCenter = xOf(bestStart + (bestLen - 1) / 2);
-            pillX = Math.max(padL + 4, Math.min(SCENE_W - padR - pillW - 4, midCenter - pillW / 2));
+          return { idx, col, label: th.label, pillX, pillW, pillY: y - 22 };
+        });
+        const sorted = [...pills].sort((a, b) => a.pillY - b.pillY);
+        for (let i = 1; i < sorted.length; i++) {
+          const prev = sorted[i - 1];
+          const cur = sorted[i];
+          const xOverlap = cur.pillX < prev.pillX + prev.pillW + 4 && prev.pillX < cur.pillX + cur.pillW + 4;
+          if (xOverlap && cur.pillY - prev.pillY < 20) {
+            cur.pillY = prev.pillY + 20;
           }
         }
-        return (
-          <g key={`th_lbl_${idx}`}>
+        return sorted.map((pl) => (
+          <g key={`th_lbl_${pl.idx}`}>
             <rect
-              x={pillX}
-              y={y - 22}
-              width={pillW}
+              x={pl.pillX}
+              y={pl.pillY}
+              width={pl.pillW}
               height={18}
               rx={3}
               fill={SCENE_COLORS.paper}
               stroke="none"
             />
             <text
-              x={pillX + pillW / 2}
-              y={y - 9}
+              x={pl.pillX + pl.pillW / 2}
+              y={pl.pillY + 13}
               textAnchor="middle"
-              fill={col}
+              fill={pl.col}
               fontSize={12}
               fontWeight={700}
             >
-              {th.label}
+              {pl.label}
             </text>
           </g>
-        );
-      })}
+        ));
+      })()}
 
       {/* Direct peak / event annotations */}
       {props.annotations.map((ann, idx) => {
@@ -389,7 +402,8 @@ export const AnnotatedSeries: React.FC<{
             : props.series[0]?.values[clampedIdx] ?? yMin;
         const ay = yOf(seriesVal);
         const col = toneColor(ann.tone);
-        const anchor: "start" | "middle" | "end" =
+        const estW = Math.max(ann.label.length * 6.9, (ann.sublabel?.length ?? 0) * 6.0);
+        let anchor: "start" | "middle" | "end" =
           ann.align === "left"
             ? "start"
             : ann.align === "right"
@@ -401,6 +415,13 @@ export const AnnotatedSeries: React.FC<{
                   : ax < 140
                     ? "start"
                     : "middle";
+        let tx = ax;
+        const minLeft = 12;
+        const maxRight = SCENE_W - 12;
+        if (anchor === "middle" && ax + estW / 2 > maxRight) anchor = "end";
+        if (anchor === "middle" && ax - estW / 2 < minLeft) anchor = "start";
+        if (anchor === "start" && tx + estW > maxRight) tx = Math.max(minLeft, maxRight - estW);
+        if (anchor === "end" && tx - estW < minLeft) tx = Math.min(maxRight, minLeft + estW);
         const isAbove = (ann.offset_y ?? -24) < 0;
         const rawOffset = isAbove ? Math.min(-14, ann.offset_y ?? -24) : ann.offset_y ?? 18;
         const baseY = isAbove ? Math.min(ay - 10, ay + rawOffset) : ay + rawOffset;
@@ -420,7 +441,7 @@ export const AnnotatedSeries: React.FC<{
               <line x1={ax} y1={isAbove ? ay - 4 : ay + 4} x2={ax} y2={stemEndY} stroke={col} strokeWidth={1} strokeOpacity={0.65} />
             ) : null}
             <text
-              x={ax}
+              x={tx}
               y={labelY}
               textAnchor={anchor}
               fill={col}
@@ -432,7 +453,7 @@ export const AnnotatedSeries: React.FC<{
             </text>
             {ann.sublabel ? (
               <text
-                x={ax}
+                x={tx}
                 y={finalSubY}
                 textAnchor={anchor}
                 fill={SCENE_COLORS.muted}

@@ -80,6 +80,7 @@ def test_browser_check_drops_bad_desk_stops_homepage_and_warns_outside(tmp_path)
     (site / w).mkdir(parents=True)
     (site / "index.html").write_text("ok", encoding="utf-8")
     (site / w / "dashboard.html").write_text("ok", encoding="utf-8")
+    (site / w / "history.html").write_text("ok", encoding="utf-8")
     (site / w / "regime.html").write_text("ok", encoding="utf-8")
     for d in ap.DESKS:
         (reports / w / "desks" / f"{d}.json").write_text("{}", encoding="utf-8")

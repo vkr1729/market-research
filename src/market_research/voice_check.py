@@ -21,6 +21,10 @@ def tokens(text: str) -> list[str]:
     # Collapse Whisper's spaced punctuation inside numbers (e.g. "1 .8 %", "7 ,431", "18 .65").
     text = re.sub(r"(\d)\s+([.,])\s*(\d)", r"\1\2\3", text)
     text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+    # Normalize curve-spread shorthand heard by Whisper (e.g. "2s10s" vs spoken "twos tens").
+    text = re.sub(r"\b2s10s\b", "twos tens", text)
+    text = re.sub(r"\b2s30s\b", "twos thirties", text)
+    text = re.sub(r"\b5s30s\b", "fives thirties", text)
     # Preserve leading minus signs attached to numbers so sign flips are caught (not ranges like 10%-12%).
     text = re.sub(r"(?<![a-z0-9%)])-(?=\$?\d)", "minus ", text)
     text = re.sub(r"\$\s?(\d+(?:\.\d+)?)\s*(k|m|bn|b|tn|t|thousand|million|billion|trillion)?\b",
@@ -100,6 +104,13 @@ def _number(words: list[str], i: int) -> tuple[float, int] | None:
                         value, i = value + sub, j
                 elif mult == 1000:
                     value, i = value + rest[0], rest[1]
+        if words[i: i + 1] == ["point"] and i + 1 < len(words) and (words[i + 1] in ONES or words[i + 1] in TENS):
+            digits, i = "", i + 1
+            while i < len(words) and (words[i] in ONES or words[i] in TENS):
+                part = _small(words, i)
+                digits, i = digits + f"{part[0]:g}", part[1]
+            if value == int(value):
+                value = value + float(f"0.{digits}")
     return value, i
 
 

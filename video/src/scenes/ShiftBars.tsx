@@ -12,6 +12,7 @@ import {
   SCENE_W,
   segProgress,
   stateMeta,
+  wrapText,
 } from "./sceneTheme";
 
 export const ShiftBars: React.FC<{
@@ -136,12 +137,16 @@ export const ShiftBars: React.FC<{
               <line x1={44} y1={topY + idx * rowH} x2={SCENE_W - 44} y2={topY + idx * rowH} stroke={SCENE_COLORS.rule} strokeWidth={0.75} strokeOpacity={0.65} />
             ) : null}
 
-            <text x={labelRight} y={it.note ? cy - 2 : cy + 5} textAnchor="end" fill={SCENE_COLORS.ink} fontSize={14} fontWeight={700}>
+            <text x={labelRight} y={it.note ? cy - 4 : cy + 5} textAnchor="end" fill={SCENE_COLORS.ink} fontSize={14} fontWeight={700}>
               {it.label}
             </text>
             {it.note ? (
-              <text x={labelRight} y={cy + 14} textAnchor="end" fill={SCENE_COLORS.muted} fontSize={11.5}>
-                {it.note}
+              <text x={labelRight} y={cy + 12} textAnchor="end" fill={SCENE_COLORS.muted} fontSize={11.5}>
+                {wrapText(it.note, 30, 2).map((ln, li) => (
+                  <tspan key={li} x={labelRight} dy={li === 0 ? 0 : 13}>
+                    {ln}
+                  </tspan>
+                ))}
               </text>
             ) : null}
 

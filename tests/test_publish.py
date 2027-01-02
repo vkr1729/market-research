@@ -39,11 +39,12 @@ def test_render_public_site_strips_local_controls_and_includes_scorecard(tmp_pat
     out_dir = tmp_path / "site"
     written, latest = render.render_public_site(reports, TEMPLATES, out_dir, ROOT / "content" / "playbook.md")
     assert latest == "2026-W48"
-    assert len(written) == 6
+    assert len(written) == 7
 
     rel_paths = {p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()}
     assert rel_paths == {
         "2026-W48/dashboard.html",
+        "2026-W48/history.html",
         "2026-W48/regime.html",
         "index.html",
         "robots.txt",
@@ -1388,9 +1389,9 @@ def test_dashboard_v4_editorial_dark_theme_flagship_and_chart_pack(tmp_path, sam
     for old in ("#1d4ed8", "#1e3a8a", "#2563eb", "#0b0e14", "#f3f4f1"):
         assert old not in dash.lower(), old
 
-    # Score-free liquidity pill in #onepage + ▶ Video badge on desk card.
-    onepage = dash.split('id="onepage"', 1)[1].split("</section>", 1)[0]
-    assert "SRF $0 · disp 15 bp" in onepage
+    # KPI pill row removed; ▶ Video badge stays on desk card and #state-matrix is score-free.
+    onepage = dash.split('id="onepage"', 1)[1].split("id=\"charts\"", 1)[0]
+    assert 'class="pill-row"' not in onepage
     assert "+1/±4" not in onepage
     assert "▶ Video" in onepage
 
@@ -1518,21 +1519,26 @@ def test_phase3_nav_regime_pruning_and_w53_holiday_ytd(tmp_path, sample_w48):
     for html_doc in (dash, reg, desk):
         nav = html_doc.split('class="desk-nav"', 1)[1].split("</nav>", 1)[0]
         links = _re.findall(r">([^<]+)</a>", nav)
-        assert links[-1] == "Regime", links
+        assert links[-2:] == ["History", "Regime"], links
 
     assert 'data-fig="regime_heatmap"' not in dash and 'data-fig="regime_history"' not in dash
     assert 'data-fig="regime_heatmap"' in reg and 'data-fig="regime_history"' in reg
 
-    pill_row = dash.split('class="pill-row"', 1)[1].split("</div>\n", 1)[0]
-    assert "REGIME" not in pill_row.upper() and "Equities / Vol" in dash
+    assert 'class="pill-row"' not in dash
+    assert "Week Ahead (SGT first)" not in dash
+    assert 'class="util-row"' not in dash
+    assert "Cross-Asset State Matrix" in dash and "Cross-Asset State Matrix" not in reg
+    assert "WoW State-Change Ledger" not in reg
+    assert "Next Week Calendar" not in reg
+    assert "Method, Liquidity Feeds &amp; Exceptions" not in reg
+    state_sec = dash.split('id="state-matrix"', 1)[1].split("</section>", 1)[0]
+    assert "Regime" not in state_sec and "Liquidity" not in state_sec
     assert dash.index('class="warn"') < dash.index("<footer")
 
     for dropped in ("Day by Day", "Prior Watch Scorecard", "Levels on Watch", "forecasts.html"):
         assert dropped not in reg, dropped
-    assert "FY 2026" in reg and "US markets were closed 2027-01-01" in reg
-    # US holiday close (2026-12-31) excluded from exceptions; genuinely stale series (2026-12-18) kept.
-    exc_line = reg.split("Series whose last print differs from reference session:", 1)[1].split("</li>", 1)[0]
-    assert "2026-12-31" not in exc_line and "2026-12-18" in exc_line
+    assert "US markets were closed 2027-01-01" in dash and "FY 2026" in dash
+    assert (w48 / "history.html").is_file()
 
     # 2. Metrics & gold_inr FY 2026 anchor on 2026-W53 (asof=2027-01-01, US last close 2026-12-31).
     idx = pd.bdate_range("2025-12-31", "2026-12-31")
