@@ -131,4 +131,16 @@ If an automated run stops or fails, see [`.agents/workflows/fix-failed-run.md`](
 
 ---
 
+## Contributing & adapting
+
+Feel free to fork this repo and adapt it to the tools you already use — whether that means plugging in a different AI CLI (such as **Claude Code**, **Codex**, or another coding agent) or wiring up your own APIs and providers (market data feeds, TTS voices, video backends, or hosting).
+
+If you build support for another CLI or API, **please open a pull request** so it can be merged back into the main repo for everyone else to use.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
+
 *For educational and informational purposes only — nothing in this repository or its generated reports is financial advice.*
