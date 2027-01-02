@@ -458,8 +458,9 @@ def regime_heatmap(hist: list[dict], liq: dict | None = None, weeks: int = 12) -
                  xaxis=dict(type="category", tickfont=dict(size=10)))
 
 
-def z_dist(z_data: dict | None, rows: list[dict] | None = None, limit: int = 12) -> go.Figure | None:
-    """Universe 1W z-score diverging bar chart with ±2σ reference thresholds."""
+def z_dist(z_data: dict | None, rows: list[dict] | None = None, limit: int = 20) -> go.Figure | None:
+    """Universe 1W z-score diverging bar chart showing symmetric top upside & downside moves with ±2σ lines."""
+    per_side = max(1, limit // 2)
     items: list[dict] = []
     meta_txt = ""
     if isinstance(z_data, dict):
@@ -479,9 +480,7 @@ def z_dist(z_data: dict | None, rows: list[dict] | None = None, limit: int = 12)
         meta_txt = "  |  ".join(parts)
     if not items and rows:
         excl = {"sectors", "industries", "regime_inputs", "breadth"}
-        cand = [r for r in rows if r.get("group") not in excl and _finite(r.get("z_1w"))]
-        cand.sort(key=lambda r: -abs(r["z_1w"]))
-        items = cand[:limit]
+        items = [r for r in rows if r.get("group") not in excl and _finite(r.get("z_1w"))]
         vals = sorted(float(r["z_1w"]) for r in rows if _finite(r.get("z_1w")) and r.get("group") not in ("regime_inputs",))
         if vals:
             n = len(vals)
@@ -493,12 +492,13 @@ def z_dist(z_data: dict | None, rows: list[dict] | None = None, limit: int = 12)
             meta_txt = f"med {med:+.2f}σ  |  IQR {q3 - q1:.2f}σ  |  ≥+2σ: {np2} · ≤−2σ: {nn2}"
     if not items:
         return None
-    # Deduplicate by key preserving extreme movers
+    # Deduplicate by key and keep symmetric upside/downside extremes so skewed weeks still show both tails.
     dedup = {}
     for r in items:
         dedup[r.get("key") or r.get("label")] = r
-    chosen = sorted(dedup.values(), key=lambda r: -abs(float(r["z_1w"])))[:limit]
-    chosen.sort(key=lambda r: float(r["z_1w"]))
+    pos = sorted((r for r in dedup.values() if float(r["z_1w"]) >= 0), key=lambda r: -float(r["z_1w"]))[:per_side]
+    neg = sorted((r for r in dedup.values() if float(r["z_1w"]) < 0), key=lambda r: float(r["z_1w"]))[:per_side]
+    chosen = sorted(neg + pos, key=lambda r: float(r["z_1w"]))
 
     labels_y = [str(r.get("label", r.get("key", ""))).split(" (")[0] for r in chosen]
     zs = [float(r["z_1w"]) for r in chosen]
@@ -507,34 +507,39 @@ def z_dist(z_data: dict | None, rows: list[dict] | None = None, limit: int = 12)
         for z in zs
     ]
     chgs = []
+    short_chgs = []
     for r in chosen:
         c, u = r.get("chg_1w"), r.get("unit", "price")
         if _finite(c):
             chgs.append(f"{c:+.2f}%" if u == "price" else f"{c:+.0f} bp")
+            short_chgs.append(f"{c:+.1f}%" if u == "price" else f"{c:+.0f}bp")
         else:
             chgs.append("–")
+            short_chgs.append("")
 
+    bar_labels = [f"{z:+.1f}σ ({sc})" if sc else f"{z:+.1f}σ" for z, sc in zip(zs, short_chgs)]
     fig = go.Figure(go.Bar(
         x=zs, y=labels_y, orientation="h", marker_color=colors,
-        text=[f"{z:+.1f}σ" for z in zs], textposition="outside", cliponaxis=False,
+        text=bar_labels, textposition="outside", textfont=dict(size=9.5), cliponaxis=False,
         customdata=chgs,
         hovertemplate="%{y}<br>z = %{x:+.2f}σ (1W Δ %{customdata})<extra></extra>",
     ))
-    fig.add_vline(x=2.0, line=dict(color=GREEN, width=1.2, dash="dash"))
-    fig.add_vline(x=-2.0, line=dict(color=RED, width=1.2, dash="dash"))
-    fig.add_vline(x=0.0, line=dict(color="#94a3b8", width=1))
+    fig.add_vline(x=2.0, layer="below", opacity=0.65, line=dict(color=GREEN, width=1.2, dash="dash"))
+    fig.add_vline(x=-2.0, layer="below", opacity=0.65, line=dict(color=RED, width=1.2, dash="dash"))
+    fig.add_vline(x=0.0, layer="below", line=dict(color="#94a3b8", width=1))
     annotations = []
     if meta_txt:
         annotations.append(dict(
-            xref="paper", yref="paper", x=0, y=1.07, text=meta_txt, showarrow=False,
+            xref="paper", yref="paper", x=0, y=1.0, yanchor="bottom", yshift=6, text=meta_txt, showarrow=False,
             xanchor="left", font=dict(size=10),
         ))
-    max_abs = max(3.4, max(abs(z) for z in zs) * 1.52)
+    max_abs = max(3.9, max(abs(z) for z in zs) * 1.6)
     return _base(
-        fig, height=max(250, 24 * len(chosen) + 64), hovermode="closest", showlegend=False,
-        margin=dict(l=148, r=46, t=34, b=34), annotations=annotations,
+        fig, height=620 if len(chosen) >= 18 else max(300, 26 * len(chosen) + 72),
+        hovermode="closest", showlegend=False, bargap=0.22,
+        margin=dict(l=148, r=52, t=36, b=36), annotations=annotations,
         xaxis=dict(title="1W standardized move (z, trailing 52w)", range=[-max_abs, max_abs]),
-        yaxis=dict(tickfont=dict(size=11)),
+        yaxis=dict(tickfont=dict(size=10.5)),
     )
 
 
